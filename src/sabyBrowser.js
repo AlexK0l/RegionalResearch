@@ -1924,6 +1924,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
           preferNavigation:fullCard&&settings.sharedFleetHydration!==false,
