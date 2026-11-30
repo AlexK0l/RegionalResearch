@@ -25,7 +25,7 @@ import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
 import { authenticateSaby, sabyCredentials } from "./sabyAuth.js";
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
-  isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps } from "./sabyEnrichment.js";
+  isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
 import {selectSabyInnCandidate,verifySabyPublicNameFallback,
   safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
@@ -1913,9 +1913,17 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       if((optimized||settings.publicIdentityFallback===true)&&!sameCard())
         throw new SabyReview("Saby card changed",{scope:"company",code:"card_changed"});
       if(combined)detailAttempts.trucks=true;
+      // Existing partial evidence is a scheduling hint only, and only
+      // for the freshly confirmed same private card. Its actual models
+      // must still pass the normal current tree validation.
+      const priorPartial=fullCard&&compareSabyVerifiedFleetDetail(
+        row?.__evidence?.saby?.source_url,verifiedRoute).ok?sabyStoredVehiclePartial(row):null;
+      const verifiedCategories=new Set(priorPartial?.groups.map(g=>g.category)||[]);
+      const retryPriorityCategories=priorPartial?.categories
+        .filter(g=>!verifiedCategories.has(g.category)).map(g=>g.category)||[];
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
-          openNavigation:pollAfterHeading,
+          openNavigation:pollAfterHeading,retryPriorityCategories,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
           preferNavigation:fullCard&&settings.sharedFleetHydration!==false,
