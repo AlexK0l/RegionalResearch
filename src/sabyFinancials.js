@@ -24,6 +24,17 @@ export function parseSabyMoneyRub(value,defaultScale=""){
   return Number.isSafeInteger(rub)&&rub>=0&&rub<=MAX_REVENUE_RUB?rub:null;
 }
 
+// Compare the displayed precision of the two independently labelled
+// amounts. 1.1 млрд is a one-decimal billions display (quantum 100m),
+// not an exact 1.1 billion observation. Keep the report's finer value.
+function displayedMoneyQuantum(value,defaultScale=""){
+  const raw=compact(value).replace(REVENUE_LABEL,""),m=MONEY_PATTERN.exec(raw);
+  if(!m)return 0;
+  const scale=(m[2]||compact(defaultScale).match(/(?:млрд|млн|тыс)(?=\s|₽|$)/iu)?.[0]||"").toLowerCase();
+  const multiplier=scale==="млрд"?1e9:scale==="млн"?1e6:scale==="тыс"?1e3:1;
+  const decimals=(m[1].split(/[.,]/)[1]||"").length;
+  return Math.max(1,multiplier/10**decimals);
+}
 function validRevenue(value){
   return Number.isSafeInteger(value)&&value>0&&value<=MAX_REVENUE_RUB;
 }
@@ -61,7 +72,7 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
   const uniqueRows=[...new Map(lines.filter(Array.isArray)
     .map(row=>[JSON.stringify(row),row])).values()];
   const yearSet=years.filter(Boolean);
-  let revenueRub=null,revenueYear=null;
+  let revenueRub=null,revenueYear=null,revenueQuantum=0;
   // Year columns MUST align one-for-one with amounts. Do not infer years
   // from unrelated chart axis ticks or general "2016-2025" body text.
   if(years.length>0&&yearSet.length===years.length &&
@@ -69,12 +80,14 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
     const cells=uniqueRows[0];
     if(Array.isArray(cells)&&cells.length===years.length){
       const options=years.map((year,i)=>({
-        year,value:parseSabyMoneyRub(cells[i],snapshot?.reportScale)
+        year,value:parseSabyMoneyRub(cells[i],snapshot?.reportScale),
+        quantum:displayedMoneyQuantum(cells[i],snapshot?.reportScale)
       })).filter(x=>validRevenue(x.value))
         .sort((a,b)=>b.year-a.year);
       if(options.length){
         revenueRub=options[0].value;
         revenueYear=options[0].year;
+        revenueQuantum=options[0].quantum;
       }
     }
   }
@@ -87,7 +100,8 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
     // unequivocal monetary banner is eligible to contradict the year row.
     if(validRevenue(bannerRub) &&
        Math.abs(bannerRub-revenueRub)>
-         Math.max(100000,Math.round(revenueRub*0.01))){
+         Math.max(100000,Math.round(revenueRub*0.01),
+           (displayedMoneyQuantum(banner)+revenueQuantum)/2)){
       revenueRub=null;
       revenueYear=null;
     }
@@ -240,8 +254,7 @@ async function revealLazySabyFinance(page,inspect){
       await wait(550);
       try{snapshot=await inspect();}
       catch{break;}
-      if(snapshot?.financeHeadings>0 && snapshot?.years?.length>0 &&
-         snapshot?.revenueRows?.length>0)break;
+      if(snapshot?.financeHeadings>0&&parseSabyFinancialSnapshot(snapshot).revenue_rub!==null)break;
     }
   }finally{
     // Wasaby may replace the scroll node while mounting the finance panel.
@@ -297,45 +310,79 @@ export function scanSabyFinancialDOM(root=document){
   const distinct=[...new Set(containers)];
   const report=distinct.length===1?distinct[0]:null;
 
-  // Year headers are the only valid year source. A year in a tooltip,
-  // date of registration, footer or unrelated graph must never be used.
-  const headers=report?[...report.querySelectorAll(
-    ".analytics-FinAnalysis__stickerHeader_right")].filter(visible):[];
-  const leaves=headers.filter(header=>
-    !headers.some(other=>other!==header&&header.contains?.(other)));
-  const years=leaves.flatMap(el=>
-    [...text(el).matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)].map(m=>m[0]));
-  const reportScale=report?text(report.querySelector?.(
-    ".analytics-FinAnalysis__stickerHeader_left")):"";
-
-  const revenueRows=[];
-  if(report&&years.length){
-    const rows=[...report.querySelectorAll('[data-qa="row"]')];
-    for(const row of rows){
-      // Saby GridReact renders rows with CSS display: contents (tw-contents).
-      // Such rows have zero client rects even when their cells are visible;
-      // requiring visible(row) silently dropped ALL revenue rows.
-      if(!row.isConnected)continue;
-      const cells=[...row.querySelectorAll('[data-qa="cell"]')]
-        .filter(el=>visible(el)&&
-          (!el.closest?.('[data-qa="row"]')||
-            el.closest('[data-qa="row"]')===row))
-        .map(text);
-      if(!cells.length)continue;
-      // One to three descriptor cells precede exactly one value for
-      // each year. Never shift amounts into a different accounting year.
-      const labelCount=cells.length-years.length;
-      if(labelCount<1||labelCount>3)continue;
-      const descriptors=cells.slice(0,labelCount);
-      const label=descriptors.join(" ");
-      const primary=/^От\s+основной\s+деятельности(?:\s|$)/iu.test(label);
-      const line2110=/(?:^|\D)2110(?!\d)/u.test(label);
-      const revenue=/^Выручка(?:\s|$)/iu.test(label)&&
-        !/\/|рост|динамик|процент|изменени/iu.test(label)&&
-        (line2110||labelCount===1);
-      if(primary||revenue)revenueRows.push(cells.slice(labelCount));
+  // The actual November 30 report uses data-qa=gridWrapper with a
+  // separate header row and data rows. Multiple mounted grids during
+  // hydration may repeat the complete year sequence. Read the years and
+  // 2110-equivalent row INSIDE THE SAME grid, never globally deduplicate
+  // years or pair a cell with a header from a different report.
+  const gridSelector='[data-qa="gridWrapper"]';
+  const allGrids=report?[...report.querySelectorAll(gridSelector)]:[];
+  const grids=allGrids.filter(g=>!allGrids.some(other=>other!==g&&g.contains?.(other)));
+  const readGrid=(scope,typed)=>{
+    const within=e=>!typed||e.closest?.(gridSelector)===scope;
+    const headers=[...scope.querySelectorAll(
+      ".analytics-FinAnalysis__stickerHeader_right")].filter(e=>within(e)&&visible(e));
+    const leaves=headers.filter(header=>!headers.some(other=>
+      other!==header&&header.contains?.(other)));
+    // Identical complete header copies are allowed only as separately
+    // delimited header rows of this exact grid. Repeated years inside one
+    // row, or different competing header sequences, remain ambiguous.
+    const buckets=new Map();
+    for(const el of leaves){
+      const key=typed?el.closest?.('[data-qa="header"]'):scope;
+      if(!key||!within(key))continue;
+      if(!buckets.has(key))buckets.set(key,[]);
+      const value=text(el);
+      if(typed){
+        if(/^(?:19|20)\d{2}$/.test(value))buckets.get(key).push(value);
+        else if(/(?<!\d)(?:19|20)\d{2}(?!\d)/u.test(value))
+          buckets.get(key).push("ambiguous");
+      }else buckets.get(key).push(...[...value.matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)].map(m=>m[0]));
     }
-  }
+    const sequences=[...new Map([...buckets.values()].filter(a=>a.length)
+      .map(a=>[JSON.stringify(a),a])).values()];
+    const years=sequences.length===1?sequences[0]:[];
+    const scaleNodes=[...scope.querySelectorAll(".analytics-FinAnalysis__stickerHeader_left")]
+      .filter(e=>within(e)&&visible(e));
+    // Legacy fixture/layout has one label accessible via querySelector.
+    const scales=[...new Set((scaleNodes.length?scaleNodes:
+      !typed?[scope.querySelector?.(".analytics-FinAnalysis__stickerHeader_left")].filter(Boolean):[])
+      .map(text).filter(Boolean))];
+    const reportScale=scales.length===1?scales[0]:"";
+    const revenueRows=[];
+    const validYears=years.length>0&&new Set(years).size===years.length&&
+      years.every(y=>/^(?:19|20)\d{2}$/.test(y));
+    if(validYears&&(!typed||scales.length===1)){
+      for(const row of scope.querySelectorAll('[data-qa="row"]')){
+        // GridReact rows are display:contents; the row itself has no
+        // client rects. Only require the actual cells to be visible.
+        if(!row.isConnected||!within(row))continue;
+        const cells=[...row.querySelectorAll('[data-qa="cell"]')]
+          .filter(el=>visible(el)&&within(el)&&
+            (!el.closest?.('[data-qa="row"]')||el.closest('[data-qa="row"]')===row))
+          .map(text);
+        const labelCount=cells.length-years.length;
+        if(labelCount<1||labelCount>3)continue;
+        const label=cells.slice(0,labelCount).join(" ");
+        const primary=/^От\s+основной\s+деятельности(?:\s|$)/iu.test(label);
+        const line2110=/(?:^|\D)2110(?!\d)/u.test(label);
+        const revenue=/^Выручка(?:\s|$)/iu.test(label)&&
+          !/\/|рост|динамик|процент|изменени/iu.test(label)&&(line2110||labelCount===1);
+        if(primary||revenue)revenueRows.push(cells.slice(labelCount));
+      }
+    }
+    return {years,reportScale,revenueRows};
+  };
+  const observations=report?(grids.length?grids.map(g=>readGrid(g,true)):
+    [readGrid(report,false)]):[];
+  // A second unrelated grid with no revenue row cannot invalidate the
+  // matching one. Multiple conflicting revenue tables are not resolved
+  // by choosing the larger value, or the value closest to the banner.
+  const candidates=[...new Map(observations.filter(g=>g.revenueRows.length)
+    .map(g=>[JSON.stringify(g),g])).values()];
+  const selected=candidates.length===1?candidates[0]:
+    candidates.length===0&&observations.length===1?observations[0]:null;
+  const {years=[],reportScale="",revenueRows=[]}=selected||{};
   return {employeeTexts:employees,banner,years,reportScale,revenueRows,
     financeHeadings:headings.length,financeNodes:financeNodes.length,
     financeItemMounted:root.querySelectorAll(
