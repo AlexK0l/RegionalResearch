@@ -1763,7 +1763,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       return markup.financials;
     }
     return readSabyFinancials(page,{
-      visibleOnly:quick,
+      visibleOnly:quick,sameCard,
       needsRevenue:!optimized||sabyFinancialGaps(row).revenue
     });
   });
@@ -2051,7 +2051,7 @@ export async function collectSabyFinancialsOnly(page, row, settings = sabyBrowse
   if(!same())throw new SabyReview("Saby: карточка изменилась перед финансовой проверкой",
     {scope:"company",code:"card_changed"});
   const source_url=verifiedRoute;
-  const financials=await readSabyFinancials(page);
+  const financials=await readSabyFinancials(page,{sameCard:same});
   if(!same())
     throw new SabyReview("Saby: карточка изменилась во время финансовой проверки",
       {scope:"company",code:"card_changed"});
