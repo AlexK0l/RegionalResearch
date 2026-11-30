@@ -240,6 +240,7 @@ async function revealLazySabyFinance(page,inspect,sameCard){
       let moved=false;
       if(diag.scroll_steps===0 && await item.count().catch(()=>0)>0){
         diag.finance_item=true;
+        if(!sameCard())break;
         try{
           await item.scrollIntoViewIfNeeded({timeout:1800});
           moved=true;
@@ -251,9 +252,9 @@ async function revealLazySabyFinance(page,inspect,sameCard){
         if(original.max<=20)break;
         if(!await moveWithinCard(fraction)){
           diag.scroller="scroll_failed";
-          // The live Baltic Leasing card lost its original scroll
-          // wrapper while the finance grid was remounting. A detached
-          // wrapper is NOT evidence that the section is absent. Read the
+          // Baltic Leasing reported scroll_failed after two moves.
+          // Its wrapper may have remounted. Scroll failure is NOT
+          // evidence that the finance section is absent. Read the
           // same owned page twice more, without more scrolls or clicks.
           for(let retry=0;retry<2&&sameCard();retry++){
             await wait(350);
