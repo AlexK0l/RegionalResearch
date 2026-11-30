@@ -13,6 +13,7 @@ import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./src/sabyVeh
 import {validSabyFinancialEvidence,scanSabyFinancialDOM,parseSabyFinancialSnapshot} from "./src/sabyFinancials.js";
 import {scanSabyMarkupSnapshotDOM,readSabyMarkupSnapshot} from "./src/sabyMarkupSnapshot.js";
 import {parseSabyFleetTreeRow} from "./src/sabyFleetTree.js";
+import {scanSabyVehicleSummaryDOM} from "./src/sabyVehicleSummary.js";
 import {sabyCardRoute} from "./src/sabyCard.js";
 import {compareSabyVerifiedFleetDetail} from "./src/sabyFleetRouteContinuity.js";
 import {extractSabyPhoneDetails} from "./src/phoneExport.js";
@@ -263,6 +264,14 @@ function projectEvidence({kind,groupKey,category,expected,badIndex,inn}={}){
       names.slice(0,4).map(n=>clean(n.innerText)).filter(s=>s.length>=3&&s.length<=180):[],
       title_count:names.length};
   }
+  if(kind==="fleet_summary"){
+    const heads=[...root.querySelectorAll('[data-qa="contractorCard-transport__header"]')];
+    const widgets=[...root.querySelectorAll('[data-qa="contractorCard-transport"]')];
+    return {status:"observed",headers:heads.slice(0,6).map(e=>({
+      node:structure(e),parents:ancestors(e,root,5),
+      children:[...e.querySelectorAll("*")].slice(0,12).map(structure)})),
+      widget_count:widgets.length,visible_headers:heads.filter(vis).length};
+  }
   if(kind!=="finance")return {status:"bad_kind"};
   const money=s=>/^(?:[+]?\d[\d ]*(?:[.,]\d+)?\s*(?:млрд|млн|тыс)?\s*(?:₽|руб(?:лей|ля|\.?)?)?|[-—–])$/iu.test(s)&&
     s.length<=60?s:null;
@@ -343,12 +352,21 @@ function instrument(page,entry,emit){
         const key=hash([f.years,f.revenueRows,f.reportScale,f.financeHeadings,f.employeeTexts]);
         if(!seen.has(key)&&financeCount<5){
           seen.add(key);financeCount++;
+          const banner=String(f.banner||"").replace(/\s+/gu," ").trim();
+          const safeBanner=banner.length<=60&&/^(?:Выручка\s*:\s*)?[+]?\d[\d ]*(?:[.,]\d+)?\s*(?:млрд|млн|тыс)?\s*(?:₽|руб(?:лей|ля|\.?)?)?$/iu.test(banner)?banner:null;
           emit("EVIDENCE_FINANCE_RESULT",{inn:entry.inn,years:f.years.length,
-            rows:f.revenueRows.length,heading:f.financeHeadings,
+            year_values:f.years.slice(0,80).filter(y=>/^(?:19|20)\d{2}$/.test(String(y))),
+            rows:f.revenueRows.length,value_counts:f.revenueRows.slice(0,8).map(x=>Array.isArray(x)?x.length:null),
+            banner:safeBanner,heading:f.financeHeadings,
             report:!!f.reportFound,parsed:parseSabyFinancialSnapshot(f)});
           await capture("EVIDENCE_FINANCE_DOM",{kind:"finance"});
         }
       }
+    }
+    if(entry.task==="fleet"&&fn===scanSabyVehicleSummaryDOM&&
+      value?.status==="observed"&&!seen.has("summary")){
+      seen.add("summary");
+      await capture("EVIDENCE_FLEET_SUMMARY_DOM",{kind:"fleet_summary"});
     }
     if(entry.task==="fleet"&&value?.status==="observed"&&
       /^-\d{1,9}$/.test(value.groupKey||"")&&isSabyVehicleCategory(value.category)&&
