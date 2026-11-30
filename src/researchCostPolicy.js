@@ -164,6 +164,30 @@ export function contactRequestReserve(hold,label,scope) {
     boundedInt(hold?.recoveryWebCalls,0,0,24);
 }
 
+// The scheduler is deliberately injectable so the offline suite can prove
+// phase barriers and pause behavior without making any paid requests.
+export async function runPriorityContactSchedule({
+  priorityPhoneGroups,phoneGroups,otherGroups,priorityPhoneRows,remainingPhoneRows,
+  holdPrimaryRecovery,releaseRecoveryHold,runContactGroups,runContactGapRecovery,
+  contactSafePoint,clearHold
+}) {
+  try {
+    for(const [cohort,groups,rows] of [
+      ["priority_ab",priorityPhoneGroups,priorityPhoneRows],
+      ["remaining_phone",phoneGroups,remainingPhoneRows]
+    ]){
+      holdPrimaryRecovery(cohort,rows);
+      await runContactGroups(groups);
+      await contactSafePoint();
+      releaseRecoveryHold();
+      await runContactGapRecovery(rows,cohort);
+      await contactSafePoint();
+    }
+    await runContactGroups(otherGroups);
+    await contactSafePoint();
+  }finally{clearHold();}
+}
+
 // Only a source-attributed primary response with an INN and no phone can
 // justify a dedicated second query. Omitted responses are handled by the
 // separate omission queue, not counted twice. Persist attempted IDs.
@@ -171,10 +195,10 @@ export function planPhoneGapRecovery(rows,primaryResults,completed,attempted,idO
   const seen=new Set();
   return (rows||[]).filter(row=>{
     const id=String(idOf(row)||"");
-    // A primary source-backed response is recorded as completed BEFORE
-    // applying its contacts. That is exactly the cohort eligible for a
-    // phone-only retry. The persisted retry IDs prevent duplicate searches.
-    if(!id||seen.has(id)||attempted.has(id)||hasContactPhone(row))return false;
+    // Received primary answers are saved before application. Already committed
+    // rows are excluded: the downstream apply phase deliberately skips them.
+    // The persisted retry IDs prevent duplicate paid searches on resume.
+    if(!id||seen.has(id)||completed.has(id)||attempted.has(id)||hasContactPhone(row))return false;
     seen.add(id);
     const answer=primaryResults.get(id);
     return Boolean(validInn(row?.["ИНН"])&&answer&&
