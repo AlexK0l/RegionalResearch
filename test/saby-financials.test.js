@@ -349,3 +349,43 @@ test("year columns are scoped to one real GridReact table, not a concatenated re
     assert.equal(parseSabyFinancialSnapshot(snapshot(grids)).revenue_rub,null);
   }
 });
+
+
+test("failed finance scroll has a bounded passive remount read, not another navigation",async()=>{
+  for(const mode of ["remounted","absent","changed"]){
+    let reads=0,geometry=0,moves=0,restores=0,owned=true,waits=[];
+    const snapshot={years:[],revenueRows:[],employeeTexts:[],financeHeadings:0,
+      financeNodes:0,reportFound:false,banner:""};
+    const complete={...exampleSnapshot(),financeHeadings:1,reportFound:true};
+    const scroller={first:()=>scroller,evaluate:async(fn,arg)=>{
+      if(arg===undefined){
+        geometry++;
+        if(geometry===1)return {top:0,max:900};
+        throw Error("remounted scroller");
+      }
+      if(arg===0){restores++;return;}
+      moves++;
+      if(mode==="changed")owned=false;
+      throw Error("detached");
+    }};
+    const item={first:()=>item,count:async()=>0};
+    const page={evaluate:async()=>{
+      reads++;
+      return mode==="remounted"&&reads>=3?complete:snapshot;
+    },locator:s=>s.includes('item-key="finance"')?item:scroller,
+      waitForTimeout:async ms=>waits.push(ms)};
+    const run=readSabyFinancials(page,{sameCard:()=>owned});
+    if(mode==="changed"){
+      await assert.rejects(run,/SABY_FINANCE_CARD_CHANGED/);
+      assert.equal(reads,1);
+      assert.equal(restores,0);
+    }else{
+      const data=await run;
+      assert.equal(data.revenue_rub,mode==="remounted"?460300000:null);
+      assert.equal(reads,3);
+      assert.equal(geometry,2);
+      assert.equal(restores,1);
+    }
+    assert.equal(moves,1);
+  }
+});
