@@ -765,7 +765,9 @@ test("a verified partial visit retains useful data and does not trip total-loss 
     result:db,env:{...fullEnv,SABY_CIRCUIT_AFTER:"1"},sessionRunner,maxRestarts:0,
     collectSections:async(_p,r,_s,sections)=>({
       ...record(r,sections),financials:{status:"missing"},trucks:{status:"missing"},
-      errors:["financials: card_changed","trucks: card_changed"]
+      // Only the first visit loses details after reading a valid contact.
+      // The retry visits ordinary missing widgets, not an entirely lost card.
+      errors:sections.contacts?["financials: card_changed","trucks: card_changed"]:[]
     })
   });
   assert.equal(out.stats.phonesAdded,1);
