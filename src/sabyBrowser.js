@@ -20,6 +20,7 @@ import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult} from "./sabySearchState.js";
 import {verifySabyCard,sabyCardRoute,safeCardDiagnostic,
   classifySabyCardReviewCode} from "./sabyCard.js";
+import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
 import { authenticateSaby, sabyCredentials } from "./sabyAuth.js";
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
@@ -717,10 +718,19 @@ async function openCompany(page, row, settings, timing=null) {
   }
   const r=rows[0].rect;
   const listingUrl=page.url();
-  const acceptIdentity=identity=>{
+  const initialGate=createSabyInitialDetailGate({
+    readCard:verifySabyCard,onEvent:status=>console.info("[SABY_INITIAL_DETAIL] "+status)
+  });
+  const acceptIdentity=(identity,verifiedRoute=page.url())=>{
+    if(page.url()!==verifiedRoute||sabyCardRoute(verifiedRoute)!=="detail"||
+       new URL(verifiedRoute).searchParams.has("v"))
+      throw new SabyReview("Saby: карточка изменилась после подтверждения",
+        {scope:"company",code:"card_changed"});
     if(settings.reuseCatalogHistory===true&&publicFallback)
-      rememberSabyCatalogOrigin(page,listingUrl,page.url());
-    return identity;
+      rememberSabyCatalogOrigin(page,listingUrl,verifiedRoute);
+    // Keep the accepted route inside the browser adapter. Never rebind
+    // ownership to an arbitrary page.url() after an awaited call.
+    return {identity,verifiedRoute};
   };
   await page.mouse.click(r.x+Math.min(120,r.w*.25),r.y+Math.min(20,r.h*.25));
   if(timing)timing.search_ms=Math.round(performance.now()-searchStarted);
@@ -734,7 +744,7 @@ async function openCompany(page, row, settings, timing=null) {
   while(Date.now()<cardUntil) {
     try {
       components.card_scans++;
-      const outcome=await measure("card_scan_ms",()=>verifySabyCard(page,inn,name,{
+      const outcome=await measure("card_scan_ms",()=>initialGate.read(page,inn,name,{
         markupFirst:settings.markupFastPath!==false
       }));
       last=outcome;
@@ -744,9 +754,7 @@ async function openCompany(page, row, settings, timing=null) {
           if(timing)timing.markup_owner_hits=1;
         }
         console.info("[SABY_CARD] "+(outcome.proof==="scoped_markup"?"identity_verified_markup":"identity_verified"));
-        if(settings.reuseCatalogHistory===true&&publicFallback)
-          rememberSabyCatalogOrigin(page,listingUrl,page.url());
-        return {inn,name:outcome.verifiedName,verified:true};
+        return acceptIdentity({inn,name:outcome.verifiedName,verified:true},outcome.verifiedRoute);
       }
     } catch {
       // Rendering may be in progress during the route transition.
@@ -759,7 +767,7 @@ async function openCompany(page, row, settings, timing=null) {
     // name, exact INN and KPP on the public profile are independently tied
     // to this authenticated private card. The fallback never accepts a
     // mere unique-INN search row, and is disabled by default.
-    if(publicFallback && !publicFallbackAttempted &&
+    if(publicFallback && !initialGate.pending && !publicFallbackAttempted &&
        Date.now()-startCard>2800 &&
        last.reason==="legal_name_not_verified" &&
        last.detail?.hasScopedInn===true) {
@@ -796,7 +804,7 @@ async function openCompany(page, row, settings, timing=null) {
     // Some Saby layouts do not handle clicks near the row's top edge.
     // One bounded second click is permitted only if the SAME unique
     // company still appears in the search results on the original route.
-    if(!reClicked && Date.now()-startCard>4500 &&
+    if(!initialGate.sawVersioned && !initialGate.blocked && !reClicked && Date.now()-startCard>4500 &&
        page.url()===listingUrl && sabyCardRoute(page.url())==="list") {
       reClicked=true;
       const again=await candidates();
@@ -809,12 +817,13 @@ async function openCompany(page, row, settings, timing=null) {
         );
       }
     }
+    if(initialGate.blocked)break;
     await measure("card_poll_wait_ms",()=>delay(450));
   }
   // A genuinely missing private KPP must NOT trigger more speculative
   // parsing or guessed public URLs. Capture only structural counters to
   // distinguish an unhydrated/wrong owner panel from an unlicensed card.
-  if(publicFallback && ["no_scoped_inn_kpp","private_route_changed"].includes(publicFallbackFailureReason)){
+  if(publicFallback && !initialGate.pending && ["no_scoped_inn_kpp","private_route_changed"].includes(publicFallbackFailureReason)){
     const selectedName=auditSearchName(rows[0]?.text,inn);
     const detailStructure=await diagnoseSabyPrivateOwnerStructure(
       page,inn,selectedName);
@@ -826,7 +835,7 @@ async function openCompany(page, row, settings, timing=null) {
   // an independent opt-in proof bind the CURRENT selected Saby H1 to one
   // strictly scoped, stable private INN/KPP and canonical public identity.
   // Route continuity itself NEVER authorizes data transfer.
-  if(publicFallback &&
+  if(publicFallback && !initialGate.pending &&
      publicFallbackFailureReason==="private_route_changed" &&
      publicFallbackRejection) {
     const inspected=await measure("post_route_ms",()=>verifySabyPostRouteOwnerIdentity(
@@ -848,8 +857,11 @@ async function openCompany(page, row, settings, timing=null) {
   const reviewCode=classifySabyCardReviewCode(last,{
     publicIdentityAttempted:publicFallbackAttempted
   });
+  // A repeatedly unhydrated versioned route is not an ordinary missing
+  // widget. Let the existing bounded circuit/reconnect policy detect it.
+  const hydrationUnresolved=initialGate.sawVersioned&&initialGate.pending&&!initialGate.blocked;
   throw new SabyReview("Saby: карточка не подтверждена: "+last.reason,
-    {scope:"company",code:reviewCode});
+    {scope:hydrationUnresolved?"systemic":"company",code:reviewCode});
   }finally{
     transport?.stop();
     if(timing)for(const key of ["catalog_history_attempted","catalog_history_hit","catalog_history_fallback",
@@ -1613,18 +1625,18 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     const start=performance.now();
     try{return await fn();}finally{timing[key]=(timing[key]||0)+Math.round(performance.now()-start);}
   };
-  let identity;
+  let opened;
   try{
     if(sections){
       const hint=savedSabyFinanceCardUrl(row);
       if(hint){
-        identity=await timed("saved_card_ms",()=>openSavedSabyFinanceCard(page,row,settings));
-        timing.saved_card=identity?"hit":"miss";
+        opened=await timed("saved_card_ms",()=>openSavedSabyFinanceCard(page,row,settings));
+        timing.saved_card=opened?"hit":"miss";
       }
     }
-    if(!identity){
+    if(!opened){
       timing.full_search=true;
-      try{identity=await timed("search_card_ms",()=>openCompany(page,row,settings,timing));}
+      try{opened=await timed("search_card_ms",()=>openCompany(page,row,settings,timing));}
       finally{
         if(Number.isFinite(timing.search_ms))timing.identity_ms=Math.max(0,timing.search_card_ms-timing.search_ms);
         else timing.search_ms=timing.search_card_ms;
@@ -1636,9 +1648,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     if(error&&typeof error==="object")error.sabyTiming={...timing};
     throw error;
   }
-  const verifiedRoute=page.url();
+  const {identity,verifiedRoute}=opened;
   const sameCard=()=>page.url()===verifiedRoute&&sabyCardRoute(verifiedRoute)==="detail"||
     compareSabyVerifiedFleetDetail(verifiedRoute,page.url()).ok;
+  if(!sameCard())throw new SabyReview("Saby: карточка изменилась перед сбором",
+    {code:"card_changed"});
   // One passive hydration window starts at the fresh ownership proof,
   // not again for each section. Contacts retain first priority. Full lazy
   // finance and fleet recovery below is NOT limited by this deadline.
@@ -1927,26 +1941,32 @@ async function openSavedSabyFinanceCard(page,row,settings){
     // Private details and their scoped requisites may mount slowly as
     // Wasaby replaces the card. Wait boundedly, without trusting a URL.
     const limit=Date.now()+Math.min(8500,settings.timeoutMs);
+    const initialGate=createSabyInitialDetailGate({
+      readCard:verifySabyCard,onEvent:status=>console.info("[SABY_INITIAL_DETAIL] "+status)
+    });
     do{
       if(!sameSabyDetailId(url,page.url())){
         reason="route_changed";
         break;
       }
       try{
-        const assessment=await verifySabyCard(page,inn,name,{markupFirst:settings.markupFastPath!==false});
-        if(assessment.ok&&assessment.detail?.hasScopedInn&&sameSabyDetailId(url,page.url())){
+        const assessment=await initialGate.read(page,inn,name,{markupFirst:settings.markupFastPath!==false});
+        if(assessment.ok&&assessment.detail?.hasScopedInn&&page.url()===assessment.verifiedRoute&&
+           sameSabyDetailId(url,assessment.verifiedRoute)){
           console.info("[SABY_FINANCE_SAVED_CARD] "+(assessment.proof==="scoped_markup"?"verified_markup":"verified"));
-          return {inn,name:assessment.verifiedName,verified:true};
+          return {identity:{inn,name:assessment.verifiedName,verified:true},verifiedRoute:assessment.verifiedRoute};
         }
         // Only allowlisted classification; never emit raw names or page DOM.
         const candidate=String(assessment.reason||"");
         reason=new Set(["no_scoped_inn","no_scoped_inn_kpp",
           "legal_name_not_verified","not_detail_page",
-          "detail_loading","inn_not_verified","title_missing"]).has(candidate)?
+          "detail_loading","inn_not_verified","title_missing",
+          "detail_hydration_wait","detail_hydration_blocked"]).has(candidate)?
           candidate:"not_verified";
       }catch{
         reason="verify_unavailable";
       }
+      if(initialGate.blocked)break;
       await delay(400);
     }while(Date.now()<limit);
   }catch{
@@ -1961,12 +1981,17 @@ async function openSavedSabyFinanceCard(page,row,settings){
 // whether opened from its previously verified same-card URL or exact-INN
 // search. It never opens fleet/contacts or calls paid language models.
 export async function collectSabyFinancialsOnly(page, row, settings = sabyBrowserSettings()) {
-  const identity=await openSavedSabyFinanceCard(page,row,settings)||
+  const {identity,verifiedRoute}=await openSavedSabyFinanceCard(page,row,settings)||
     await openCompany(page,row,settings);
+  const same=()=>page.url()===verifiedRoute||compareSabyVerifiedFleetDetail(verifiedRoute,page.url()).ok;
+  if(!same())throw new SabyReview("Saby: карточка изменилась перед финансовой проверкой",
+    {scope:"company",code:"card_changed"});
   await waitForDetailSections(page,Math.min(7000,settings.timeoutMs||45000));
-  const source_url=page.url();
+  if(!same())throw new SabyReview("Saby: карточка изменилась перед финансовой проверкой",
+    {scope:"company",code:"card_changed"});
+  const source_url=verifiedRoute;
   const financials=await readSabyFinancials(page);
-  if(!sameSabyDetailId(source_url,page.url()))
+  if(!same())
     throw new SabyReview("Saby: карточка изменилась во время финансовой проверки",
       {scope:"company",code:"card_changed"});
   return {
