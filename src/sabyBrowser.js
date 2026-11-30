@@ -8,6 +8,7 @@ import { readSabyFinancials } from "./sabyFinancials.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
+import {recoverSabyExactNameCandidate,eligibleSabyNameRecovery} from "./sabyNameSearchRecovery.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch,
   trackSabySessionSockets,hasSabySessionSocketTracker}
   from "./sabySearchTransport.js";
@@ -459,7 +460,7 @@ async function openCompany(page, row, settings, timing=null) {
   console.info("[SABY_SEARCH] "+submitted.method);
   let until=Date.now()+Math.min(18000,settings.timeoutMs);
   let submissionAt=Date.now(),transportRecoveryUsed=false;
-  let rows=[],selection="not_found",lastSelected=null;
+  let rows=[],selection="not_found",lastSelected=null,nameRecovered=false;
   async function candidates() {
     // For optional fallback retain branch rows for Node-side
     // classification, then exclude them BEFORE opening any candidate.
@@ -626,6 +627,32 @@ async function openCompany(page, row, settings, timing=null) {
     if(rows.length===1)
       console.info("[SABY_SEARCH_LATE_RESULT] "+JSON.stringify({status:"candidate_requires_card_verification"}));
   }
+  // A settled foreign/related-only response cannot authorize a click.
+  // Search the exact registered name once instead, and retain every
+  // original card-owner check. No extra query for empty, ambiguous,
+  // truncated, branch-only or service-error results.
+  if(publicFallback&&rows.length!==1&&isListRoute()&&
+     eligibleSabyNameRecovery(lastSelected,transport?.hasIdleCompletedExactInnQuery())){
+    const alternate=await measure("candidate_scan_ms",()=>recoverSabyExactNameCandidate(page,{
+      inn,name,selection:lastSelected,settled:true,
+      readRows:()=>findResultRows(page,inn,{includeInnOnly:true,includeBranches:true})
+    }));
+    console.info("[SABY_SEARCH_NAME_RECOVERY] "+JSON.stringify({
+      status:alternate.reason,candidate:!!alternate.row
+    }));
+    // A name query is NOT the old mounted-INN catalog proof. Do not
+    // reuse any stale pre-name-query transport or catalog information.
+    transport?.stop();
+    transport=null;
+    forgetSabyCatalogOrigin(page);
+    if(alternate.row){
+      rows=[alternate.row];selection=alternate.reason;nameRecovered=true;
+      lastSelected={observed:1,primaryCandidates:1,branches:0,foreignInnRows:0};
+    }else{
+      throw new SabyReview("Saby: безопасный поиск по названию не подтвердил организацию",
+        {scope:"company",code:"search_no_unique_result"});
+    }
+  }
   if(rows.length!==1){
     // A dispatched, fully settled but unresolved query can leave the
     // catalog ready for a DIFFERENT INN. Keep the existing review outcome
@@ -696,12 +723,13 @@ async function openCompany(page, row, settings, timing=null) {
     const reason=String(selection||"");
     const code=new Set(["not_found","strict_name","no_primary",
       "filtered","ambiguous","ambiguous_exact","no_valid_title",
-      "not_found_after_filter"]).has(reason)?reason:"other";
+      "not_found_after_filter","branch_only","no_unambiguous_head","result_window_full","primary_window_full"]).has(reason)?reason:"other";
     console.warn("[SABY_SEARCH_CANDIDATE_DIAG] "+JSON.stringify({
       code:"no_unique_result",reason:code,
       observed:Number(observed.observed||0),
       primary:Number(observed.primaryCandidates||0),
-      branches:Number(observed.branches||0)
+      branches:Number(observed.branches||0),foreign_inn_rows:Number(observed.foreignInnRows||0),
+      not_exact:Number(observed.notExact||0)
     }));
     throw new SabyReview("Saby: однозначная организация по ИНН не найдена",
       {scope:"company",code:"search_no_unique_result"});
@@ -715,7 +743,7 @@ async function openCompany(page, row, settings, timing=null) {
       primary_candidates:final.primaryCandidates||0,
       reason:selection
     }));
-    console.info("[SABY_SEARCH_RESULT] "+selection+"_requires_card_verification");
+    console.info("[SABY_SEARCH_RESULT] "+(nameRecovered?selection:selection+"_requires_card_verification"));
   }
   const r=rows[0].rect;
   const listingUrl=page.url();
@@ -727,7 +755,7 @@ async function openCompany(page, row, settings, timing=null) {
        new URL(verifiedRoute).searchParams.has("v"))
       throw new SabyReview("Saby: карточка изменилась после подтверждения",
         {scope:"company",code:"card_changed"});
-    if(settings.reuseCatalogHistory===true&&publicFallback)
+    if(settings.reuseCatalogHistory===true&&publicFallback&&!nameRecovered)
       rememberSabyCatalogOrigin(page,listingUrl,verifiedRoute);
     // Keep the accepted route inside the browser adapter. Never rebind
     // ownership to an arbitrary page.url() after an awaited call.
@@ -805,7 +833,7 @@ async function openCompany(page, row, settings, timing=null) {
     // Some Saby layouts do not handle clicks near the row's top edge.
     // One bounded second click is permitted only if the SAME unique
     // company still appears in the search results on the original route.
-    if(!initialGate.sawVersioned && !initialGate.blocked && !reClicked && Date.now()-startCard>4500 &&
+    if(!nameRecovered && !initialGate.sawVersioned && !initialGate.blocked && !reClicked && Date.now()-startCard>4500 &&
        page.url()===listingUrl && sabyCardRoute(page.url())==="list") {
       reClicked=true;
       const again=await candidates();
@@ -1774,6 +1802,22 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       result.full_detail_attempts={...detailAttempts};
     return result;
   };
+  // A contact widget can appear during the shared hydration window.
+  // Refresh only an initially missing/partial contact snapshot, never
+  // use a stale or unverified disclosure control.
+  if(fullCard&&sections.contacts&&settings.markupFastPath!==false&&sameCard()&&!markup?.contacts){
+    try{
+      const refreshed=await timed("markup_ms",()=>readSabyMarkupSnapshot(page,{
+        row,identity,originalUrl:verifiedRoute,sections:{contacts:true},allVehicles:false
+      }));
+      timing.markup_scans=(timing.markup_scans||0)+1;
+      if(refreshed){
+        markup={...(markup||{}),contacts:refreshed.contacts,moreContacts:refreshed.moreContacts};
+        timing.markup_scope_hits=1;
+        if(refreshed.moreContacts)timing.markup_contacts_more=1;
+      }
+    }catch{/* Preserve the existing fallback read. */}
+  }
   if(optimized&&sections.contacts)await contactRead();
   if(!contactPanelRestored){
     // Nov 30 regression: 110 vehicles and revenue were skipped when
