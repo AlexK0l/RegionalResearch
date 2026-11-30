@@ -4,7 +4,7 @@ import fs from "node:fs";
 import {
   sabyFleetTreeFooterKey,parseSabyFleetTreeRow,
   validateSabyFleetTreeSnapshot,safeSabyFleetTreeReport,
-  collectSabyFleetTree,readSabyFleetTree,setSabyFleetCategoryExpanded,sabyFleetExpansionBudget
+  collectSabyFleetTree,readSabyFleetTree,setSabyFleetCategoryExpanded,sabyFleetExpansionBudget,revealSabyFleetFooter
 } from "../src/sabyFleetTree.js";
 import {safeSabyFleetFailure} from "../src/sabyFleetDiagnostic.js";
 
@@ -556,4 +556,97 @@ test("missing-footer and invalid-model diagnostics expose only structural reason
   const unsafe=safeSabyFleetTreeReport({footer_state:"SECRET",row_issue:"SECRET"});
   assert.equal(Object.hasOwn(unsafe,"footer_state"),false);
   assert.equal(Object.hasOwn(unsafe,"row_issue"),false);
+});
+
+
+test("observed MG make is valid; arbitrary short or numeric metadata still fails",()=>{
+  assert.deepEqual(parseSabyFleetTreeRow({key:"987",label:"MG"}),{key:"987",model:"MG",year:null});
+  assert.deepEqual(parseSabyFleetTreeRow({key:"987",label:"MG, 2025"}),{key:"987",model:"MG",year:2025});
+  for(const label of ["X","AB","123456","123456, 2025","VIN 1234"]){
+    assert.equal(parseSabyFleetTreeRow({key:"987",label}),null,label);
+  }
+});
+
+test("empty footer recovery accepts only fresh prefix growth or a newly mounted semantic button",async()=>{
+  for(const mode of ["growth","button","stale","prefix","route"]){
+    let route=firstParty,scrolled=0,clicked=0,time=0;
+    const expected=18;
+    const page={url:()=>route,locator:selector=>{
+      assert.match(selector,/node-footer--3/);
+      assert.match(selector,/:has\(\[title="Ещё"\]\)/);
+      return {count:async()=>1,click:async()=>{clicked++;}};
+    }};
+    const read=async()=>{
+      const count=clicked||scrolled&&mode==="growth"?18:14;
+      const snapshot=raw(count,{expected,hasMore:mode==="button"&&scrolled>0&&!clicked});
+      snapshot.expanderState="expanded";
+      snapshot.footerState=snapshot.hasMore?"ready":"button_missing";
+      if(mode==="prefix"&&scrolled)snapshot.rows[0].key="wrong";
+      return snapshot;
+    };
+    const result=await collectSabyFleetTree(page,{expected,originalUrl:firstParty,read,
+      now:()=>time,wait:async ms=>{time+=ms;},maxPolls:3,
+      revealFooter:async(_p,args)=>{
+        assert.equal(args.groupKey,"-3");assert.equal(args.expected,18);
+        scrolled++;
+        if(mode==="route")route=otherCompany;
+        return "scrolled";
+      }});
+    assert.equal(scrolled,1,mode);
+    assert.equal(clicked,mode==="button"?1:0,mode);
+    if(["growth","button"].includes(mode)){
+      assert.equal(result.status,"complete");
+      assert.equal(result.vehicles.length,18);
+      assert.equal(result.scroll_moves,1);
+    }else{
+      assert.equal(result.vehicles,null);
+      assert.equal(result.reason,{stale:"footer_missing",prefix:"row_prefix_changed",route:"wrong_company"}[mode]);
+    }
+  }
+});
+
+test("empty footer scroll targets only its typed drawer, exact group and observed vertical scroll",async()=>{
+  const make=(opts={})=>({
+    isConnected:true,textContent:opts.text||"",children:opts.children||[],
+    classList:{contains:c=>(opts.classes||[]).includes(c)},
+    getBoundingClientRect:()=>opts.rect||{width:600,height:874,top:51,bottom:925},
+    getAttribute:k=>opts.attrs?.[k]??null,
+    querySelectorAll:s=>opts.nodes?.[s]||[],
+    contains:e=>opts.contains?.includes(e)??false
+  });
+  const create=(mode)=>{
+    const footer=make({classes:["controls-Tree__nodeFooter"],
+      children:mode==="nonempty"?[{}]:[],rect:{width:600,height:0,top:1020,bottom:1020}});
+    const scroller=Object.assign(make({contains:[footer]}),{
+      scrollTop:0,scrollHeight:969,clientHeight:874
+    });
+    const group=make({nodes:{
+      ".controls-fontsize-2xl":[make({text:"Грузовые"})],
+      ".controls-DecoratorNumber":[make({text:mode==="wrong_count"?"17":"18"})],
+      '[data-qa="item-expander"]':[make({classes:["controls-TreeGrid__row-expander_expanded",
+        "controls-TreeGrid__row-expander_hiddenNode_default_expanded"]})]
+    }});
+    const list=make({nodes:{
+      '[data-qa="item"][item-key="-3"].controls-Tree__item:not([item-parent-key])':[group],
+      '[data-qa="item"][item-key="node-footer--3"]':mode==="duplicate"?[footer,footer]:[footer],
+      '[data-qa="item"][item-parent-key="-3"][item-key]':Array.from({length:14},()=>({}))
+    }});
+    list.closest=s=>s.includes("scroll_vertical")?scroller:null;
+    const panel=make({contains:mode==="foreign_scroller"?[]:[scroller],
+      nodes:{".controls-ListViewV":[list],
+      ".controls-StackTemplate__caption [title]":[make({attrs:{title:"Автопарк"}})]}});
+    const document={querySelectorAll:s=>s.includes("transportCard:All")?[panel]:[]};
+    const page={url:()=>firstParty,evaluate:async(fn,args)=>{
+      const vm=await import("node:vm");
+      return vm.runInNewContext("("+fn.toString()+")(args)",{args,document,
+        getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1"})});
+    }};
+    return {page,scroller};
+  };
+  for(const mode of ["ok","wrong_count","duplicate","nonempty","foreign_scroller"]){
+    const x=create(mode);
+    const status=await revealSabyFleetFooter(x.page,{originalUrl:firstParty,category:"Грузовые",expected:18,groupKey:"-3"});
+    assert.equal(status,mode==="ok"?"scrolled":"unavailable",mode);
+    assert.equal(x.scroller.scrollTop,mode==="ok"?95:0,mode);
+  }
 });
