@@ -1723,12 +1723,20 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   };
   let contactPanelRestored=true;
   const contactRead=()=>read("contacts",async()=>{
+    // Preserve the original non-disclosure path, including the direct
+    // ownContacts fallback. Only a source-proven "Еще" opts into recovery.
+    if(!fullCard||!markup?.moreContacts||!sameCard()){
+      if(markup?.contacts){
+        timing.markup_contacts_hits=1;
+        return markup.contacts;
+      }
+      return ownContacts(page);
+    }
     let base;
     if(markup?.contacts){
       timing.markup_contacts_hits=1;
       base=markup.contacts;
     }else base=await ownContacts(page);
-    if(!fullCard||!markup?.moreContacts||!sameCard())return base;
     const expanded=await expandSabyOwnContacts(page,{
       row,identity,originalUrl:verifiedRoute,base
     });
