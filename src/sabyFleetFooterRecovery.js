@@ -60,9 +60,14 @@ export async function revealSabyFleetFooter(page,{originalUrl,category,expected,
       // A zero-height footer in view may just be awaiting its lazy render.
       // No speculative click; allow only one bounded wait in the collector.
       if(f.top>=r.top&&f.top<=r.bottom+1)return "visible_empty";
-      if(f.top<r.top||top>=max-1)return "unavailable";
-      const target=Math.min(max,Math.max(top,Math.ceil(top+f.top-r.bottom+Math.min(80,r.height/4))));
-      if(target<=top+1)return "unavailable";
+      // Category collapse/expansion can leave the next exact footer
+      // ABOVE the current viewport. Reposition in either direction;
+      // require a meaningful move in this same typed vertical scroller.
+      const pad=Math.min(80,r.height/4);
+      const target=f.top<r.top?
+        Math.max(0,Math.floor(top+f.top-r.top-pad)):
+        Math.min(max,Math.ceil(top+f.top-r.bottom+pad));
+      if(Math.abs(target-top)<=1)return "unavailable";
       scroller.scrollTop=target;
       return "scrolled";
     },{category,expected,groupKey});
