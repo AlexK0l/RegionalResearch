@@ -7,11 +7,11 @@
 // Category IDs are dynamic. Never assume -3, click anonymous dots,
 // count VIN text leaves as vehicles or deduplicate equal model/year labels.
 //
-// This module is called ONLY from explicit one-company headed Saby smoke.
+// Used by the gated headed production collector and the isolated smoke.
 import {sabyCardRoute} from "./sabyCard.js";
 import {compareSabyVerifiedFleetDetail}
   from "./sabyFleetRouteContinuity.js";
-import {isSabyTruckVehicleLabel}
+import {isSabyTruckVehicleLabel,SABY_NON_VEHICLE_LABEL_PATTERN}
   from "./sabyVehicleLabels.js";
 import {isSabyVehicleCategory} from "./sabyVehicleInventory.js";
 
@@ -25,6 +25,36 @@ const reasons=new Set([
   "button_missing","click_failed","no_growth","click_limit",
   "time_limit","read_failed","category_collapsed","category_state_conflict"
 ]);
+// Actual Nov 30 acceptance: 8 initial rows and 8 added per click,
+// 168 rows after 20 clicks. Use that observed batch size ONLY to plan
+// capacity; actual count, IDs and ordered prefix still prove completion.
+// Normal small fleets keep the existing ceiling and no-growth stop.
+// Full-card callers opt in explicitly; other callers retain old defaults.
+const MAX_FLEET_TREE_CLICKS=160;
+const MAX_FLEET_TREE_MS=600000;
+export function sabyFleetExpansionBudget(count){
+  const n=Number.isSafeInteger(count)&&count>=1&&count<=35000?count:0;
+  return {
+    maxClicks:n<=168?20:Math.min(MAX_FLEET_TREE_CLICKS,Math.ceil(n/8)+2),
+    maxMs:Math.min(MAX_FLEET_TREE_MS,Math.max(175000,15000+Math.ceil(n/8)*3500))
+  };
+}
+const footerStates=new Set(["absent","button_missing","button_ambiguous",
+  "more_label_missing","more_label_ambiguous","not_collapsed","ready"]);
+const rowIssues=new Set(["invalid_item_key","missing_label","short_label","long_label",
+  "non_model_label","truncated_label","no_letters","model_rejected"]);
+const nonModelLabel=new RegExp(SABY_NON_VEHICLE_LABEL_PATTERN,"iu");
+function invalidRowIssue(raw){
+  const key=String(raw?.key||""),label=String(raw?.label||"").replace(/\s+/g," ").trim();
+  if(!/^[a-zA-Z0-9_-]{1,100}$/.test(key)||key.startsWith("node-footer"))return "invalid_item_key";
+  if(!label)return "missing_label";
+  if(label.length<3&&!/^DS$/iu.test(label))return "short_label";
+  if(label.length>150)return "long_label";
+  if(nonModelLabel.test(label))return "non_model_label";
+  if(/(?:\.\.\.|…)\s*$/.test(label))return "truncated_label";
+  if(!/[a-zа-яё]/iu.test(label))return "no_letters";
+  return "model_rejected";
+}
 const limited=(n,max)=>Number.isSafeInteger(n)&&n>=0?
   Math.min(n,max):null;
 export function safeSabyFleetTreeReport(raw={}){
@@ -33,9 +63,12 @@ export function safeSabyFleetTreeReport(raw={}){
     reason:reasons.has(raw?.reason)?raw.reason:"invalid_setup",
     expected:limited(raw?.expected,5000),
     rows:limited(raw?.rows,5000),
-    clicks:limited(raw?.clicks,24),
-    samples:limited(raw?.samples,450),
-    same_company:raw?.same_company===true
+    clicks:limited(raw?.clicks,MAX_FLEET_TREE_CLICKS),
+    samples:limited(raw?.samples,MAX_FLEET_TREE_CLICKS*26+2),
+    same_company:raw?.same_company===true,
+    ...(footerStates.has(raw?.footer_state)?{footer_state:raw.footer_state}:{}),
+    ...(rowIssues.has(raw?.row_issue)?{row_issue:raw.row_issue,
+      row_index:limited(raw.row_index,5000)}:{})
   };
 }
 export function sabyFleetTreeFooterKey(groupKey){
@@ -81,7 +114,8 @@ export function validateSabyFleetTreeSnapshot(
   const ids=new Set(),rows=[];
   for(const raw of snapshot.rows){
     const row=parseSabyFleetTreeRow(raw);
-    if(!row)return {status:"invalid",reason:"invalid_model"};
+    if(!row)return {status:"invalid",reason:"invalid_model",
+      row_issue:invalidRowIssue(raw),row_index:rows.length};
     if(ids.has(row.key))
       return {status:"invalid",reason:"duplicate_item_key"};
     ids.add(row.key);
@@ -97,7 +131,7 @@ export function validateSabyFleetTreeSnapshot(
   }
   return {status:"valid",rows,groupKey:snapshot.groupKey,
     hasMore:snapshot.hasMore===true,
-    footerKey:snapshot.footerKey};
+    footerKey:snapshot.footerKey,footerState:snapshot.footerState};
 }
 
 export async function readSabyFleetTree(page,{expected,discoverCount=false,category="Грузовые"}={}){
@@ -183,10 +217,14 @@ export async function readSabyFleetTree(page,{expected,discoverCount=false,categ
       if(footers.length>1)
         return {status:"invalid",reason:"footer_ambiguous"};
       const footer=footers[0]||null;
-      const button=footer?.querySelector('[data-qa="navigation-button"]');
-      const hasMore=Boolean(button&&button.querySelector(
-        '[title="Ещё"]'
-      )&&button.classList.contains("controls-BigSeparator__collapsed"));
+      const buttons=footer?[...footer.querySelectorAll('[data-qa="navigation-button"]')]:[];
+      const button=buttons.length===1?buttons[0]:null;
+      const moreLabels=button?[...button.querySelectorAll('[title="Ещё"]')]:[];
+      const footerState=!footer?"absent":buttons.length===0?"button_missing":
+        buttons.length!==1?"button_ambiguous":moreLabels.length===0?"more_label_missing":
+        moreLabels.length!==1?"more_label_ambiguous":
+        !button.classList.contains("controls-BigSeparator__collapsed")?"not_collapsed":"ready";
+      const hasMore=footerState==="ready";
       // Both state classes were confirmed on the same live Saby
       // transportCard:All drawer, before and after a manual collapse.
       // Absence of rows alone is NOT evidence that a group is collapsed.
@@ -212,7 +250,7 @@ export async function readSabyFleetTree(page,{expected,discoverCount=false,categ
         }
       }
       return {status:"observed",expected:announced,groupKey:key,
-        category,footerKey,rows,hasMore,expanderState};
+        category,footerKey,rows,hasMore,footerState,expanderState};
     },{expected,discover,category});
   }catch {
     return {status:"invalid",reason:"read_failed"};
@@ -278,12 +316,18 @@ export async function collectSabyFleetTree(page,{
   maxPolls=14,pollMs=300,read=readSabyFleetTree,initialSnapshot=null,category="Грузовые"
 }={}){
   let samples=0,clicks=0,rows=[],groupKey=null,status="incomplete",
-    reason="invalid_setup";
+    reason="invalid_setup",footerState,rowIssue,rowIndex;
+  const noteInvalid=checked=>{
+    reason=checked.reason;
+    rowIssue=checked.row_issue;
+    rowIndex=checked.row_index;
+  };
   const sameCompany=()=>sabyCardRoute(page?.url?.())==="detail"&&
     compareSabyVerifiedFleetDetail(originalUrl,page.url()).ok===true;
   const report=()=>({
     ...safeSabyFleetTreeReport({status,reason,expected,rows:rows.length,
-      clicks,samples,same_company:sameCompany()}),
+      clicks,samples,same_company:sameCompany(),
+      footer_state:footerState,row_issue:rowIssue,row_index:rowIndex}),
     // Private in-memory records only. Never place them in log progress.
     vehicles:status==="complete"?
       rows.map(({model,year})=>({model,year})):null
@@ -295,13 +339,15 @@ export async function collectSabyFleetTree(page,{
   }
   if(initialSnapshot!==null){
     const seed=validateSabyFleetTreeSnapshot(initialSnapshot,{expected,category});
-    if(seed.status!=="valid"){reason=seed.reason;return report();}
+    if(seed.status!=="valid"){noteInvalid(seed);return report();}
     rows=seed.rows;groupKey=seed.groupKey;
     // Do not accept even a complete seed without an independent fresh
     // read confirming its category, count and ordered prefix.
   }
-  const deadline=now()+Math.min(180000,Math.max(1000,maxMs));
-  const limit=Math.min(24,Math.max(1,Math.floor(maxClicks)));
+  const deadline=now()+Math.min(MAX_FLEET_TREE_MS,Math.max(1,
+    Number.isFinite(maxMs)?Math.floor(maxMs):175000));
+  const limit=Math.min(MAX_FLEET_TREE_CLICKS,Math.max(1,
+    Number.isFinite(maxClicks)?Math.floor(maxClicks):20));
   const polls=Math.min(25,Math.max(1,Math.floor(maxPolls)));
   for(let round=0;round<=limit;round++){
     if(!sameCompany()){reason="wrong_company";break;}
@@ -310,8 +356,8 @@ export async function collectSabyFleetTree(page,{
     const verified=validateSabyFleetTreeSnapshot(raw,{
       expected,previousRows:rows,previousGroupKey:groupKey,category
     });
-    if(verified.status!=="valid"){reason=verified.reason;break;}
-    rows=verified.rows;groupKey=verified.groupKey;
+    if(verified.status!=="valid"){noteInvalid(verified);break;}
+    rows=verified.rows;groupKey=verified.groupKey;footerState=verified.footerState;
     if(rows.length===expected){
       if(sameCompany()){reason="complete";status="complete";}
       else reason="wrong_company";
@@ -330,14 +376,16 @@ export async function collectSabyFleetTree(page,{
     const count=await locator.count().catch(()=>0);
     if(count!==1){reason="button_missing";break;}
     if(!sameCompany()){reason="wrong_company";break;}
+    const remaining=deadline-now();
+    if(remaining<=0){reason="time_limit";break;}
     try{
-      await locator.click({timeout:6500});clicks++;
-    }catch{reason="click_failed";break;}
+      await locator.click({timeout:Math.max(1,Math.min(6500,remaining))});clicks++;
+    }catch{reason=now()>=deadline?"time_limit":"click_failed";break;}
     if(!sameCompany()){reason="wrong_company";break;}
     let grown=false,invalid=null;
     for(let p=0;p<polls;p++){
       if(now()>=deadline){reason="time_limit";break;}
-      await wait(Math.max(100,Math.min(900,pollMs)));
+      await wait(Math.min(deadline-now(),Math.max(100,Math.min(900,pollMs))));
       if(!sameCompany()){reason="wrong_company";break;}
       const update=await read(page,{expected,category});samples++;
       const checked=validateSabyFleetTreeSnapshot(update,{
@@ -349,14 +397,15 @@ export async function collectSabyFleetTree(page,{
         // group ID and ordered prefix; never click again during the
         // remount. A real contradiction is still immediately fatal.
         if(["tree_missing","read_failed"].includes(checked.reason))continue;
-        invalid=checked.reason;break;
+        invalid=checked;break;
       }
+      footerState=checked.footerState;
       if(checked.rows.length>rows.length){
         rows=checked.rows;
         grown=true;break;
       }
     }
-    if(invalid){reason=invalid;break;}
+    if(invalid){noteInvalid(invalid);break;}
     if(!sameCompany()){reason="wrong_company";break;}
     if(!grown){if(reason==="time_limit")break;
       reason="no_growth";break;}
