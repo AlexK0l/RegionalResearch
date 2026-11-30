@@ -616,9 +616,9 @@ test("empty footer scroll targets only its typed drawer, exact group and observe
   });
   const create=(mode)=>{
     const footer=make({classes:["controls-Tree__nodeFooter"],
-      children:mode==="nonempty"?[{}]:[],rect:{width:600,height:0,top:1020,bottom:1020}});
+      children:mode==="nonempty"?[{}]:[],rect:{width:600,height:0,top:mode==="above"?-20:1020,bottom:mode==="above"?-20:1020}});
     const scroller=Object.assign(make({contains:[footer]}),{
-      scrollTop:0,scrollHeight:969,clientHeight:874
+      scrollTop:mode==="above"?95:0,scrollHeight:969,clientHeight:874
     });
     const group=make({nodes:{
       ".controls-fontsize-2xl":[make({text:"Грузовые"})],
@@ -643,10 +643,10 @@ test("empty footer scroll targets only its typed drawer, exact group and observe
     }};
     return {page,scroller};
   };
-  for(const mode of ["ok","wrong_count","duplicate","nonempty","foreign_scroller"]){
+  for(const mode of ["ok","above","wrong_count","duplicate","nonempty","foreign_scroller"]){
     const x=create(mode);
     const status=await revealSabyFleetFooter(x.page,{originalUrl:firstParty,category:"Грузовые",expected:18,groupKey:"-3"});
-    assert.equal(status,mode==="ok"?"scrolled":"unavailable",mode);
+    assert.equal(status,["ok","above"].includes(mode)?"scrolled":"unavailable",mode);
     assert.equal(x.scroller.scrollTop,mode==="ok"?95:0,mode);
   }
 });
