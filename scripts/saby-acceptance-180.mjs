@@ -177,9 +177,12 @@ function select(pool){
   const pick=(count,predicate,cohort,sort=null)=>{
     const candidates=ordered.filter(e=>!used.has(e.inn)&&predicate(e));
     if(sort)candidates.sort(sort);
-    const chosen=candidates.slice(0,count);
-    for(const e of chosen)add(e,cohort);
-    if(chosen.length<count)shortages.push({cohort,wanted:count,selected:chosen.length});
+    let chosen=0;
+    for(const e of candidates){
+      if(chosen>=count)break;
+      if(add(e,cohort))chosen++;
+    }
+    if(chosen<count)shortages.push({cohort,wanted:count,selected:chosen});
   };
   for(const m of manual){
     const matched=ordered.find(e=>e.inn===m.inn&&sabyNameMatches(m.name,e.name));
@@ -203,7 +206,7 @@ function select(pool){
   const old=e=>!e.recent;
   pick(4,e=>old(e)&&e.baseline.fleet!==null&&e.baseline.fleet<=24,"full_fleet");
   pick(2,e=>old(e)&&e.baseline.fleet!==null&&
-    (e.baseline.fleet>=25||e.baseline.fleet_groups.length>=3),"complex_fleet",
+    e.baseline.fleet<=150&&(e.baseline.fleet>=25||e.baseline.fleet_groups.length>=3),"complex_fleet",
     (a,b)=>Number(b.baseline.fleet>=25)-Number(a.baseline.fleet>=25)||
       b.baseline.fleet_groups.length-a.baseline.fleet_groups.length);
   pick(4,e=>old(e)&&e.baseline.partial_announced!==null&&e.baseline.partial_groups.length>0,"partial_fleet");
