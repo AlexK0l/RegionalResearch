@@ -301,15 +301,20 @@ test("year columns are scoped to one real GridReact table, not a concatenated re
     getClientRects:()=>[{}],querySelectorAll:()=>[],...extra});
   function grid({years=["2024","2025"],values=["36283.5","45104.1"],
     label="От основной деятельности",duplicateHeaders=false}={}){
-    const wrapper=node(),header=node();
-    const within=e=>e==='[data-qa="gridWrapper"]'?wrapper:
-      e==='[data-qa="header"]'?header:null;
-    const h=["Строка",...years].map(s=>node(s,{closest:within}));
-    if(duplicateHeaders){
-      const clone=node();
-      h.push(...["Строка",...years].map(s=>node(s,{closest:e=>
-        e==='[data-qa="gridWrapper"]'?wrapper:e==='[data-qa="header"]'?clone:null})));
-    }
+    const wrapper=node(),header=node("",{closest:s=>s==='[data-qa="gridWrapper"]'?wrapper:null});
+    const makeHeader=header=>{
+      const within=s=>s==='[data-qa="gridWrapper"]'?wrapper:s==='[data-qa="header"]'?header:null;
+      const cells=["млн ₽","Строка",...years].map(s=>node(s,{closest:within}));
+      header.querySelectorAll=s=>s==='[data-qa="cell"]'?cells:[];
+      return ["Строка",...years].map((s,i)=>node(s,{closest:q=>
+        q==='[data-qa="cell"]'?cells[i+1]:within(q)}));
+    };
+    const h=makeHeader(header);
+    if(duplicateHeaders)h.push(...makeHeader(node("",{
+      closest:s=>s==='[data-qa="gridWrapper"]'?wrapper:null
+    })));
+    const within=s=>s==='[data-qa="gridWrapper"]'?wrapper:
+      s==='[data-qa="header"]'?header:null;
     const row=node("",{closest:within});
     const cells=[label,"2110",...values].map(s=>node(s,{closest:e=>
       e==='[data-qa="row"]'?row:within(e)}));
