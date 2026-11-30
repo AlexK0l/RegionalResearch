@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   parseSabyMoneyRub,parseSabyFinancialSnapshot,
-  validSabyFinancialEvidence,readSabyFinancials
+  validSabyFinancialEvidence,readSabyFinancials,scanSabyFinancialDOM
 } from "../src/sabyFinancials.js";
 import {applySabyEnrichment,sabyStoredSectionCoverage}
   from "../src/sabyEnrichment.js";
@@ -282,4 +282,110 @@ test("one bounded hydration retry keeps source-bound financials without any new 
     status:"collected",revenue_rub:460300000,revenue_year:2025,
     employees:9
   },"new headcount may update while first-attempt revenue is retained");
+});
+
+
+test("observed millions table is more precise than a one-decimal billions banner",()=>{
+  const example={years:["2024","2025"],reportScale:"млн ₽",
+    revenueRows:[["1256.9","1 121.1"]],banner:"Выручка: 1.1 млрд ₽",employeeTexts:["22"]};
+  assert.deepEqual(parseSabyFinancialSnapshot(example,{nowYear:2026}),{
+    status:"collected",revenue_rub:1121100000,revenue_year:2025,employees:22
+  });
+  const wrong={...example,revenueRows:[["1256.9","1 162.7"]]};
+  assert.equal(parseSabyFinancialSnapshot(wrong,{nowYear:2026}).revenue_rub,null);
+  assert.equal(parseSabyFinancialSnapshot({...example,banner:"Выручка: 1.3 млрд ₽"}).revenue_rub,null);
+});
+
+test("year columns are scoped to one real GridReact table, not a concatenated report",()=>{
+  const node=(s="",extra={})=>({textContent:s,isConnected:true,
+    getClientRects:()=>[{}],querySelectorAll:()=>[],...extra});
+  function grid({years=["2024","2025"],values=["36283.5","45104.1"],
+    label="От основной деятельности",duplicateHeaders=false}={}){
+    const wrapper=node(),header=node("",{closest:s=>s==='[data-qa="gridWrapper"]'?wrapper:null});
+    const makeHeader=header=>{
+      const within=s=>s==='[data-qa="gridWrapper"]'?wrapper:s==='[data-qa="header"]'?header:null;
+      const cells=["млн ₽","Строка",...years].map(s=>node(s,{closest:within}));
+      header.querySelectorAll=s=>s==='[data-qa="cell"]'?cells:[];
+      return ["Строка",...years].map((s,i)=>node(s,{closest:q=>
+        q==='[data-qa="cell"]'?cells[i+1]:within(q)}));
+    };
+    const h=makeHeader(header);
+    if(duplicateHeaders)h.push(...makeHeader(node("",{
+      closest:s=>s==='[data-qa="gridWrapper"]'?wrapper:null
+    })));
+    const within=s=>s==='[data-qa="gridWrapper"]'?wrapper:
+      s==='[data-qa="header"]'?header:null;
+    const row=node("",{closest:within});
+    const cells=[label,"2110",...values].map(s=>node(s,{closest:e=>
+      e==='[data-qa="row"]'?row:within(e)}));
+    row.querySelectorAll=s=>s==='[data-qa="cell"]'?cells:[];
+    wrapper.querySelectorAll=s=>({
+      ".analytics-FinAnalysis__stickerHeader_right":h,
+      ".analytics-FinAnalysis__stickerHeader_left":[node("млн ₽",{closest:within})],
+      '[data-qa="row"]':[row]
+    })[s]||[];
+    return wrapper;
+  }
+  function snapshot(grids){
+    const report=node("",{querySelectorAll:s=>s==='[data-qa="gridWrapper"]'?grids:[]});
+    const heading=node("Выручка / Финансы",{closest:()=>report});
+    const root=node("",{querySelectorAll:s=>({
+      '[data-qa="analytics-finanalysis"]':[heading],
+      '[data-qa="contractorCard-CardRatingBanner__Revenue"]':[node("Выручка: 45.1 млрд ₽")]
+    })[s]||[]});
+    return scanSabyFinancialDOM(root);
+  }
+  for(const grids of [[grid(),grid({label:"Баланс"})],
+    [grid({duplicateHeaders:true})],[grid(),grid()]]){
+    const s=snapshot(grids);
+    assert.deepEqual(s.years,["2024","2025"]);
+    assert.equal(s.revenueRows.length,1);
+    assert.equal(parseSabyFinancialSnapshot(s).revenue_rub,45104100000);
+  }
+  // An unrelated table cannot supply a missing or duplicated year.
+  for(const grids of [[grid({years:["2025","2025"]}),grid({label:"Баланс"})],
+    [grid(),grid({values:["36283.5","45103.0"]})],
+    [grid({years:["2023","2024","2025"]})]]){
+    assert.equal(parseSabyFinancialSnapshot(snapshot(grids)).revenue_rub,null);
+  }
+});
+
+
+test("failed finance scroll has a bounded passive remount read, not another navigation",async()=>{
+  for(const mode of ["remounted","absent","changed"]){
+    let reads=0,geometry=0,moves=0,restores=0,owned=true,waits=[];
+    const snapshot={years:[],revenueRows:[],employeeTexts:[],financeHeadings:0,
+      financeNodes:0,reportFound:false,banner:""};
+    const complete={...exampleSnapshot(),financeHeadings:1,reportFound:true};
+    const scroller={first:()=>scroller,evaluate:async(fn,arg)=>{
+      if(arg===undefined){
+        geometry++;
+        if(geometry===1)return {top:0,max:900};
+        throw Error("remounted scroller");
+      }
+      if(arg===0){restores++;return;}
+      moves++;
+      if(mode==="changed")owned=false;
+      throw Error("detached");
+    }};
+    const item={first:()=>item,count:async()=>0};
+    const page={evaluate:async()=>{
+      reads++;
+      return mode==="remounted"&&reads>=3?complete:snapshot;
+    },locator:s=>s.includes('item-key="finance"')?item:scroller,
+      waitForTimeout:async ms=>waits.push(ms)};
+    const run=readSabyFinancials(page,{sameCard:()=>owned});
+    if(mode==="changed"){
+      await assert.rejects(run,/SABY_FINANCE_CARD_CHANGED/);
+      assert.equal(reads,1);
+      assert.equal(restores,0);
+    }else{
+      const data=await run;
+      assert.equal(data.revenue_rub,mode==="remounted"?460300000:null);
+      assert.equal(reads,3);
+      assert.equal(geometry,2);
+      assert.equal(restores,1);
+    }
+    assert.equal(moves,1);
+  }
 });

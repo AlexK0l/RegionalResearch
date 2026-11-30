@@ -2,7 +2,8 @@
 // Wasaby renders invisible-tile-item-* measurement clones. Never count them.
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 import {isSabyVehicleCategory,parseSabyVehicleModel,verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
-import {readSabyFleetTree,collectSabyFleetTree,safeSabyFleetTreeReport,setSabyFleetCategoryExpanded} from "./sabyFleetTree.js";
+import {readSabyFleetTree,collectSabyFleetTree,safeSabyFleetTreeReport,
+  setSabyFleetCategoryExpanded,sabyFleetExpansionBudget} from "./sabyFleetTree.js";
 import {recoverSabyVehicleNavigation} from "./sabyVehicleNavigation.js";
 export function scanSabyVehicleSummaryDOM(root=document){
   const clean=t=>String(t||"").replace(/\s+/g," ").trim();
@@ -115,6 +116,7 @@ function inspectSabyVehicleSummary(raw){
 }
 export function validateSabyVehicleSummary(raw){return inspectSabyVehicleSummary(raw).value;}
 const signature=s=>JSON.stringify(s.groups.map(g=>[g.key,g.category,g.count]).sort((a,b)=>a[0].localeCompare(b[0])));
+const categorySignature=s=>JSON.stringify(s.groups.map(g=>[g.category,g.count]).sort((a,b)=>a[0].localeCompare(b[0])));
 const notify=(onDiagnostic,diagnostic)=>{try{onDiagnostic?.(diagnostic);}catch{/* Diagnostics cannot affect collection. */}};
 function routeDiagnostic(report,reason){
   return {reason,route_reason:ROUTE_REASONS.has(report?.reason)?report.reason:"other_route_guard"};
@@ -147,6 +149,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
+  const footerRecovery=new Set();
   const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
@@ -172,7 +175,32 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       expansion:expandedAttempts.get(g)||"not_attempted",
       release:released.get(g)||"not_attempted",
       result:safe.status,tree_reason:safe.reason,rows:safe.rows,
-      clicks:safe.clicks,samples:safe.samples,same_company:safe.same_company});
+      clicks:safe.clicks,samples:safe.samples,same_company:safe.same_company,
+      ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
+      ...(safe.scroll_moves?{scroll_moves:safe.scroll_moves}:{}),
+      ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
+      click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
+      footer_recovery_attempted:footerRecovery.has(g)});
+  };
+  // A mounted summary-complete group can conceal another group's footer.
+  // Never toggle an incomplete group, and never retry an uncertain click.
+  const releaseCompletedWindow=async()=>{
+    for(const g of [...releasable]){
+      releasable.delete(g);
+      if(!same())return "wrong_company";
+      if(now()>=deadline)break;
+      let seed;
+      try{seed=await readTree(page,{expected:g.count,category:g.category});}catch{}
+      if(!same())return "wrong_company";
+      if(seed?.status!=="observed"||seed.category!==g.category||seed.expected!==g.count||
+         !/^-\d{1,9}$/.test(seed.groupKey||"")||
+         (/^-/u.test(g.key)&&g.key!==seed.groupKey)||seed.expanderState!=="expanded")continue;
+      const action=await toggle(g,seed.groupKey,false);
+      if(!same()||action==="wrong_company")return "wrong_company";
+      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action});
+      if(action==="clicked")return "clicked";
+    }
+    return "unavailable";
   };
   let idle=0;
   while(todo.size&&same()&&now()<deadline){
@@ -218,16 +246,31 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       }
       if(x?.status==="observed"&&(x.rows?.length>0||x.hasMore===true)){
         let r;
-        const collectStarted=now();
+        const collectStarted=now(),budget=sabyFleetExpansionBudget(g.count);
         try{
           r=await collectTree(page,{expected:g.count,category:g.category,
-            originalUrl,initialSnapshot:x,read:readTree,wait,
-            maxMs:Math.max(1000,deadline-now())});
+            originalUrl,initialSnapshot:x,read:readTree,wait,now,
+            maxClicks:budget.maxClicks,maxMs:Math.max(1,Math.min(budget.maxMs,deadline-now()))});
         }catch{r={status:"incomplete",reason:"read_failed",expected:g.count,same_company:same()};}
         spent.set(g,spent.get(g)+Math.max(0,now()-collectStarted));
         if(!same())return false;
         if(r?.status==="complete"&&r.expected===g.count&&r.vehicles?.length===g.count)
           g.vehicles=r.vehicles;
+        // A genuine absent footer before ANY expansion is a bounded
+        // recovery opportunity only if a fully verified summary category
+        // can actually be released. Re-read from scratch, never combine
+        // unverified rows or repeat a pagination click.
+        if(r?.reason==="footer_missing"&&r.clicks===0&&(r.footer_state==="absent"||r.footer_state==="button_missing"&&r.scroll_moves>0)&&
+          !footerRecovery.has(g)){
+          const freed=await releaseCompletedWindow();
+          if(freed==="wrong_company")return false;
+          if(freed==="clicked"){
+            footerRecovery.add(g);active=true;
+            notify(onDiagnostic,{reason:"category_footer_recovery",category:g.category,
+              expected:g.count,release:freed});
+            break;
+          }
+        }
         todo.delete(g);active=true;
         // The live HTML demonstrates a shared rendered-row window:
         // collapsing one group can expose rows in a different group.
@@ -256,22 +299,9 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     // the drawer's rendered row window. Only on a stalled round, try
     // releasing those independently complete groups once, and only
     // from a freshly observed matching expanded header.
-    let freed=false;
-    for(const g of [...releasable]){
-      releasable.delete(g);
-      if(!same()||now()>=deadline)break;
-      let seed;
-      try{seed=await readTree(page,{expected:g.count,category:g.category});}catch{}
-      if(!same())return false;
-      if(seed?.status!=="observed"||seed.category!==g.category||seed.expected!==g.count||
-         !/^-\d{1,9}$/.test(seed.groupKey||"")||
-         (/^-/u.test(g.key)&&g.key!==seed.groupKey)||seed.expanderState!=="expanded")continue;
-      const action=await toggle(g,seed.groupKey,false);
-      if(!same()||action==="wrong_company")return false;
-      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action});
-      if(action==="clicked"){freed=true;break;}
-    }
-    if(freed){idle=0;continue;}
+    const freed=await releaseCompletedWindow();
+    if(freed==="wrong_company")return false;
+    if(freed==="clicked"){idle=0;continue;}
     if(++idle>=20)break;
     await wait(400);
   }
@@ -312,9 +342,9 @@ export async function openSabyAllVehicleDrawer(page,{
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const startingUrl=page?.url?.();
-  let attempts=0,polls=0,encountered=knownOpen===true,lastPresence="unknown";
+  let attempts=0,polls=0,encountered=knownOpen===true,lastPresence="unknown",alternateAllowed=false;
   const finish=status=>({status,opened:status==="visible",attempts,polls,
-    encountered,lastPresence,uiChanged:same()&&page.url()!==startingUrl});
+    encountered,lastPresence,uiChanged:same()&&page.url()!==startingUrl,alternateAllowed});
   const inspect=async()=>{
     if(!same())return "route_guard";
     if(now()>=deadline)return "time_limit";
@@ -346,7 +376,18 @@ export async function openSabyAllVehicleDrawer(page,{
     const target=page.locator('[data-qa="contractorCard-transport"] span[data-qa="contractorCard-transport__header"].contractor-Dialog-customHeader__clickable')
       .filter({hasText:/^\s*Автопарк компании\s*$/u,visible:true});
     try{
-      if(await target.count()!==1||!await target.isVisible())return finish("header_unavailable");
+      const count=await target.count();
+      if(count!==1||!await target.isVisible()){
+        // An absent clickable class is distinct from an ambiguous
+        // interactive header. Only the exact visible non-clickable
+        // widget header can authorize an alternative accordion action.
+        if(count===0&&same()){
+          const plain=page.locator('[data-qa="contractorCard-transport"] [data-qa="contractorCard-transport__header"]:not(.contractor-Dialog-customHeader__clickable)')
+            .filter({hasText:/^\s*Автопарк компании\s*$/u,visible:true});
+          alternateAllowed=await plain.count()===1&&await plain.isVisible()&&same();
+        }
+        return finish("header_unavailable");
+      }
     }catch{return finish("header_unavailable");}
     if(!same())return finish("route_guard");
     state=await inspect();
@@ -380,7 +421,7 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -441,7 +482,21 @@ export async function collectSabyVehicleInventory(page,{
       drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted};
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
-  const deadline=now()+175000,pending=s.groups.filter(g=>!g.vehicles);
+  const pending=s.groups.filter(g=>!g.vehicles);
+  // A retry can have several large independently verified categories
+  // already persisted. Re-read all categories for any fresh complete
+  // fleet, but spend the bounded window on the unresolved ones FIRST.
+  // Priority is scheduling only: no prior rows are promoted to fresh.
+  if(sharedCategoryHydration&&Array.isArray(retryPriorityCategories)){
+    const priority=new Set(retryPriorityCategories.filter(isSabyVehicleCategory));
+    if(priority.size)pending.sort((a,b)=>Number(priority.has(b.category))-Number(priority.has(a.category)));
+  }
+  // Only the full shared production path uses adaptive budget. Sum
+  // pending counts, not already complete tile groups. The one-card
+  // deadline and per-category caps remain hard limits.
+  const budgetMs=sharedCategoryHydration?
+    sabyFleetExpansionBudget(pending.reduce((n,g)=>n+g.count,0)).maxMs:175000;
+  const deadline=now()+budgetMs;
   try{
     if(sharedCategoryHydration){
       const opening=await openSabyAllVehicleDrawer(page,{
@@ -456,6 +511,30 @@ export async function collectSabyVehicleInventory(page,{
         drawer_clicks:opening.attempts,drawer_polls:opening.polls,
         drawer_seen:opened,drawer_mounted_seen:opening.encountered,
         last_presence:opening.lastPresence,ui_changed:opening.uiChanged});
+      // A small fleet may have a non-clickable header. The already
+      // established exact accordion control is an alternate route ONLY
+      // if no drawer/control was clicked or seen, and only if its
+      // independently reconciled index matches the original summary.
+      if(!opened&&opening.status==="header_unavailable"&&
+         opening.alternateAllowed&&!opening.encountered&&!opening.attempts&&headerNavigationRecovery&&!navigationTried&&
+         !missing.navigationAttempted&&same()&&now()<deadline){
+        const recovered=await recoverNavigation(page,{
+          originalUrl,wait,onDiagnostic,readSummary:async()=>null
+        });
+        missing.navigationAttempted=recovered?.navigationAttempted===true;
+        if(!same())return missing;
+        if(recovered?.drawerOpened===true&&recovered.summary?.count===s.count&&
+           Array.isArray(recovered.summary.groups)&&recovered.summary.groups.every(g=>/^-\d{1,9}$/.test(g.key||""))&&
+           new Set(recovered.summary.groups.map(g=>g.key)).size===s.groups.length&&
+           categorySignature(recovered.summary)===categorySignature(s)&&now()<deadline){
+          opened=true;drawerEncountered=true;
+          // Reconciled drawer index uses negative actual tree keys.
+          for(const g of pending){
+            const match=recovered.summary.groups.find(x=>x.category===g.category&&x.count===g.count);
+            if(match&&/^-\d{1,9}$/.test(match.key||""))g.key=match.key;
+          }
+        }
+      }
       // No category polls against a drawer that never appeared. Keep
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();

@@ -124,6 +124,14 @@ export async function findSabyCompanySearch(page, {
 // and Playwright's actionability checks. Reacquire the *safe* field once,
 // without falling back to page.keyboard (which could type into login/other
 // inputs). A failed field action NEVER counts as a searched contractor.
+// Name search is a distinct, explicit recovery action. It is never a
+// substitute for the subsequent exact-INN and own-card verification.
+export function safeSabyRegisteredNameQuery(value){
+  const name=String(value||"").trim();
+  return name.length>=3&&name.length<=180&&/[\p{L}]{3,}/u.test(name)&&
+    !/[\u0000-\u001f\u007f<>@]/u.test(name)&&
+    !/https?:\/\/|www\./iu.test(name)?name:null;
+}
 export async function submitSabyCompanySearch(page, inn, {
   // Proving the exact Saby company-list route is mandatory.
   isListRoute=()=>false,
@@ -132,12 +140,12 @@ export async function submitSabyCompanySearch(page, inn, {
   firstFindTimeoutMs=timeoutMs,
   onTiming=()=>{},
   actionTimeoutMs=8000,
-  maxAttempts=2,
+  maxAttempts=2,registeredNameQuery=false,
   wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
   onRetry=()=>{}
 }={}) {
-  const identifier=String(inn||"");
-  if(!/^(?:\d{10}|\d{12})$/.test(identifier) ||
+  const identifier=registeredNameQuery?safeSabyRegisteredNameQuery(inn):String(inn||"");
+  if((registeredNameQuery?!identifier:!/^(?:\d{10}|\d{12})$/.test(identifier)) ||
      typeof isListRoute!=="function"||!isListRoute())
     return {ok:false,reason:"unsafe_identity_or_route",attempts:0};
   const limit=Math.min(2,Math.max(1,Math.floor(maxAttempts)||2));

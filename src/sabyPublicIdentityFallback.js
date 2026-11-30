@@ -8,7 +8,9 @@ import {compareSabyPrivateDetailUrl,summarizeSabyPrivateRouteDelta} from "./saby
 import {sabyInn,sabyNameMatches,sabyNameTokens} from "./sabyEnrichment.js";
 import {auditSelectSearchResult,auditExtractRequisites} from "./sabyIdentityAudit.js";
 import {verifyPublicSabyIdentity} from "./sabyPublicRegisteredIdentity.js";
-import {sameRegisteredName,sameRegisteredSabyDisplayName} from "./sabyIndependentNameBridge.js";
+import {sameRegisteredName,sameRegisteredSabyDisplayName,verifyIndependentRegistryAlias} from "./sabyIndependentNameBridge.js";
+import {verifyVbrIndependentRegistryAlias} from "./sabyIndependentVbrBridge.js";
+import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 
 const label=(line,key)=>{
   const s=String(line||"").trim();
@@ -228,6 +230,119 @@ export function selectSabyInnCandidate(rows,inn,expectedName) {
     ...summary
   };
 }
+// If the public Saby profile redirects away from its exact canonical
+// URL, never trust the redirected page. A different, independent proof
+// can instead bind the private card's own complete requisites to one
+// registered full/short-name record. No abbreviation heuristic, no
+// source-INN-only identity, and no inferred OGRN from an external search.
+export function extractSabyPrivateRegistryTriplet(text,expectedInn,expectedKpp){
+  const inn=sabyInn(expectedInn),kpp=String(expectedKpp||"");
+  if(inn.length!==10||!KPP.test(kpp))return null;
+  const lines=boundedLines(text),found=[];
+  for(let i=0;i<lines.length;i++){
+    if(!/^(?:Реквизиты|Регистрационные данные)\s*:?\s*$/iu.test(lines[i]))continue;
+    let end=Math.min(lines.length,i+56);
+    for(let j=i+1;j<end;j++){
+      if(AUDIT_SCOPE_BOUNDARY.test(lines[j])){end=j;break;}
+    }
+    const a=field(lines,i+1,end,"ИНН"),b=field(lines,i+1,end,"КПП"),
+      o=field(lines,i+1,end,"ОГРН");
+    // All labelled identifiers, including malformed ones, count toward
+    // ambiguity. A competing partial requisites panel cannot be ignored.
+    if(a.length>1||b.length>1||o.length>1||
+       a.length&&a[0]!==inn||b.length&&b[0]!==kpp)return null;
+    if(a.length===1&&b.length===1&&o.length===1){
+      if(!/^[1-5]\d{12}$/.test(o[0]))return null;
+      found.push({inn,kpp,ogrn:o[0]});
+    }
+  }
+  const unique=[...new Map(found.map(x=>[JSON.stringify(x),x])).values()];
+  return unique.length===1?unique[0]:null;
+}
+export function scanSabyPrivateRegistryOwner({inn}={}){
+  const roots=[...document.querySelectorAll('[data-qa="contractorCard-dialog-Stack"]')];
+  if(roots.length!==1||!roots[0].isConnected)return null;
+  const root=roots[0],clean=x=>String(x||"").replace(/\s+/gu," ").trim();
+  const visible=e=>{
+    if(!e?.isConnected)return false;
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+    return r.width>0&&r.height>0&&s.display!=="none"&&
+      !["hidden","collapse"].includes(s.visibility)&&s.opacity!=="0";
+  };
+  const one=(scope,selector)=>{
+    const a=[...scope.querySelectorAll(selector)].filter(visible);
+    return a.length===1?a[0]:null;
+  };
+  const row=one(root,'[data-qa="ContractorCard-About-ИНН"]');
+  if(!row)return null;
+  const label=one(row,'.contractor-Dialog_About-publicINN_label'),
+    value=one(row,'.contractor-Dialog_INNKPP-pointer');
+  if(!label||!value||clean(label.textContent)!=="ИНН"||clean(value.textContent)!==inn)return null;
+  const names=[...root.querySelectorAll('[data-qa="headersNew-Content"] h1')].filter(visible);
+  if(names.length<1||names.length>4)return null;
+  const title=clean(names[0].innerText);
+  if(title.length<3||title.length>180||names.some(n=>
+    clean(n.innerText)!==title||clean(n.getAttribute("title"))&&clean(n.getAttribute("title"))!==title))return null;
+  const text=String(root.innerText||"");
+  if(!text||text.length>150000)return null;
+  return {title,text};
+}
+const privateRegistryTransportReasons=new Set([
+  "independent_registry_unavailable","independent_registry_navigation_failed",
+  "independent_registry_browser_unavailable","independent_registry_snapshot_unavailable",
+  "independent_registry_http_error","independent_requisites_unavailable"
+]);
+export async function verifySabyPrivateRegistryAlias(page,{inn,kpp,name,selectedSearchTitle,
+  originalUrl,readOwner=()=>page.evaluate(scanSabyPrivateRegistryOwner,{inn}),
+  verifyIndependent=verifyIndependentRegistryAlias,verifyVbr=verifyVbrIndependentRegistryAlias,
+  wait=ms=>page.waitForTimeout(ms)
+}={}){
+  const fail=(reason,attempted=false)=>({ok:false,reason,attempted});
+  const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
+  if(!same()||!selectedSearchTitle||!sabyNameTokens(name).length)return fail("private_registry_not_authorized");
+  const read=async()=>{
+    if(!same())return null;
+    const x=await readOwner();
+    if(!same()||!x?.title||!sabyNameMatches(x.title,selectedSearchTitle))return null;
+    const pair=extractSabyPrivateRegistryTriplet(x.text,inn,kpp);
+    return pair?{...pair,title:x.title}:null;
+  };
+  try{
+    const first=await read();
+    if(!first)return fail("private_registry_triplet_missing");
+    await wait(350);
+    const second=await read();
+    if(!second||JSON.stringify(second)!==JSON.stringify(first))return fail("private_registry_triplet_unstable");
+    const query={expectedInn:inn,expectedKpp:kpp,expectedOgrn:first.ogrn,
+      sourceName:name,sabyShortName:first.title,sabyPublicTitle:first.title};
+    let proof,provider="tbank";
+    try{proof=await verifyIndependent(page,query);}catch{
+      proof={status:"review",reason:"independent_registry_unavailable"};
+    }
+    if(!same())return fail("private_route_changed",true);
+    if(proof?.status!=="verified"&&privateRegistryTransportReasons.has(proof?.reason)&&
+       typeof verifyVbr==="function"){
+      provider="vbr";
+      try{proof=await verifyVbr(page,query);}catch{
+        proof={status:"review",reason:"vbr_browser_unavailable"};
+      }
+    }
+    if(!same())return fail("private_route_changed",true);
+    if(proof?.status!=="verified"||proof.inn!==inn||proof.kpp!==kpp||proof.ogrn!==first.ogrn||
+       !proof.official_full_name||!proof.official_short_name||
+       ![proof.official_full_name,proof.official_short_name].some(x=>sameRegisteredName(name,x))||
+       ![proof.official_full_name,proof.official_short_name].some(x=>sameRegisteredSabyDisplayName(first.title,x)))
+      return fail("private_registry_identity_unverified",true);
+    const last=await read();
+    if(!last||JSON.stringify(last)!==JSON.stringify(first))
+      return fail("private_registry_owner_changed",true);
+    return {ok:true,reason:"registered_private_alias_verified",attempted:true,provider,
+      identity:{inn,name,verified:true,kpp,registered_name:proof.official_full_name,
+        public_title:first.title,verification:"registered_independent_private_requisites",
+        private_pair_basis:"scoped_private_triplet"}};
+  }catch{return fail("private_registry_read_failed");}
+}
+
 export function acceptSabyPublicIdentityFallback({
   expectedInn,expectedName,privateRoute,cardAssessment,
   privateText,privateHeadings,publicResult,selectedSearchTitle=""
@@ -286,10 +401,21 @@ export function acceptSabyPublicIdentityFallback({
     }
   };
 }
+// Keep only enum-like verifier outcomes. Never copy a public response,
+// title, URL, INN/KPP, or unrestricted diagnostic object into the log.
+const safePublicReason=v=>typeof v==="string"&&/^[a-z_]{1,64}$/.test(v)?v:"unknown";
 export function safeSabyAliasDiagnostic(outcome) {
   return {
     reason:String(outcome?.reason||"unknown").slice(0,64),
     accepted:outcome?.ok===true,
+    ...(outcome?.private_registry?{private_registry:{reason:safePublicReason(outcome.private_registry.reason),
+      attempted:outcome.private_registry.attempted===true,verified:outcome.private_registry.ok===true}}:{}),
+    ...(outcome?.public_verification?{public_verification:{
+      reason:safePublicReason(outcome.public_verification.reason),
+      independent_attempted:outcome.public_verification.independent_attempted===true,
+      independent_verified:outcome.public_verification.independent_verified===true,
+      independent_reason:safePublicReason(outcome.public_verification.independent_reason)
+    }}:{}),
     private_pair_basis:outcome?.ok===true?
       String(outcome?.identity?.private_pair_basis||""): "",
     ...(outcome?.private_diagnostic?{
@@ -359,6 +485,7 @@ async function captureSabyPrivateIdentitySnapshot(page) {
 export async function verifySabyPublicNameFallback(page,inn,name,
   cardAssessment,{
     verifyPublic=verifyPublicSabyIdentity,
+    verifyPrivateRegistry=verifySabyPrivateRegistryAlias,
     selectedSearchTitle="",
     maxHydrationPolls=17,
     hydrationIntervalMs=950
@@ -486,13 +613,27 @@ export async function verifySabyPublicNameFallback(page,inn,name,
     return record("selected_private_heading_disconnected");
   const publicResult=await verifyPublic(page,inn,pair.kpp,name);
   if(!stillSameDetail())return record("private_route_changed");
-  const result=acceptSabyPublicIdentityFallback({
+  let privateRegistry=null;
+  if(publicResult?.reason==="public_route_untrusted"&&typeof verifyPrivateRegistry==="function"){
+    privateRegistry=await verifyPrivateRegistry(page,{inn,kpp:pair.kpp,name,
+      selectedSearchTitle,originalUrl:route});
+    if(!stillSameDetail())return record("private_route_changed");
+  }
+  const result=privateRegistry?.ok===true?privateRegistry:acceptSabyPublicIdentityFallback({
     expectedInn:inn,expectedName:name,privateRoute:route,
     cardAssessment,privateText:snapshot.text,
     privateHeadings:snapshot.headings,publicResult,
     selectedSearchTitle
   });
   return {...result,private_diagnostic:privateDiagnostic,
+    ...(privateRegistry?{private_registry:{reason:privateRegistry.reason,
+      attempted:privateRegistry.attempted,ok:privateRegistry.ok}}:{}),
+    public_verification:{
+      reason:safePublicReason(publicResult?.reason),
+      independent_attempted:publicResult?.diagnostic?.independent_bridge_attempted===true,
+      independent_verified:publicResult?.diagnostic?.independent_bridge_verified===true,
+      independent_reason:safePublicReason(publicResult?.diagnostic?.independent_bridge_reason)
+    },
     requisites_tab_opened:requisitesTabOpened,
     hydration_polls:hydrationPolls,
     pair_stability_confirmed:pairStabilityConfirmed,

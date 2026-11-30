@@ -24,6 +24,17 @@ export function parseSabyMoneyRub(value,defaultScale=""){
   return Number.isSafeInteger(rub)&&rub>=0&&rub<=MAX_REVENUE_RUB?rub:null;
 }
 
+// Compare the displayed precision of the two independently labelled
+// amounts. 1.1 млрд is a one-decimal billions display (quantum 100m),
+// not an exact 1.1 billion observation. Keep the report's finer value.
+function displayedMoneyQuantum(value,defaultScale=""){
+  const raw=compact(value).replace(REVENUE_LABEL,""),m=MONEY_PATTERN.exec(raw);
+  if(!m)return 0;
+  const scale=(m[2]||compact(defaultScale).match(/(?:млрд|млн|тыс)(?=\s|₽|$)/iu)?.[0]||"").toLowerCase();
+  const multiplier=scale==="млрд"?1e9:scale==="млн"?1e6:scale==="тыс"?1e3:1;
+  const decimals=(m[1].split(/[.,]/)[1]||"").length;
+  return Math.max(1,multiplier/10**decimals);
+}
 function validRevenue(value){
   return Number.isSafeInteger(value)&&value>0&&value<=MAX_REVENUE_RUB;
 }
@@ -61,7 +72,7 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
   const uniqueRows=[...new Map(lines.filter(Array.isArray)
     .map(row=>[JSON.stringify(row),row])).values()];
   const yearSet=years.filter(Boolean);
-  let revenueRub=null,revenueYear=null;
+  let revenueRub=null,revenueYear=null,revenueQuantum=0;
   // Year columns MUST align one-for-one with amounts. Do not infer years
   // from unrelated chart axis ticks or general "2016-2025" body text.
   if(years.length>0&&yearSet.length===years.length &&
@@ -69,12 +80,14 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
     const cells=uniqueRows[0];
     if(Array.isArray(cells)&&cells.length===years.length){
       const options=years.map((year,i)=>({
-        year,value:parseSabyMoneyRub(cells[i],snapshot?.reportScale)
+        year,value:parseSabyMoneyRub(cells[i],snapshot?.reportScale),
+        quantum:displayedMoneyQuantum(cells[i],snapshot?.reportScale)
       })).filter(x=>validRevenue(x.value))
         .sort((a,b)=>b.year-a.year);
       if(options.length){
         revenueRub=options[0].value;
         revenueYear=options[0].year;
+        revenueQuantum=options[0].quantum;
       }
     }
   }
@@ -87,7 +100,8 @@ export function parseSabyFinancialSnapshot(snapshot,{nowYear=new Date().getUTCFu
     // unequivocal monetary banner is eligible to contradict the year row.
     if(validRevenue(bannerRub) &&
        Math.abs(bannerRub-revenueRub)>
-         Math.max(100000,Math.round(revenueRub*0.01))){
+         Math.max(100000,Math.round(revenueRub*0.01),
+           (displayedMoneyQuantum(banner)+revenueQuantum)/2)){
       revenueRub=null;
       revenueYear=null;
     }
@@ -127,11 +141,11 @@ let financeMissingDiagnostics=0;
 //
 // This is a bounded attempt, not a claim that every firm has revenue. We
 // never use the banner alone to invent a fiscal year or amount.
-async function revealLazySabyFinance(page,inspect){
+async function revealLazySabyFinance(page,inspect,sameCard){
   const diag={scroller:"unavailable",scroll_steps:0,finance_item:false,
     selection:"none",lookup_attempts:0,scroll_retries:0,
-    scroll_reacquired:false};
-  if(typeof page?.locator!=="function")return {snapshot:null,diag};
+    scroll_reacquired:false,post_failure_reads:0};
+  if(typeof page?.locator!=="function"||!sameCard())return {snapshot:null,diag};
   // The user's captured Saby detail HTML places its main scroll node at
   // [data-qa=contractorCard-dialog-Stack] >
   //   ... .controls-SlidingPanel__scrollWrapper >
@@ -156,6 +170,7 @@ async function revealLazySabyFinance(page,inspect){
   for(let attempt=0;attempt<2&&!scroller;attempt++){
     diag.lookup_attempts++;
     for(const [selection,selector] of choices){
+      if(!sameCard())return {snapshot:null,diag};
       try{
         const candidate=page.locator(selector).first();
         const position=await candidate.evaluate(el=>({
@@ -187,6 +202,7 @@ async function revealLazySabyFinance(page,inspect){
   // while the company card and strict ID remain unchanged. Re-select ONLY
   // the same scoped wrapper once. Do not open any card or use body.scrollTop.
   const moveWithinCard=async fraction=>{
+    if(!sameCard())return false;
     const targetSelector=choices.find(([name])=>name===diag.selection)?.[1];
     const move=locator=>locator.evaluate((el,part)=>{
       const max=Math.max(0,el.scrollHeight-el.clientHeight);
@@ -199,6 +215,7 @@ async function revealLazySabyFinance(page,inspect){
       if(!targetSelector)return false;
       diag.scroll_retries++;
       await wait(400);
+      if(!sameCard())return false;
       try{
         const replacement=page.locator(targetSelector).first();
         const geometry=await replacement.evaluate(el=>({
@@ -206,7 +223,7 @@ async function revealLazySabyFinance(page,inspect){
           mounted:el.isConnected!==false
         }),undefined,{timeout:1800});
         if(!geometry?.mounted||!Number.isFinite(geometry.max)||
-           geometry.max<=20)return false;
+           geometry.max<=20||!sameCard())return false;
         await move(replacement);
         scroller=replacement;
         diag.scroll_reacquired=true;
@@ -219,9 +236,11 @@ async function revealLazySabyFinance(page,inspect){
     // has not yet mounted it, sweep a few positions through the card scroller.
     // No arbitrary document.body scroll and no clicks on unrelated panels.
     for(const fraction of [0.5,1,0.75,0.25]){
+      if(!sameCard())break;
       let moved=false;
       if(diag.scroll_steps===0 && await item.count().catch(()=>0)>0){
         diag.finance_item=true;
+        if(!sameCard())break;
         try{
           await item.scrollIntoViewIfNeeded({timeout:1800});
           moved=true;
@@ -233,6 +252,22 @@ async function revealLazySabyFinance(page,inspect){
         if(original.max<=20)break;
         if(!await moveWithinCard(fraction)){
           diag.scroller="scroll_failed";
+          // Baltic Leasing reported scroll_failed after two moves.
+          // Its wrapper may have remounted. Scroll failure is NOT
+          // evidence that the finance section is absent. Read the
+          // same owned page twice more, without more scrolls or clicks.
+          for(let retry=0;retry<2&&sameCard();retry++){
+            await wait(350);
+            if(!sameCard())break;
+            try{
+              const mounted=await inspect();
+              diag.post_failure_reads++;
+              if(mounted?.financeHeadings||!snapshot)snapshot=mounted;
+              if(parseSabyFinancialSnapshot(mounted).revenue_rub!==null){
+                snapshot=mounted;break;
+              }
+            }catch{break;}
+          }
           break;
         }
       }
@@ -240,20 +275,20 @@ async function revealLazySabyFinance(page,inspect){
       await wait(550);
       try{snapshot=await inspect();}
       catch{break;}
-      if(snapshot?.financeHeadings>0 && snapshot?.years?.length>0 &&
-         snapshot?.revenueRows?.length>0)break;
+      if(snapshot?.financeHeadings>0&&parseSabyFinancialSnapshot(snapshot).revenue_rub!==null)break;
     }
   }finally{
     // Wasaby may replace the scroll node while mounting the finance panel.
     // Restore on the original locator, then reacquire the SAME verified
     // dialog scroll node if it detached. Never touch document.body.
     try{
+      if(!sameCard())throw Error("card_changed");
       await scroller.evaluate((el,top)=>{el.scrollTop=top;},original.top,
         {timeout:1500});
     }catch{
       try{
         const scoped=choices.find(([key])=>key===diag.selection)?.[1];
-        if(!scoped)throw Error("scoped_scroller_missing");
+        if(!scoped||!sameCard())throw Error("scoped_scroller_missing");
         await page.locator(scoped).first().evaluate(
           (el,top)=>{el.scrollTop=top;},original.top,{timeout:1500});
         diag.scroll_restore="reacquired";
@@ -297,45 +332,100 @@ export function scanSabyFinancialDOM(root=document){
   const distinct=[...new Set(containers)];
   const report=distinct.length===1?distinct[0]:null;
 
-  // Year headers are the only valid year source. A year in a tooltip,
-  // date of registration, footer or unrelated graph must never be used.
-  const headers=report?[...report.querySelectorAll(
-    ".analytics-FinAnalysis__stickerHeader_right")].filter(visible):[];
-  const leaves=headers.filter(header=>
-    !headers.some(other=>other!==header&&header.contains?.(other)));
-  const years=leaves.flatMap(el=>
-    [...text(el).matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)].map(m=>m[0]));
-  const reportScale=report?text(report.querySelector?.(
-    ".analytics-FinAnalysis__stickerHeader_left")):"";
-
-  const revenueRows=[];
-  if(report&&years.length){
-    const rows=[...report.querySelectorAll('[data-qa="row"]')];
-    for(const row of rows){
-      // Saby GridReact renders rows with CSS display: contents (tw-contents).
-      // Such rows have zero client rects even when their cells are visible;
-      // requiring visible(row) silently dropped ALL revenue rows.
-      if(!row.isConnected)continue;
-      const cells=[...row.querySelectorAll('[data-qa="cell"]')]
-        .filter(el=>visible(el)&&
-          (!el.closest?.('[data-qa="row"]')||
-            el.closest('[data-qa="row"]')===row))
-        .map(text);
-      if(!cells.length)continue;
-      // One to three descriptor cells precede exactly one value for
-      // each year. Never shift amounts into a different accounting year.
-      const labelCount=cells.length-years.length;
-      if(labelCount<1||labelCount>3)continue;
-      const descriptors=cells.slice(0,labelCount);
-      const label=descriptors.join(" ");
-      const primary=/^От\s+основной\s+деятельности(?:\s|$)/iu.test(label);
-      const line2110=/(?:^|\D)2110(?!\d)/u.test(label);
-      const revenue=/^Выручка(?:\s|$)/iu.test(label)&&
-        !/\/|рост|динамик|процент|изменени/iu.test(label)&&
-        (line2110||labelCount===1);
-      if(primary||revenue)revenueRows.push(cells.slice(labelCount));
+  // The actual November 30 report uses data-qa=gridWrapper with a
+  // separate header row and data rows. Multiple mounted grids during
+  // hydration may repeat the complete year sequence. Read the years and
+  // 2110-equivalent row INSIDE THE SAME grid, never globally deduplicate
+  // years or pair a cell with a header from a different report.
+  const gridSelector='[data-qa="gridWrapper"]';
+  const allGrids=report?[...report.querySelectorAll(gridSelector)]:[];
+  const grids=allGrids.filter(g=>!allGrids.some(other=>other!==g&&g.contains?.(other)));
+  const readGrid=(scope,typed)=>{
+    const within=e=>!typed||e.closest?.(gridSelector)===scope;
+    const headers=[...scope.querySelectorAll(
+      ".analytics-FinAnalysis__stickerHeader_right")].filter(e=>within(e)&&visible(e));
+    const leaves=headers.filter(header=>!headers.some(other=>
+      other!==header&&header.contains?.(other)));
+    // Identical complete header copies are allowed only as separately
+    // delimited header rows of this exact grid. Repeated years inside one
+    // row, or different competing header sequences, remain ambiguous.
+    const buckets=new Map();
+    for(const el of leaves){
+      const key=typed?el.closest?.('[data-qa="header"]'):scope;
+      if(!key||!within(key))continue;
+      if(!buckets.has(key))buckets.set(key,[]);
+      const value=text(el);
+      if(typed){
+        if(/^(?:19|20)\d{2}$/.test(value))buckets.get(key).push({year:value,el});
+        else if(/(?<!\d)(?:19|20)\d{2}(?!\d)/u.test(value))
+          buckets.get(key).push({year:"ambiguous",el});
+      }else buckets.get(key).push(...[...value.matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)]
+        .map(m=>({year:m[0],el})));
     }
-  }
+    const headerProofs=[];
+    for(const [header,values] of buckets){
+      if(!values.length)continue;
+      const years=values.map(v=>v.year);
+      let descriptorCount=null;
+      if(typed){
+        const headerCells=[...header.querySelectorAll('[data-qa="cell"]')].filter(e=>
+          visible(e)&&within(e)&&e.closest?.('[data-qa="header"]')===header);
+        descriptorCount=headerCells.length-years.length;
+        const yearCells=values.map(v=>v.el.closest?.('[data-qa="cell"]'));
+        // The observed scale and code columns precede the year cells.
+        // Lock that offset independently of the revenue row's length,
+        // preventing a lost year value from shifting into the code cell.
+        if(descriptorCount<1||descriptorCount>3||
+           yearCells.some((cell,i)=>!cell||cell!==headerCells[descriptorCount+i])){
+          headerProofs.push({years:["ambiguous"],descriptorCount:null});
+          continue;
+        }
+      }
+      headerProofs.push({years,descriptorCount});
+    }
+    const sequences=[...new Map(headerProofs.map(a=>[JSON.stringify(a),a])).values()];
+    const {years=[],descriptorCount=null}=sequences.length===1?sequences[0]:{};
+    const scaleNodes=[...scope.querySelectorAll(".analytics-FinAnalysis__stickerHeader_left")]
+      .filter(e=>within(e)&&visible(e));
+    // Legacy fixture/layout has one label accessible via querySelector.
+    const scales=[...new Set((scaleNodes.length?scaleNodes:
+      !typed?[scope.querySelector?.(".analytics-FinAnalysis__stickerHeader_left")].filter(Boolean):[])
+      .map(text).filter(Boolean))];
+    const reportScale=scales.length===1?scales[0]:"";
+    const revenueRows=[];
+    const validYears=years.length>0&&new Set(years).size===years.length&&
+      years.every(y=>/^(?:19|20)\d{2}$/.test(y));
+    if(validYears&&(!typed||scales.length===1)){
+      for(const row of scope.querySelectorAll('[data-qa="row"]')){
+        // GridReact rows are display:contents; the row itself has no
+        // client rects. Only require the actual cells to be visible.
+        if(!row.isConnected||!within(row))continue;
+        const cells=[...row.querySelectorAll('[data-qa="cell"]')]
+          .filter(el=>visible(el)&&within(el)&&
+            (!el.closest?.('[data-qa="row"]')||el.closest('[data-qa="row"]')===row))
+          .map(text);
+        const labelCount=cells.length-years.length;
+        if(labelCount<1||labelCount>3||typed&&labelCount!==descriptorCount)continue;
+        const label=cells.slice(0,labelCount).join(" ");
+        const primary=/^От\s+основной\s+деятельности(?:\s|$)/iu.test(label);
+        const line2110=/(?:^|\D)2110(?!\d)/u.test(label);
+        const revenue=/^Выручка(?:\s|$)/iu.test(label)&&
+          !/\/|рост|динамик|процент|изменени/iu.test(label)&&(line2110||labelCount===1);
+        if(primary||revenue)revenueRows.push(cells.slice(labelCount));
+      }
+    }
+    return {years,reportScale,revenueRows};
+  };
+  const observations=report?(grids.length?grids.map(g=>readGrid(g,true)):
+    [readGrid(report,false)]):[];
+  // A second unrelated grid with no revenue row cannot invalidate the
+  // matching one. Multiple conflicting revenue tables are not resolved
+  // by choosing the larger value, or the value closest to the banner.
+  const candidates=[...new Map(observations.filter(g=>g.revenueRows.length)
+    .map(g=>[JSON.stringify(g),g])).values()];
+  const selected=candidates.length===1?candidates[0]:
+    candidates.length===0&&observations.length===1?observations[0]:null;
+  const {years=[],reportScale="",revenueRows=[]}=selected||{};
   return {employeeTexts:employees,banner,years,reportScale,revenueRows,
     financeHeadings:headings.length,financeNodes:financeNodes.length,
     financeItemMounted:root.querySelectorAll(
@@ -352,8 +442,13 @@ export function scanSabyFinancialDOM(root=document){
     reportFound:Boolean(report)};
 }
 
-export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true}={}){
-  const inspect=()=>page.evaluate(scanSabyFinancialDOM);
+export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,sameCard=()=>true}={}){
+  const inspect=async()=>{
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    const snapshot=await page.evaluate(scanSabyFinancialDOM);
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    return snapshot;
+  };
 
   let snapshot=await inspect();
   let result=parseSabyFinancialSnapshot(snapshot);
@@ -378,7 +473,8 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // is mounted. Try the verified company's own bounded scroll viewer.
   let lazyDiag={scroller:"not_needed",scroll_steps:0,finance_item:false};
   if(result.revenue_rub===null && !snapshot.financeHeadings){
-    const attempted=await revealLazySabyFinance(page,inspect);
+    const attempted=await revealLazySabyFinance(page,inspect,sameCard);
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     lazyDiag=attempted.diag;
     if(attempted.snapshot){
       snapshot=attempted.snapshot;
@@ -408,7 +504,8 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
       scroll_lookup_attempts:lazyDiag.lookup_attempts||0,
       scroll_retries:lazyDiag.scroll_retries||0,
       scroll_reacquired:lazyDiag.scroll_reacquired===true,
-      scroll_restore:lazyDiag.scroll_restore||"original"
+      scroll_restore:lazyDiag.scroll_restore||"original",
+      post_failure_reads:lazyDiag.post_failure_reads||0
     }));
   }
   return result;
