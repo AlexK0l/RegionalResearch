@@ -24,7 +24,7 @@ import { commercialEligibility, classifyCommercialEntity, statusProofFromFinalIn
 import { stagedRetentionReview } from "./stagedRetention.js";
 import { finalizeProductionResearch, selectedADirectBuyerIsOnlyInference, disclaimsSelectedTrailerEvidence } from "./productionFinalQuality.js";
 import { reuseIdentityObservedFacts } from "./identityFactReuse.js";
-import { fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits, validBatchContactItem, contactResearchPriority, planPriorityContactGroups, isPriorityPhoneGap, contactStageReserve, contactRequestReserve, planPhoneGapRecovery, mergeRecoveredPhoneResult, protectedContactAllowance, previousContactCacheEnabled } from "./researchCostPolicy.js";
+import { fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits, validBatchContactItem, contactResearchPriority, planPriorityContactGroups, isPriorityPhoneGap, contactStageReserve, contactRequestReserve, runPriorityContactSchedule, planPhoneGapRecovery, mergeRecoveredPhoneResult, protectedContactAllowance, previousContactCacheEnabled } from "./researchCostPolicy.js";
 import { COLS, STAT_COLS, MODEL, STEPS } from "./constants.js";
 import { companyEmailCell, mergeCompanyEmail, formatEmailCell } from "./emailContact.js";
 import { runCheckpointedSabyStage12 } from "./sabyCheckpointIntegration.js";
@@ -9143,22 +9143,11 @@ ${JSON.stringify(gaps)}
   };
   // Complete A/B phone recovery before spending the rest on lower grades.
   // Both cohorts share the same durable omission and individual retry quotas.
-  holdPrimaryRecovery("priority_ab",priorityPhoneRows);
-  await runContactGroups(priorityPhoneGroups);
-  await contactSafePoint();
-  releaseRecoveryHold();
-  await runContactGapRecovery(priorityPhoneRows,"priority_ab");
-  await contactSafePoint();
-  holdPrimaryRecovery("remaining_phone",remainingPhoneRows);
-  await runContactGroups(phoneGroups);
-  await contactSafePoint();
-  releaseRecoveryHold();
-  await runContactGapRecovery(remainingPhoneRows,"remaining_phone");
-  await contactSafePoint();
-  // Secondary contact searches cannot spend the ownership-proof reserve.
-  await runContactGroups(otherGroups);
-  await contactSafePoint();
-  delete contactWebBudget.contactStageHold;
+  await runPriorityContactSchedule({
+    priorityPhoneGroups,phoneGroups,otherGroups,priorityPhoneRows,remainingPhoneRows,
+    holdPrimaryRecovery,releaseRecoveryHold,runContactGroups,runContactGapRecovery,
+    contactSafePoint,clearHold:()=>{delete contactWebBudget.contactStageHold;}
+  });
   console.log("[CONTACT_BATCH_EFFICIENCY] " + JSON.stringify({
     batch_model_calls: contactBatchCalls,
     batch_matched_companies: contactBatchMatched,
