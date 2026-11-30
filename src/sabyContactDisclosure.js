@@ -3,6 +3,8 @@
 // treat panel-wide candidates as owned until the scoped disclosure and
 // continuity, base-contact overlap and absence of related entities hold.
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
+import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
+import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 import {extractSabyPhoneDetails,parsePhoneEntries,explicitPhoneDepartment} from "./phoneExport.js";
 
@@ -56,7 +58,7 @@ export function scanSabyDisclosedContactPanel(heading){
 export async function expandSabyOwnContacts(page,{row,identity,originalUrl,base,
   verifyMarkup=readSabyMarkupSnapshot,wait=ms=>page.waitForTimeout(ms)}={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
-  const outcome=(status,contacts=base,restored=true)=>({status,contacts,restored});
+  const outcome=(status,contacts=base,restored=true,closure="not_attempted")=>({status,contacts,restored,closure});
   const verify=()=>verifyMarkup(page,{row,identity,originalUrl,
     sections:{contacts:true},allVehicles:false});
   if(!same()||identity?.verified!==true||base?.status!=="collected"||
@@ -71,10 +73,11 @@ export async function expandSabyOwnContacts(page,{row,identity,originalUrl,base,
     .locator('[data-qa="ContractorCard-Contacts__more"]').filter({visible:true});
   const title=page.getByText("Контакты и телефоны",{exact:true}).filter({visible:true});
   try{
-    if(await target.count()!==1||await title.count()!==0)return outcome("target_not_unique");
+    if(await title.count()!==0)return outcome("overlay_already_open",base,false,"preexisting_overlay");
+    if(await target.count()!==1)return outcome("target_not_unique");
     if(!same())return outcome("card_changed",base,false);
-  }catch{return outcome("target_unavailable");}
-  let status="overlay_missing",candidate=null,last=null,restored=false;
+  }catch{return outcome("target_unavailable",base,false,"target_check_failed");}
+  let status="overlay_missing",candidate=null,last=null,restored=false,closure="not_attempted";
   try{
     await target.click({timeout:3000});
     for(let i=0;i<8;i++){
@@ -100,14 +103,56 @@ export async function expandSabyOwnContacts(page,{row,identity,originalUrl,base,
       // Do not click coordinates or close a different company's card.
       if(same()){
         await page.keyboard.press("Escape");
-        await wait(300);
-        if(same()&&await title.count()===0){
+        // The title or own-card DOM may settle later than the initial
+        // animation. Wait at most three times; do not send another key
+        // or click at an estimated coordinate.
+        for(let i=0;i<3;i++){
+          await wait(i===0?300:350);
+          if(!same()){closure="route_changed";break;}
+          if(await title.count()!==0){closure="overlay_visible";continue;}
           const proof=await verify();
-          restored=Boolean(proof)&&same();
+          if(!same()){closure="route_changed";break;}
+          if(proof&&await title.count()===0&&same()){
+            restored=true;closure="verified";break;
+          }
+          closure="owner_not_restored";
         }
-      }
-    }catch{/* Leave the visit incomplete instead of reading through an overlay. */}
+      }else closure="route_changed";
+    }catch{closure="closure_failed";}
   }
-  if(!restored)return outcome("overlay_not_restored",base,false);
-  return candidate?outcome(status,candidate):outcome(status);
+  if(!restored)return outcome("overlay_not_restored",base,false,closure);
+  return candidate?outcome(status,candidate,true,closure):outcome(status,base,true,closure);
+}
+
+
+// A failed disclosure must never consume the remaining finance/fleet work
+// on an otherwise valid card. The caller supplies its existing exact saved-
+// card opener, with the freshly verified original URL, not a row's old hint.
+// Only ONE navigation. A fresh scoped name/INN read and absence of the
+// overlay are both required; a URL alone or a new opaque card ID is no proof.
+export async function recoverSabyDisclosureCard(page,{row,identity,originalUrl,
+  reopen,verifyMarkup=readSabyMarkupSnapshot}={}){
+  const failed=status=>({status,restored:false});
+  const safe=safeSabyNavigationUrl(originalUrl),inn=sabyInn(row?.["ИНН"]),
+    name=String(row?.["Организация"]||"").trim();
+  const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
+  const owner=proof=>proof?.verified===true&&sabyInn(proof.inn)===inn&&
+    sabyNameMatches(name,proof.name);
+  if(!safe||!inn||!name||!owner(identity)||!same()||typeof reopen!=="function")
+    return failed("reopen_not_authorized");
+  try{
+    const opened=await reopen(safe);
+    if(!opened||!owner(opened.identity)||!same()||
+       page.url()!==opened.verifiedRoute||
+       !compareSabyVerifiedFleetDetail(originalUrl,opened.verifiedRoute).ok||
+       (identity.kpp&&opened.identity.kpp&&identity.kpp!==opened.identity.kpp))
+      return failed("reopen_unverified");
+    const title=page.getByText("Контакты и телефоны",{exact:true}).filter({visible:true});
+    if(await title.count()!==0||!same())return failed("reopen_overlay_present");
+    const proof=await verifyMarkup(page,{row,identity:opened.identity,originalUrl:opened.verifiedRoute,
+      sections:{},allVehicles:false});
+    if(!proof||!same()||await title.count()!==0||!same())
+      return failed("reopen_owner_unverified");
+    return {status:"reopened_verified",restored:true};
+  }catch{return failed("reopen_failed");}
 }
