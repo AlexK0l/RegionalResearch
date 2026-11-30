@@ -61,7 +61,7 @@ import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
 import {collectSabyVehicleInventory} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
-import {expandSabyOwnContacts} from "./sabyContactDisclosure.js";
+import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisclosure.js";
 
 // Typed review classification prevents a missing or ambiguous individual
 // contractor from tripping the circuit breaker for a site-wide failure.
@@ -1657,10 +1657,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   // One passive hydration window starts at the fresh ownership proof,
   // not again for each section. Contacts retain first priority. Full lazy
   // finance and fleet recovery below is NOT limited by this deadline.
-  const readiness=sharedReadiness?createSabyCardReadiness({
+  const newReadiness=()=>sharedReadiness?createSabyCardReadiness({
     timeoutMs:Math.min(7000,settings.timeoutMs||45000),
     sameCard,readVisible:kind=>readFullCardWidgetVisible(page,kind)
   }):null;
+  let readiness=newReadiness();
   // Snapshot once before section interactions. The shared hydration
   // deadline includes this read; an incomplete snapshot never shortens
   // the original active section recovery or consumes another visit.
@@ -1737,12 +1738,19 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       timing.markup_contacts_hits=1;
       base=markup.contacts;
     }else base=await ownContacts(page);
-    const expanded=await expandSabyOwnContacts(page,{
-      row,identity,originalUrl:verifiedRoute,base
-    });
+    // Unexpected disclosure errors are also a failed restoration, not
+    // permission to read the other sections through an unknown overlay.
+    let expanded;
+    try{
+      expanded=await expandSabyOwnContacts(page,{
+        row,identity,originalUrl:verifiedRoute,base
+      });
+    }catch{
+      expanded={contacts:base,restored:false,status:"disclosure_failed",closure:"unknown"};
+    }
     contactPanelRestored=expanded.restored;
     console.info("[SABY_CONTACT_MORE] "+JSON.stringify({
-      status:expanded.status,restored:expanded.restored,
+      status:expanded.status,restored:expanded.restored,closure:expanded.closure,
       phones_before:base?.phones?.length||0,emails_before:base?.emails?.length||0,
       phones_after:expanded.contacts?.phones?.length||0,
       emails_after:expanded.contacts?.emails?.length||0
@@ -1768,12 +1776,34 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   };
   if(optimized&&sections.contacts)await contactRead();
   if(!contactPanelRestored){
-    // Retain already verified base contacts, but never collect finance
-    // or fleet through an unrecognized/unclosed disclosure.
-    if(!sameCard())result.errors.push("contacts: card_changed");
-    if(sections.financials)result.errors.push("financials: unavailable");
-    if(sections.trucks)result.errors.push("trucks: unavailable");
-    return finish();
+    // Nov 30 regression: 110 vehicles and revenue were skipped when
+    // Escape did not restore the owned card. Keep only the pre-disclosure
+    // contacts and attempt ONE re-open of the freshly verified route.
+    // No new search, no second disclosure, no stale widget snapshots.
+    if(sameCard()&&(sections.financials||sections.trucks)){
+      const recovered=await timed("contacts_ms",()=>recoverSabyDisclosureCard(page,{
+        row,identity,originalUrl:verifiedRoute,
+        reopen:url=>openSavedSabyFinanceCard(page,row,{
+          ...settings,timeoutMs:Math.min(15000,settings.timeoutMs||45000)
+        },url)
+      }));
+      console.info("[SABY_CONTACT_REOPEN] "+JSON.stringify({
+        status:recovered.status,restored:recovered.restored
+      }));
+      if(recovered.restored){
+        contactPanelRestored=true;
+        markup=null;
+        readiness=newReadiness();
+      }
+    }
+    if(!contactPanelRestored){
+      // A failed fresh proof cannot authorize other sections. Persist
+      // independent base facts and leave unattempted sections as gaps.
+      if(!sameCard())result.errors.push("contacts: card_changed");
+      if(sections.financials)result.errors.push("financials: unavailable");
+      if(sections.trucks)result.errors.push("trucks: unavailable");
+      return finish();
+    }
   }
   // The full collectors keep their own active recovery. The earlier
   // combined-retry and legacy strategies retain their independent waits.
@@ -1959,8 +1989,9 @@ export function savedSabyFinanceCardUrl(row){
   return safeSabyNavigationUrl(saved.source_url);
 }
 
-async function openSavedSabyFinanceCard(page,row,settings){
-  const url=savedSabyFinanceCardUrl(row);
+async function openSavedSabyFinanceCard(page,row,settings,freshVerifiedUrl=null){
+  const url=freshVerifiedUrl===null?savedSabyFinanceCardUrl(row):
+    safeSabyNavigationUrl(freshVerifiedUrl);
   if(!url)return null;
   const inn=sabyInn(row?.["ИНН"]);
   const name=String(row?.["Организация"]||"").trim();
