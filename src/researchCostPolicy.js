@@ -52,10 +52,10 @@ export function costEnvLimitUsd(env = process.env) {
 // mandatory discovery/identity checks. It is a conservative, configurable
 // soft reservation, not a guarantee about actual OpenAI billing.
 export function protectedContactAllowance(env = process.env) {
-  const webCalls = boundedInt(env.OPENAI_CONTACTS_PROTECTED_WEB_CALLS, 145, 0, 340);
-  const rawUsd = Number(env.OPENAI_CONTACTS_PROTECTED_ESTIMATED_USD ?? 1.2);
+  const webCalls = boundedInt(env.OPENAI_CONTACTS_PROTECTED_WEB_CALLS, 200, 0, 340);
+  const rawUsd = Number(env.OPENAI_CONTACTS_PROTECTED_ESTIMATED_USD ?? 2.4);
   const estimatedUsd = Number.isFinite(rawUsd) ?
-    Math.max(0, Math.min(5, rawUsd)) : 1.2;
+    Math.max(0, Math.min(5, rawUsd)) : 2.4;
   return { webCalls, estimatedUsd };
 }
 
@@ -120,6 +120,48 @@ export function planContactGroups(rows, batchSize) {
   };
   return {phoneGroups:chunk(ordered.filter(row=>!hasContactPhone(row))),
     otherGroups:chunk(ordered.filter(hasContactPhone))};
+}
+
+// Do not let a lower-grade primary batch start before A/B phone gaps have
+// had their first and bounded recovery opportunities. Keep the existing
+// ordering inside each group, and never mix phone and secondary requests.
+export function isPriorityPhoneGap(row) {
+  const grade = String(row?.__final_grade || row?.["Основание"] || "")
+    .trim().toUpperCase().slice(0,1);
+  return !hasContactPhone(row) && (grade === "A" || grade === "B");
+}
+export function planPriorityContactGroups(rows, batchSize) {
+  const all=rows||[];
+  const priority=planContactGroups(all.filter(isPriorityPhoneGap),batchSize);
+  const rest=planContactGroups(all.filter(row=>!isPriorityPhoneGap(row)),batchSize);
+  return {priorityPhoneGroups:priority.phoneGroups,phoneGroups:rest.phoneGroups,
+    otherGroups:rest.otherGroups};
+}
+
+// Reserve part of the ACTUAL remaining common budget, not extra paid calls.
+// Keep at least 75% for primary work when the reserve is first established.
+// A tiny remaining budget must still allow a primary request. The conflict
+// reserve survives both primary and recovery phases, until proof checks.
+export function contactStageReserve(availableCalls,{hasPhoneGaps=false,
+  hasRecoveryCandidates=false,phoneRetries=0,omissionBatches=0,batchWebCalls=2,
+  conflictLimit=6}={}) {
+  const available=boundedInt(availableCalls,0,0,20000);
+  const conflicts=hasPhoneGaps?
+    Math.min(boundedInt(conflictLimit,6,0,6),Math.floor(available*0.05)):0;
+  const recoveryDemand=2*boundedInt(phoneRetries,0,0,150)+
+    (1+boundedInt(batchWebCalls,2,1,3))*boundedInt(omissionBatches,0,0,12);
+  const recovery=hasRecoveryCandidates?
+    Math.min(24,Math.floor(available*0.15),recoveryDemand):0;
+  return {conflictWebCalls:conflicts,recoveryWebCalls:recovery};
+}
+
+// Phone ownership verification is the only contact request allowed to
+// consume the final conflict reserve. Nothing outside contacts is charged
+// to this hold; the global dollar and web limits remain in force.
+export function contactRequestReserve(hold,label,scope) {
+  if(scope!=="contacts"||/^phone verify\s*\|/i.test(String(label||"")))return 0;
+  return boundedInt(hold?.conflictWebCalls,0,0,6)+
+    boundedInt(hold?.recoveryWebCalls,0,0,24);
 }
 
 // Only a source-attributed primary response with an INN and no phone can
