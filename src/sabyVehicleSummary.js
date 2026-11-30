@@ -410,7 +410,7 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[]
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -472,6 +472,14 @@ export async function collectSabyVehicleInventory(page,{
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
   const pending=s.groups.filter(g=>!g.vehicles);
+  // A retry can have several large independently verified categories
+  // already persisted. Re-read all categories for any fresh complete
+  // fleet, but spend the bounded window on the unresolved ones FIRST.
+  // Priority is scheduling only: no prior rows are promoted to fresh.
+  if(sharedCategoryHydration&&Array.isArray(retryPriorityCategories)){
+    const priority=new Set(retryPriorityCategories.filter(isSabyVehicleCategory));
+    if(priority.size)pending.sort((a,b)=>Number(priority.has(b.category))-Number(priority.has(a.category)));
+  }
   // Only the full shared production path uses adaptive budget. Sum
   // pending counts, not already complete tile groups. The one-card
   // deadline and per-category caps remain hard limits.
