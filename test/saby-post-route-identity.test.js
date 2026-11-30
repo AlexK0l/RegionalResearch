@@ -392,7 +392,7 @@ test("only the explicit opt-in path can reach the post-route verifier",()=>{
   assert.equal(sabyBrowserSettings({}).publicIdentityFallback,false);
   const src=fs.readFileSync(
     new URL("../src/sabyBrowser.js",import.meta.url),"utf8");
-  assert.match(src,/if\(publicFallback &&\s+publicFallbackFailureReason==="private_route_changed"/);
+  assert.match(src,/if\(publicFallback && !initialGate\.pending &&\s+publicFallbackFailureReason==="private_route_changed"/);
   assert.match(src,/verifySabyPostRouteOwnerIdentity\(/);
   assert.match(src,/safeSabyPostRouteDiagnostic\(/);
   assert.match(src,/post_route_registered_identity_verified/);

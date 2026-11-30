@@ -10,6 +10,7 @@ import {applySabyEnrichment,sabyEligibleRows,sabyInn,
   sabyWorkGaps,sabyHasWork,sabyFleetCoverage,reconcileStoredSabyPhones,
   sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {collectSabySections,withSabyBrowser,SabyReview} from "./sabyBrowser.js";
+import {lostAllRequestedSabySections} from "./sabyInitialDetailGate.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {isMemoryPause} from "./memoryAdmission.js";
@@ -321,7 +322,8 @@ export async function runSabyContactFirst({
           // Navigation hints do not change any pass cursor, required
           // section, attempt budget or completion evidence. Legacy
           // in-flight sweeps can safely reuse them too.
-          rememberSabyNavigationHint(row,record);
+          const ownershipLost=!relevant&&lostAllRequestedSabySections(record,sections);
+          if(!ownershipLost)rememberSabyNavigationHint(row,record);
           const applied=relevant?applySabyEnrichment(row,record,{phoneOwners:ownerMap,transport}):null;
           gaps.set(entry,workGaps(entry));
           // A navigation/identity failure or an unentered section must
@@ -357,7 +359,13 @@ export async function runSabyContactFirst({
                 state.stats.vehiclesVerified+=applied.verifiedTrucks;
             }
             if(fullCard?any(gaps.get(entry)):any(needs(entry,phase)))state.stats.partialResults++;
-          }else{state.stats.review++;state.stats.companyReviews++;}
+          }else{
+            state.stats.review++;
+            if(ownershipLost){
+              state.stats.systemicErrors++;
+              log("SABY_SECTION_REVIEW",{inn,phase,scope:"systemic",code:"card_changed_all_requested"});
+            }else state.stats.companyReviews++;
+          }
           // Separate full fleet outcomes from contact-only/quick visits.
           // Emit fixed categories, not raw Playwright errors or page data.
           if(sections.trucks&&!sections.quickDetails){
@@ -370,7 +378,7 @@ export async function runSabyContactFirst({
               reason:completeFleet?"verified":code?code.slice(8):
                 status==="missing"?"section_missing":applied?.status==="review"?"identity_mismatch":"unresolved"});
           }
-          consecutive=0;
+          consecutive=ownershipLost?consecutive+1:0;
         }
         // Persist even an unsuccessful attempted task, but keep its data
         // gaps unresolved. Another pass may retry it at most once.

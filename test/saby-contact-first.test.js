@@ -714,3 +714,63 @@ test("ordinary empty and uncertain search errors still retain a second full-card
     assert.deepEqual(out.deferredInns,[]);
   }
 });
+
+test("repeated all-section card_changed records open circuit after durable visits without saving hints",async()=>{
+  const db=result(),saved=[],calls=[];
+  const out=await runSabyContactFirst({
+    result:db,env:{...fullEnv,SABY_CIRCUIT_AFTER:"2"},sessionRunner,maxRestarts:0,
+    collectSections:async(_p,r,_s,sections)=>{
+      calls.push(r["ИНН"]);
+      return {...record(r,sections),
+        contacts:{status:"missing",phones:[],emails:[]},
+        financials:{status:"missing"},trucks:{status:"missing"},
+        errors:["contacts","financials","trucks"].filter(k=>sections[k]).map(k=>k+": card_changed")};
+    },
+    persistCheckpoint:async(_phase,p)=>saved.push(structuredClone(p))
+  });
+  assert.equal(calls.length,2);
+  assert.equal(out.stats.circuitOpen,true);
+  assert.equal(out.stats.fullSweepCompleted,false);
+  assert.equal(out.stats.systemicErrors,2);
+  assert.equal(out.stats.companyReviews,0);
+  assert.equal(out.stats.verified,0);
+  assert.equal(out.passState.attempted.length,2);
+  assert.equal(saved.at(-1).saby_stats.circuitOpen,true);
+  assert.deepEqual(new Set(out.deferredInns),new Set([innA,innB]));
+  assert.ok(db.direct_buyers.every(r=>!r.__evidence?.saby_navigation_hint));
+});
+
+test("ordinary absent contacts and absent fleet do not open a systemic circuit",async()=>{
+  const db=result(),calls=[];
+  const out=await runSabyContactFirst({
+    result:db,env:{...fullEnv,SABY_CIRCUIT_AFTER:"1"},sessionRunner,maxRestarts:0,
+    collectSections:async(_p,r,_s,sections)=>{
+      calls.push(r["ИНН"]);
+      return {...record(r,sections),
+        contacts:{status:"missing",phones:[],emails:[]},
+        financials:{status:"missing"},trucks:{status:"missing"},
+        errors:sections.trucks?["trucks: fleet_heading_missing"]:[]};
+    }
+  });
+  assert.equal(calls.length,4);
+  assert.equal(out.stats.systemicErrors,0);
+  assert.equal(out.stats.circuitOpen,false);
+  assert.equal(out.stats.fullSweepCompleted,true);
+  assert.equal(out.stats.verified,0);
+});
+
+test("a verified partial visit retains useful data and does not trip total-loss circuit",async()=>{
+  const db=result([row(innA,"Альфа")]);
+  const out=await runSabyContactFirst({
+    result:db,env:{...fullEnv,SABY_CIRCUIT_AFTER:"1"},sessionRunner,maxRestarts:0,
+    collectSections:async(_p,r,_s,sections)=>({
+      ...record(r,sections),financials:{status:"missing"},trucks:{status:"missing"},
+      // Only the first visit loses details after reading a valid contact.
+      // The retry visits ordinary missing widgets, not an entirely lost card.
+      errors:sections.contacts?["financials: card_changed","trucks: card_changed"]:[]
+    })
+  });
+  assert.equal(out.stats.phonesAdded,1);
+  assert.equal(out.stats.circuitOpen,false);
+  assert.equal(out.stats.systemicErrors,0);
+});
