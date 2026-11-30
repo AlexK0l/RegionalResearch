@@ -4,7 +4,7 @@ import fs from "node:fs";
 import {
   sabyFleetTreeFooterKey,parseSabyFleetTreeRow,
   validateSabyFleetTreeSnapshot,safeSabyFleetTreeReport,
-  collectSabyFleetTree,readSabyFleetTree,setSabyFleetCategoryExpanded
+  collectSabyFleetTree,readSabyFleetTree,setSabyFleetCategoryExpanded,sabyFleetExpansionBudget
 } from "../src/sabyFleetTree.js";
 import {safeSabyFleetFailure} from "../src/sabyFleetDiagnostic.js";
 
@@ -462,4 +462,98 @@ test("DS and unknown make retain four distinct source vehicles, including absent
   ]);
   for(const label of ["A","XX","VIN","ГРЗ","Ещё","DS…"])
     assert.equal(parseSabyFleetTreeRow({key:"1",label}),null);
+});
+
+
+test("observed eight-row batches can grow beyond 168 without changing small or explicit legacy budgets",async()=>{
+  assert.deepEqual(sabyFleetExpansionBudget(168),{maxClicks:20,maxMs:175000});
+  assert.deepEqual(sabyFleetExpansionBudget(498),{maxClicks:65,maxMs:235500});
+  assert.deepEqual(sabyFleetExpansionBudget(706),{maxClicks:91,maxMs:326500});
+  assert.deepEqual(sabyFleetExpansionBudget(35000),{maxClicks:160,maxMs:600000});
+  for(const n of [undefined,0,-1,NaN,35001,"498"]){
+    assert.deepEqual(sabyFleetExpansionBudget(n),{maxClicks:20,maxMs:175000});
+  }
+  for(const expected of [319,380,498,706]){
+    const counts=Array.from({length:Math.ceil(expected/8)},(_,i)=>Math.min(expected,(i+1)*8));
+    let time=0;
+    const m=fakeBrowser({counts,expected});
+    const result=await collectSabyFleetTree(m.page,{expected,originalUrl:firstParty,
+      ...sabyFleetExpansionBudget(expected),read:m.read,now:()=>time,
+      wait:async ms=>{time+=ms;}});
+    assert.equal(result.status,"complete");
+    assert.equal(result.rows,expected);
+    assert.equal(result.vehicles.length,expected);
+    assert.equal(result.clicks,counts.length-1);
+    assert.equal(m.clicks,result.clicks);
+    assert.ok(result.clicks>20);
+    const legacy=fakeBrowser({counts,expected});
+    const stopped=await collectSabyFleetTree(legacy.page,{expected,originalUrl:firstParty,
+      read:legacy.read,wait:async()=>{}});
+    assert.equal(stopped.reason,"click_limit");
+    assert.equal(stopped.rows,168);
+    assert.equal(stopped.vehicles,null);
+  }
+});
+
+test("extended budget cannot override a changed route or ordered prefix after 20 pages",async()=>{
+  const expected=498,counts=Array.from({length:63},(_,i)=>Math.min(expected,(i+1)*8));
+  const route=fakeBrowser({counts,expected,changeRouteAfter:22});
+  const opts={expected,originalUrl:firstParty,...sabyFleetExpansionBudget(expected),wait:async()=>{}};
+  const lost=await collectSabyFleetTree(route.page,{...opts,read:route.read});
+  assert.equal(lost.reason,"wrong_company");
+  assert.equal(lost.clicks,22);
+  assert.equal(lost.vehicles,null);
+  const changed=fakeBrowser({counts,expected});
+  const prefix=await collectSabyFleetTree(changed.page,{...opts,read:async(...args)=>{
+    const x=await changed.read(...args);
+    if(changed.clicks>=22)x.rows[0].key="unexpected-first";
+    return x;
+  }});
+  assert.equal(prefix.reason,"row_prefix_changed");
+  assert.equal(prefix.clicks,22);
+  assert.equal(prefix.vehicles,null);
+});
+
+test("extended budget still stops at hard cap, no growth and real remaining time",async()=>{
+  const expected=5000,counts=Array.from({length:700},(_,i)=>Math.min(expected,(i+1)*8));
+  const cap=fakeBrowser({counts,expected});
+  const result=await collectSabyFleetTree(cap.page,{expected,originalUrl:firstParty,
+    maxClicks:9999,maxMs:9999999,read:cap.read,wait:async()=>{}});
+  assert.equal(result.reason,"click_limit");
+  assert.equal(result.clicks,160);
+  assert.equal(result.rows,1288);
+  assert.equal(result.vehicles,null);
+  assert.ok(result.samples>300,"telemetry must not clip old limits");
+  let time=0;
+  const timeLimited=fakeBrowser({counts,expected});
+  const stopped=await collectSabyFleetTree(timeLimited.page,{expected,originalUrl:firstParty,
+    read:timeLimited.read,maxClicks:160,maxMs:300,now:()=>time,
+    wait:async ms=>{time+=ms;}});
+  assert.equal(stopped.reason,"time_limit");
+  assert.equal(timeLimited.clicks,1);
+  assert.equal(time,300);
+  assert.equal(stopped.vehicles,null);
+});
+
+test("missing-footer and invalid-model diagnostics expose only structural reasons, not private labels",async()=>{
+  const expected=498,m=fakeBrowser({counts:[16,24],expected});
+  const common={expected,originalUrl:firstParty,wait:async()=>{}};
+  const absent=await collectSabyFleetTree(m.page,{...common,read:async(...args)=>({
+    ...await m.read(...args),hasMore:false,footerState:"absent"})});
+  assert.equal(absent.reason,"footer_missing");
+  assert.equal(absent.footer_state,"absent");
+  assert.equal(m.clicks,0);
+  for(const [label,issue] of [["","missing_label"],["X","short_label"],["VIN SECRET_123","non_model_label"],["MODEL…","truncated_label"],["1234567","no_letters"]]){
+    const result=await collectSabyFleetTree(m.page,{...common,read:async(...args)=>{
+      const x=await m.read(...args);x.rows[1].label=label;return x;
+    }});
+    assert.equal(result.reason,"invalid_model");
+    assert.equal(result.row_issue,issue);
+    assert.equal(result.row_index,1);
+    assert.equal(result.vehicles,null);
+    assert.doesNotMatch(JSON.stringify(result),/SECRET_123|1234567|MODEL…/);
+  }
+  const unsafe=safeSabyFleetTreeReport({footer_state:"SECRET",row_issue:"SECRET"});
+  assert.equal(Object.hasOwn(unsafe,"footer_state"),false);
+  assert.equal(Object.hasOwn(unsafe,"row_issue"),false);
 });

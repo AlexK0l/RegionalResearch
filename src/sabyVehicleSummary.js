@@ -2,7 +2,8 @@
 // Wasaby renders invisible-tile-item-* measurement clones. Never count them.
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 import {isSabyVehicleCategory,parseSabyVehicleModel,verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
-import {readSabyFleetTree,collectSabyFleetTree,safeSabyFleetTreeReport,setSabyFleetCategoryExpanded} from "./sabyFleetTree.js";
+import {readSabyFleetTree,collectSabyFleetTree,safeSabyFleetTreeReport,
+  setSabyFleetCategoryExpanded,sabyFleetExpansionBudget} from "./sabyFleetTree.js";
 import {recoverSabyVehicleNavigation} from "./sabyVehicleNavigation.js";
 export function scanSabyVehicleSummaryDOM(root=document){
   const clean=t=>String(t||"").replace(/\s+/g," ").trim();
@@ -147,6 +148,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
+  const footerRecovery=new Set();
   const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
@@ -172,7 +174,31 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       expansion:expandedAttempts.get(g)||"not_attempted",
       release:released.get(g)||"not_attempted",
       result:safe.status,tree_reason:safe.reason,rows:safe.rows,
-      clicks:safe.clicks,samples:safe.samples,same_company:safe.same_company});
+      clicks:safe.clicks,samples:safe.samples,same_company:safe.same_company,
+      ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
+      ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
+      click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
+      footer_recovery_attempted:footerRecovery.has(g)});
+  };
+  // A mounted summary-complete group can conceal another group's footer.
+  // Never toggle an incomplete group, and never retry an uncertain click.
+  const releaseCompletedWindow=async()=>{
+    for(const g of [...releasable]){
+      releasable.delete(g);
+      if(!same())return "wrong_company";
+      if(now()>=deadline)break;
+      let seed;
+      try{seed=await readTree(page,{expected:g.count,category:g.category});}catch{}
+      if(!same())return "wrong_company";
+      if(seed?.status!=="observed"||seed.category!==g.category||seed.expected!==g.count||
+         !/^-\d{1,9}$/.test(seed.groupKey||"")||
+         (/^-/u.test(g.key)&&g.key!==seed.groupKey)||seed.expanderState!=="expanded")continue;
+      const action=await toggle(g,seed.groupKey,false);
+      if(!same()||action==="wrong_company")return "wrong_company";
+      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action});
+      if(action==="clicked")return "clicked";
+    }
+    return "unavailable";
   };
   let idle=0;
   while(todo.size&&same()&&now()<deadline){
@@ -218,16 +244,31 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       }
       if(x?.status==="observed"&&(x.rows?.length>0||x.hasMore===true)){
         let r;
-        const collectStarted=now();
+        const collectStarted=now(),budget=sabyFleetExpansionBudget(g.count);
         try{
           r=await collectTree(page,{expected:g.count,category:g.category,
-            originalUrl,initialSnapshot:x,read:readTree,wait,
-            maxMs:Math.max(1000,deadline-now())});
+            originalUrl,initialSnapshot:x,read:readTree,wait,now,
+            maxClicks:budget.maxClicks,maxMs:Math.max(1,Math.min(budget.maxMs,deadline-now()))});
         }catch{r={status:"incomplete",reason:"read_failed",expected:g.count,same_company:same()};}
         spent.set(g,spent.get(g)+Math.max(0,now()-collectStarted));
         if(!same())return false;
         if(r?.status==="complete"&&r.expected===g.count&&r.vehicles?.length===g.count)
           g.vehicles=r.vehicles;
+        // A genuine absent footer before ANY expansion is a bounded
+        // recovery opportunity only if a fully verified summary category
+        // can actually be released. Re-read from scratch, never combine
+        // unverified rows or repeat a pagination click.
+        if(r?.reason==="footer_missing"&&r.clicks===0&&r.footer_state==="absent"&&
+          !footerRecovery.has(g)){
+          const freed=await releaseCompletedWindow();
+          if(freed==="wrong_company")return false;
+          if(freed==="clicked"){
+            footerRecovery.add(g);active=true;
+            notify(onDiagnostic,{reason:"category_footer_recovery",category:g.category,
+              expected:g.count,release:freed});
+            break;
+          }
+        }
         todo.delete(g);active=true;
         // The live HTML demonstrates a shared rendered-row window:
         // collapsing one group can expose rows in a different group.
@@ -256,22 +297,9 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     // the drawer's rendered row window. Only on a stalled round, try
     // releasing those independently complete groups once, and only
     // from a freshly observed matching expanded header.
-    let freed=false;
-    for(const g of [...releasable]){
-      releasable.delete(g);
-      if(!same()||now()>=deadline)break;
-      let seed;
-      try{seed=await readTree(page,{expected:g.count,category:g.category});}catch{}
-      if(!same())return false;
-      if(seed?.status!=="observed"||seed.category!==g.category||seed.expected!==g.count||
-         !/^-\d{1,9}$/.test(seed.groupKey||"")||
-         (/^-/u.test(g.key)&&g.key!==seed.groupKey)||seed.expanderState!=="expanded")continue;
-      const action=await toggle(g,seed.groupKey,false);
-      if(!same()||action==="wrong_company")return false;
-      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action});
-      if(action==="clicked"){freed=true;break;}
-    }
-    if(freed){idle=0;continue;}
+    const freed=await releaseCompletedWindow();
+    if(freed==="wrong_company")return false;
+    if(freed==="clicked"){idle=0;continue;}
     if(++idle>=20)break;
     await wait(400);
   }
@@ -441,7 +469,13 @@ export async function collectSabyVehicleInventory(page,{
       drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted};
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
-  const deadline=now()+175000,pending=s.groups.filter(g=>!g.vehicles);
+  const pending=s.groups.filter(g=>!g.vehicles);
+  // Only the full shared production path uses adaptive budget. Sum
+  // pending counts, not already complete tile groups. The one-card
+  // deadline and per-category caps remain hard limits.
+  const budgetMs=sharedCategoryHydration?
+    sabyFleetExpansionBudget(pending.reduce((n,g)=>n+g.count,0)).maxMs:175000;
+  const deadline=now()+budgetMs;
   try{
     if(sharedCategoryHydration){
       const opening=await openSabyAllVehicleDrawer(page,{
