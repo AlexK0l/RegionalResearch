@@ -438,13 +438,14 @@ export async function collectSabyFleetTree(page,{
     }
     if(round===limit){reason="click_limit";break;}
     const footerKey=sabyFleetTreeFooterKey(groupKey);
-    if(footerKey!==verified.footerKey){reason="invalid_group_key";break;}
     let passiveFooter=false;
     if(!verified.hasMore){
       if(verified.footerState!=="button_missing"||raw.expanderState!=="expanded"||
          !rows.length||typeof revealFooter!=="function"){
         reason="footer_missing";break;
       }
+      if(footerKey!==verified.footerKey){reason="invalid_group_key";break;}
+      if(now()>=deadline){reason="time_limit";break;}
       const action=await revealFooter(page,{originalUrl,expected,category,groupKey});
       if(!sameCompany()||action==="wrong_company"){reason="wrong_company";break;}
       if(!["scrolled","visible_empty"].includes(action)){
@@ -456,6 +457,7 @@ export async function collectSabyFleetTree(page,{
     // In the REAL HTML, title="Ещё" belongs to the CHILD of
     // the navigation button, never to the button itself.
     if(!passiveFooter){
+    if(footerKey!==verified.footerKey){reason="invalid_group_key";break;}
     const selector='[data-qa="item"][item-key="'+footerKey+'"] '+
       '[data-qa="navigation-button"].controls-BigSeparator__collapsed'+
       ':has([title="Ещё"])';
