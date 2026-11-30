@@ -366,8 +366,8 @@ async function execute(){
   if(!stats.full_sweep||stats.circuit_open||stats.browser_error)process.exitCode=2;
 }
 async function selftest(){
-  const sample=manual.map((m,i)=>({inn:m.inn,name:m.name,grade:"A",
-    sheet:"direct_buyers",region:"fixture",baseline:null,cohort:"fixture",expected:m}));
+  const sample=[0,1].map(i=>({inn:String(7700000001+i),name:"Test Company "+i,grade:"A",
+    sheet:"direct_buyers",region:"fixture",baseline:null,cohort:"fixture"}));
   const result=newResult(sample);
   const env={SABY_STAGE12_ENABLED:"true",SABY_MAX_COMPANIES:"2",
     SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",
@@ -381,7 +381,7 @@ async function selftest(){
       return {identity:{verified:true,inn:row["ИНН"],name:row["Организация"]},
         source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-0000-0000-000000000001",
         collected_at:new Date().toISOString(),errors:[],
-        contacts:{status:"collected",phones:[row["ИНН"]===manual[0].inn?"79001234561":"79001234562"],
+        contacts:{status:"collected",phones:[row["ИНН"]===sample[0].inn?"79001234561":"79001234562"],
           emails:["fixture@example.org"]},
         financials:{status:"collected",revenue_rub:123000,revenue_year:2025,employees:5},
         trucks:{status:"verified",count:1,vehicles},
