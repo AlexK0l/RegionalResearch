@@ -286,10 +286,19 @@ export function acceptSabyPublicIdentityFallback({
     }
   };
 }
+// Keep only enum-like verifier outcomes. Never copy a public response,
+// title, URL, INN/KPP, or unrestricted diagnostic object into the log.
+const safePublicReason=v=>typeof v==="string"&&/^[a-z_]{1,64}$/.test(v)?v:"unknown";
 export function safeSabyAliasDiagnostic(outcome) {
   return {
     reason:String(outcome?.reason||"unknown").slice(0,64),
     accepted:outcome?.ok===true,
+    ...(outcome?.public_verification?{public_verification:{
+      reason:safePublicReason(outcome.public_verification.reason),
+      independent_attempted:outcome.public_verification.independent_attempted===true,
+      independent_verified:outcome.public_verification.independent_verified===true,
+      independent_reason:safePublicReason(outcome.public_verification.independent_reason)
+    }}:{}),
     private_pair_basis:outcome?.ok===true?
       String(outcome?.identity?.private_pair_basis||""): "",
     ...(outcome?.private_diagnostic?{
@@ -493,6 +502,12 @@ export async function verifySabyPublicNameFallback(page,inn,name,
     selectedSearchTitle
   });
   return {...result,private_diagnostic:privateDiagnostic,
+    public_verification:{
+      reason:safePublicReason(publicResult?.reason),
+      independent_attempted:publicResult?.diagnostic?.independent_bridge_attempted===true,
+      independent_verified:publicResult?.diagnostic?.independent_bridge_verified===true,
+      independent_reason:safePublicReason(publicResult?.diagnostic?.independent_bridge_reason)
+    },
     requisites_tab_opened:requisitesTabOpened,
     hydration_polls:hydrationPolls,
     pair_stability_confirmed:pairStabilityConfirmed,

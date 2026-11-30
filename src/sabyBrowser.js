@@ -61,6 +61,7 @@ import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
 import {collectSabyVehicleInventory} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
+import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisclosure.js";
 
 // Typed review classification prevents a missing or ambiguous individual
 // contractor from tripping the circuit breaker for a site-wide failure.
@@ -1656,10 +1657,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   // One passive hydration window starts at the fresh ownership proof,
   // not again for each section. Contacts retain first priority. Full lazy
   // finance and fleet recovery below is NOT limited by this deadline.
-  const readiness=sharedReadiness?createSabyCardReadiness({
+  const newReadiness=()=>sharedReadiness?createSabyCardReadiness({
     timeoutMs:Math.min(7000,settings.timeoutMs||45000),
     sameCard,readVisible:kind=>readFullCardWidgetVisible(page,kind)
   }):null;
+  let readiness=newReadiness();
   // Snapshot once before section interactions. The shared hydration
   // deadline includes this read; an incomplete snapshot never shortens
   // the original active section recovery or consumes another visit.
@@ -1720,12 +1722,40 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       result[key]=value;
     }catch{result.errors.push(key+": unavailable");}
   };
-  const contactRead=()=>read("contacts",()=>{
+  let contactPanelRestored=true;
+  const contactRead=()=>read("contacts",async()=>{
+    // Preserve the original non-disclosure path, including the direct
+    // ownContacts fallback. Only a source-proven "Еще" opts into recovery.
+    if(!fullCard||!markup?.moreContacts||!sameCard()){
+      if(markup?.contacts){
+        timing.markup_contacts_hits=1;
+        return markup.contacts;
+      }
+      return ownContacts(page);
+    }
+    let base;
     if(markup?.contacts){
       timing.markup_contacts_hits=1;
-      return markup.contacts;
+      base=markup.contacts;
+    }else base=await ownContacts(page);
+    // Unexpected disclosure errors are also a failed restoration, not
+    // permission to read the other sections through an unknown overlay.
+    let expanded;
+    try{
+      expanded=await expandSabyOwnContacts(page,{
+        row,identity,originalUrl:verifiedRoute,base
+      });
+    }catch{
+      expanded={contacts:base,restored:false,status:"disclosure_failed",closure:"unknown"};
     }
-    return ownContacts(page);
+    contactPanelRestored=expanded.restored;
+    console.info("[SABY_CONTACT_MORE] "+JSON.stringify({
+      status:expanded.status,restored:expanded.restored,closure:expanded.closure,
+      phones_before:base?.phones?.length||0,emails_before:base?.emails?.length||0,
+      phones_after:expanded.contacts?.phones?.length||0,
+      emails_after:expanded.contacts?.emails?.length||0
+    }));
+    return expanded.contacts;
   });
   const financeRead=()=>read("financials",()=>{
     if(markup?.financials){
@@ -1733,7 +1763,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       return markup.financials;
     }
     return readSabyFinancials(page,{
-      visibleOnly:quick,
+      visibleOnly:quick,sameCard,
       needsRevenue:!optimized||sabyFinancialGaps(row).revenue
     });
   });
@@ -1745,6 +1775,36 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     return result;
   };
   if(optimized&&sections.contacts)await contactRead();
+  if(!contactPanelRestored){
+    // Nov 30 regression: 110 vehicles and revenue were skipped when
+    // Escape did not restore the owned card. Keep only the pre-disclosure
+    // contacts and attempt ONE re-open of the freshly verified route.
+    // No new search, no second disclosure, no stale widget snapshots.
+    if(sameCard()&&(sections.financials||sections.trucks)){
+      const recovered=await timed("contacts_ms",()=>recoverSabyDisclosureCard(page,{
+        row,identity,originalUrl:verifiedRoute,
+        reopen:url=>openSavedSabyFinanceCard(page,row,{
+          ...settings,timeoutMs:Math.min(15000,settings.timeoutMs||45000)
+        },url)
+      }));
+      console.info("[SABY_CONTACT_REOPEN] "+JSON.stringify({
+        status:recovered.status,restored:recovered.restored
+      }));
+      if(recovered.restored){
+        contactPanelRestored=true;
+        markup=null;
+        readiness=newReadiness();
+      }
+    }
+    if(!contactPanelRestored){
+      // A failed fresh proof cannot authorize other sections. Persist
+      // independent base facts and leave unattempted sections as gaps.
+      if(!sameCard())result.errors.push("contacts: card_changed");
+      if(sections.financials)result.errors.push("financials: unavailable");
+      if(sections.trucks)result.errors.push("trucks: unavailable");
+      return finish();
+    }
+  }
   // The full collectors keep their own active recovery. The earlier
   // combined-retry and legacy strategies retain their independent waits.
   if(fullCard){
@@ -1929,8 +1989,9 @@ export function savedSabyFinanceCardUrl(row){
   return safeSabyNavigationUrl(saved.source_url);
 }
 
-async function openSavedSabyFinanceCard(page,row,settings){
-  const url=savedSabyFinanceCardUrl(row);
+async function openSavedSabyFinanceCard(page,row,settings,freshVerifiedUrl=null){
+  const url=freshVerifiedUrl===null?savedSabyFinanceCardUrl(row):
+    safeSabyNavigationUrl(freshVerifiedUrl);
   if(!url)return null;
   const inn=sabyInn(row?.["ИНН"]);
   const name=String(row?.["Организация"]||"").trim();
@@ -1990,7 +2051,7 @@ export async function collectSabyFinancialsOnly(page, row, settings = sabyBrowse
   if(!same())throw new SabyReview("Saby: карточка изменилась перед финансовой проверкой",
     {scope:"company",code:"card_changed"});
   const source_url=verifiedRoute;
-  const financials=await readSabyFinancials(page);
+  const financials=await readSabyFinancials(page,{sameCard:same});
   if(!same())
     throw new SabyReview("Saby: карточка изменилась во время финансовой проверки",
       {scope:"company",code:"card_changed"});
