@@ -48,7 +48,7 @@ function invalidRowIssue(raw){
   const key=String(raw?.key||""),label=String(raw?.label||"").replace(/\s+/g," ").trim();
   if(!/^[a-zA-Z0-9_-]{1,100}$/.test(key)||key.startsWith("node-footer"))return "invalid_item_key";
   if(!label)return "missing_label";
-  if(label.length<3&&!/^DS$/iu.test(label))return "short_label";
+  if(label.length<3&&!/^(?:DS|MG)$/iu.test(label))return "short_label";
   if(label.length>150)return "long_label";
   if(nonModelLabel.test(label))return "non_model_label";
   if(/(?:\.\.\.|…)\s*$/.test(label))return "truncated_label";
@@ -67,6 +67,7 @@ export function safeSabyFleetTreeReport(raw={}){
     samples:limited(raw?.samples,MAX_FLEET_TREE_CLICKS*26+2),
     same_company:raw?.same_company===true,
     ...(footerStates.has(raw?.footer_state)?{footer_state:raw.footer_state}:{}),
+    ...(Number.isSafeInteger(raw?.scroll_moves)&&raw.scroll_moves>0?{scroll_moves:limited(raw.scroll_moves,MAX_FLEET_TREE_CLICKS)}:{}),
     ...(rowIssues.has(raw?.row_issue)?{row_issue:raw.row_issue,
       row_index:limited(raw.row_index,5000)}:{})
   };
@@ -306,6 +307,76 @@ export async function setSabyFleetCategoryExpanded(page,{
   }catch{return same()?"click_failed":"wrong_company";}
 }
 
+// Nov 30 evidence: the exact group footer is a zero-height, empty
+// controls-Tree__nodeFooter BELOW its own vertical viewport (not a missing
+// selector). Wasaby may load more rows on scrolling or mount the normal
+// "Ещё" button. Only move that observed drawer's vertical scroller.
+// Every subsequent row still needs exact count, group key and prefix proof.
+export async function revealSabyFleetFooter(page,{originalUrl,category,expected,groupKey}={}){
+  const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
+  if(!same())return "wrong_company";
+  if(!isSabyVehicleCategory(category)||!Number.isSafeInteger(expected)||expected<1||
+     expected>5000||!sabyFleetTreeFooterKey(groupKey)||typeof page?.evaluate!=="function")
+    return "unavailable";
+  try{
+    const status=await page.evaluate(({category,expected,groupKey})=>{
+      const norm=t=>String(t||"").replace(/\s+/g," ").trim();
+      const visible=e=>{
+        if(!e?.isConnected)return false;
+        const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+        return r.width>0&&r.height>0&&s.display!=="none"&&
+          !["hidden","collapse"].includes(s.visibility)&&s.opacity!=="0";
+      };
+      const panels=[...document.querySelectorAll(
+        '[templateforlog="ContractorCard/Cards/transportCard:All"] .controls-StackTemplate-content'
+      )].filter(e=>visible(e)&&[...e.querySelectorAll(".controls-StackTemplate__caption [title]")]
+        .filter(h=>h.getAttribute("title")==="Автопарк").length===1);
+      if(panels.length!==1)return "unavailable";
+      const panel=panels[0],lists=panel.querySelectorAll(".controls-ListViewV");
+      if(lists.length!==1)return "unavailable";
+      const list=lists[0],groups=[...list.querySelectorAll(
+        '[data-qa="item"][item-key="'+groupKey+'"].controls-Tree__item:not([item-parent-key])'
+      )];
+      if(groups.length!==1)return "unavailable";
+      const group=groups[0],heads=group.querySelectorAll(".controls-fontsize-2xl"),
+        counts=group.querySelectorAll(".controls-DecoratorNumber"),
+        expanders=group.querySelectorAll('[data-qa="item-expander"]');
+      if(heads.length!==1||norm(heads[0].textContent)!==category||counts.length!==1||
+         norm(counts[0].textContent).replace(/\s+/g,"")!==String(expected)||
+         expanders.length!==1)return "unavailable";
+      const cls=expanders[0].classList;
+      if(!cls.contains("controls-TreeGrid__row-expander_expanded")||
+         !cls.contains("controls-TreeGrid__row-expander_hiddenNode_default_expanded")||
+         cls.contains("controls-TreeGrid__row-expander_collapsed")||
+         cls.contains("controls-TreeGrid__row-expander_hiddenNode_default_collapsed"))
+        return "unavailable";
+      const footers=list.querySelectorAll('[data-qa="item"][item-key="node-footer-'+groupKey+'"]');
+      if(footers.length!==1)return "unavailable";
+      const footer=footers[0],f=footer.getBoundingClientRect();
+      if(!footer.classList.contains("controls-Tree__nodeFooter")||footer.children.length||
+         f.height!==0||f.width<=0)return "unavailable";
+      const rows=list.querySelectorAll('[data-qa="item"][item-parent-key="'+groupKey+'"][item-key]');
+      if(rows.length<1||rows.length>=expected)return "unavailable";
+      const scroller=list.closest('[data-qa="controls-Scroll__content"].controls-Scroll-ContainerBase__scroll_vertical');
+      if(!scroller||!panel.contains(scroller)||!scroller.contains(footer)||!visible(scroller))
+        return "unavailable";
+      const r=scroller.getBoundingClientRect(),top=scroller.scrollTop,
+        max=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+      if(!Number.isFinite(top)||!Number.isFinite(max)||r.height<=0)return "unavailable";
+      // A zero-height footer in view may just be awaiting its lazy render.
+      // No speculative click; allow only one bounded wait in the collector.
+      if(f.top>=r.top&&f.top<=r.bottom+1)return "visible_empty";
+      if(f.top<r.top||top>=max-1)return "unavailable";
+      const target=Math.min(max,Math.max(top,Math.ceil(top+f.top-r.bottom+Math.min(80,r.height/4))));
+      if(target<=top+1)return "unavailable";
+      scroller.scrollTop=target;
+      return "scrolled";
+    },{category,expected,groupKey});
+    return same()&&["scrolled","visible_empty"].includes(status)?status:
+      same()?"unavailable":"wrong_company";
+  }catch{return same()?"unavailable":"wrong_company";}
+}
+
 /**
  * Bounded authorized expansion using exact Saby tree identifiers.
  * Vehicle keys stay internal; final XLSX receives model and year only.
@@ -313,9 +384,10 @@ export async function setSabyFleetCategoryExpanded(page,{
 export async function collectSabyFleetTree(page,{
   expected,originalUrl,wait=ms=>new Promise(r=>setTimeout(r,ms)),
   now=()=>Date.now(),maxClicks=20,maxMs=175000,
-  maxPolls=14,pollMs=300,read=readSabyFleetTree,initialSnapshot=null,category="Грузовые"
+  maxPolls=14,pollMs=300,read=readSabyFleetTree,initialSnapshot=null,category="Грузовые",
+  revealFooter=revealSabyFleetFooter
 }={}){
-  let samples=0,clicks=0,rows=[],groupKey=null,status="incomplete",
+  let samples=0,clicks=0,scrollMoves=0,rows=[],groupKey=null,status="incomplete",
     reason="invalid_setup",footerState,rowIssue,rowIndex;
   const noteInvalid=checked=>{
     reason=checked.reason;
@@ -326,7 +398,7 @@ export async function collectSabyFleetTree(page,{
     compareSabyVerifiedFleetDetail(originalUrl,page.url()).ok===true;
   const report=()=>({
     ...safeSabyFleetTreeReport({status,reason,expected,rows:rows.length,
-      clicks,samples,same_company:sameCompany(),
+      clicks,samples,scroll_moves:scrollMoves,same_company:sameCompany(),
       footer_state:footerState,row_issue:rowIssue,row_index:rowIndex}),
     // Private in-memory records only. Never place them in log progress.
     vehicles:status==="complete"?
@@ -356,6 +428,7 @@ export async function collectSabyFleetTree(page,{
     const verified=validateSabyFleetTreeSnapshot(raw,{
       expected,previousRows:rows,previousGroupKey:groupKey,category
     });
+    if(!sameCompany()){reason="wrong_company";break;}
     if(verified.status!=="valid"){noteInvalid(verified);break;}
     rows=verified.rows;groupKey=verified.groupKey;footerState=verified.footerState;
     if(rows.length===expected){
@@ -364,11 +437,25 @@ export async function collectSabyFleetTree(page,{
       break;
     }
     if(round===limit){reason="click_limit";break;}
-    if(!verified.hasMore){reason="footer_missing";break;}
     const footerKey=sabyFleetTreeFooterKey(groupKey);
     if(footerKey!==verified.footerKey){reason="invalid_group_key";break;}
+    let passiveFooter=false;
+    if(!verified.hasMore){
+      if(verified.footerState!=="button_missing"||raw.expanderState!=="expanded"||
+         !rows.length||typeof revealFooter!=="function"){
+        reason="footer_missing";break;
+      }
+      const action=await revealFooter(page,{originalUrl,expected,category,groupKey});
+      if(!sameCompany()||action==="wrong_company"){reason="wrong_company";break;}
+      if(!["scrolled","visible_empty"].includes(action)){
+        reason="footer_missing";break;
+      }
+      if(action==="scrolled")scrollMoves++;
+      passiveFooter=true;
+    }
     // In the REAL HTML, title="Ещё" belongs to the CHILD of
     // the navigation button, never to the button itself.
+    if(!passiveFooter){
     const selector='[data-qa="item"][item-key="'+footerKey+'"] '+
       '[data-qa="navigation-button"].controls-BigSeparator__collapsed'+
       ':has([title="Ещё"])';
@@ -381,6 +468,7 @@ export async function collectSabyFleetTree(page,{
     try{
       await locator.click({timeout:Math.max(1,Math.min(6500,remaining))});clicks++;
     }catch{reason=now()>=deadline?"time_limit":"click_failed";break;}
+    }
     if(!sameCompany()){reason="wrong_company";break;}
     let grown=false,invalid=null;
     for(let p=0;p<polls;p++){
@@ -388,6 +476,7 @@ export async function collectSabyFleetTree(page,{
       await wait(Math.min(deadline-now(),Math.max(100,Math.min(900,pollMs))));
       if(!sameCompany()){reason="wrong_company";break;}
       const update=await read(page,{expected,category});samples++;
+      if(!sameCompany()){reason="wrong_company";break;}
       const checked=validateSabyFleetTreeSnapshot(update,{
         expected,previousRows:rows,previousGroupKey:groupKey,category
       });
@@ -400,7 +489,7 @@ export async function collectSabyFleetTree(page,{
         invalid=checked;break;
       }
       footerState=checked.footerState;
-      if(checked.rows.length>rows.length){
+      if(checked.rows.length>rows.length||(passiveFooter&&checked.hasMore)){
         rows=checked.rows;
         grown=true;break;
       }
@@ -408,7 +497,7 @@ export async function collectSabyFleetTree(page,{
     if(invalid){noteInvalid(invalid);break;}
     if(!sameCompany()){reason="wrong_company";break;}
     if(!grown){if(reason==="time_limit")break;
-      reason="no_growth";break;}
+      reason=passiveFooter?"footer_missing":"no_growth";break;}
   }
   return report();
 }
