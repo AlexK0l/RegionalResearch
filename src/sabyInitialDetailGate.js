@@ -4,6 +4,7 @@
 // Never accept the initial versioned DOM or persist a versioned URL hint.
 import {sabyCardRoute} from "./sabyCard.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
+import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 
 function canonicalKey(raw){
   const safe=safeSabyNavigationUrl(raw);
@@ -41,7 +42,7 @@ const pending=(url,reason)=>({
 // Ordinary, never-versioned detail reads keep their existing behavior.
 export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
   if(typeof readCard!=="function")throw Error("SABY_DETAIL_READER_REQUIRED");
-  let expected=null,prior=null,blocked=false,canonicalSeen=false;
+  let expected=null,prior=null,blocked=false,canonicalSeen=false,settled=false;
   const emit=status=>onEvent(status);
   const block=()=>{
     if(!blocked)emit("unexpected_transition");
@@ -59,7 +60,8 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
       return "versioned";
     }
     if(!expected)return "ordinary";
-    if(canonicalKey(raw)!==expected)return block();
+    const key=canonicalKey(raw);
+    if(!key||key!==expected&&(!settled||!compareSabyVerifiedFleetDetail(expected,key).ok))return block();
     if(!canonicalSeen){
       canonicalSeen=true;
       emit("canonical_route_seen");
@@ -67,7 +69,9 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
     return "settling";
   };
   return {
-    get pending(){return Boolean(expected)||blocked;},
+    get pending(){return !settled&&Boolean(expected)||blocked;},
+    get blocked(){return blocked;},
+    get sawVersioned(){return Boolean(expected);},
     async read(page,inn,name,options={}){
       const before=page.url(),state=observe(before);
       if(state==="blocked")return pending(before,"detail_hydration_blocked");
@@ -86,7 +90,7 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
         return pending(after,end==="blocked"?
           "detail_hydration_blocked":"detail_hydration_wait");
       }
-      if(state==="ordinary")return result;
+      if(state==="ordinary")return result?.ok?{...result,verifiedRoute:before}:result;
       const scoped=result?.ok===true&&result.proof==="scoped_markup"&&
         result.detail?.hasScopedInn===true&&result.detail?.hasName===true&&
         typeof result.verifiedName==="string"&&result.verifiedName.length>0;
@@ -103,9 +107,9 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
       }
       // The alias assessment itself is still NOT verified. It merely lets
       // the original registered-name/KPP verifier run on the hydrated DOM.
-      emit(scoped?"stable_scoped_owner":"stable_alias_candidate");
-      expected=null;prior=null;canonicalSeen=false;
-      return result;
+      if(!settled)emit(scoped?"stable_scoped_owner":"stable_alias_candidate");
+      settled=true;
+      return scoped?{...result,verifiedRoute:after}:result;
     }
   };
 }
