@@ -178,7 +178,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
       ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
       click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
-      footer_recovered:footerRecovery.has(g)});
+      footer_recovery_attempted:footerRecovery.has(g)});
   };
   // A mounted summary-complete group can conceal another group's footer.
   // Never toggle an incomplete group, and never retry an uncertain click.
