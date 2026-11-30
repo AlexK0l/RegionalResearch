@@ -107,7 +107,8 @@ test("Stage12 invokes read-only private structure report for unresolved KPP or c
   assert.match(browser,/\[SABY_PRIVATE_OWNER_DIAG\]/);
   assert.match(browser,/auditSearchName\(rows\[0\]\?\.text,inn\)/);
   assert.match(browser,/publicFallback=settings\.publicIdentityFallback===true/);
-  assert.match(browser,/return \{inn,name:outcome\.verifiedName,verified:true\}/);
+  assert.match(browser,/return acceptIdentity\(\{inn,name:outcome\.verifiedName,verified:true\},outcome\.verifiedRoute\)/);
+  assert.match(browser,/if\(publicFallback && !initialGate\.pending && \["no_scoped_inn_kpp","private_route_changed"\]/);
 });
 
 test("late private labelled INN/KPP pair is only an observation; never owner verification",()=>{
