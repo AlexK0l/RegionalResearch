@@ -61,6 +61,7 @@ import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
 import {collectSabyVehicleInventory} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
+import {expandSabyOwnContacts} from "./sabyContactDisclosure.js";
 
 // Typed review classification prevents a missing or ambiguous individual
 // contractor from tripping the circuit breaker for a site-wide failure.
@@ -1720,12 +1721,25 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       result[key]=value;
     }catch{result.errors.push(key+": unavailable");}
   };
-  const contactRead=()=>read("contacts",()=>{
+  let contactPanelRestored=true;
+  const contactRead=()=>read("contacts",async()=>{
+    let base;
     if(markup?.contacts){
       timing.markup_contacts_hits=1;
-      return markup.contacts;
-    }
-    return ownContacts(page);
+      base=markup.contacts;
+    }else base=await ownContacts(page);
+    if(!fullCard||!markup?.moreContacts||!sameCard())return base;
+    const expanded=await expandSabyOwnContacts(page,{
+      row,identity,originalUrl:verifiedRoute,base
+    });
+    contactPanelRestored=expanded.restored;
+    console.info("[SABY_CONTACT_MORE] "+JSON.stringify({
+      status:expanded.status,restored:expanded.restored,
+      phones_before:base?.phones?.length||0,emails_before:base?.emails?.length||0,
+      phones_after:expanded.contacts?.phones?.length||0,
+      emails_after:expanded.contacts?.emails?.length||0
+    }));
+    return expanded.contacts;
   });
   const financeRead=()=>read("financials",()=>{
     if(markup?.financials){
@@ -1745,6 +1759,14 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     return result;
   };
   if(optimized&&sections.contacts)await contactRead();
+  if(!contactPanelRestored){
+    // Retain already verified base contacts, but never collect finance
+    // or fleet through an unrecognized/unclosed disclosure.
+    if(!sameCard())result.errors.push("contacts: card_changed");
+    if(sections.financials)result.errors.push("financials: unavailable");
+    if(sections.trucks)result.errors.push("trucks: unavailable");
+    return finish();
+  }
   // The full collectors keep their own active recovery. The earlier
   // combined-retry and legacy strategies retain their independent waits.
   if(fullCard){
