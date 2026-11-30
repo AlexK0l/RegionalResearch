@@ -85,7 +85,9 @@ test("diagnostics never expose company identifiers or original DOM text",()=>{
   assert.ok(!encoded.includes("profile.saby.ru"));
   const browser=readFileSync(new URL("../src/sabyBrowser.js",import.meta.url),"utf8");
   assert.match(browser,/\[SABY_CARD_DIAG\]/);
-  assert.match(browser,/verifySabyCard\(/);
+  assert.match(browser,/createSabyInitialDetailGate\(\{\s*readCard:verifySabyCard,/);
+  assert.match(browser,/initialGate\.read\(page,inn,name,/);
+  assert.match(browser,/acceptIdentity\(\{inn,name:outcome\.verifiedName,verified:true\},outcome\.verifiedRoute\)/);
   assert.doesNotMatch(browser,/verifyOpenCard\(/);
 });
 
