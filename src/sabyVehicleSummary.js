@@ -176,6 +176,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       result:safe.status,tree_reason:safe.reason,rows:safe.rows,
       clicks:safe.clicks,samples:safe.samples,same_company:safe.same_company,
       ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
+      ...(safe.scroll_moves?{scroll_moves:safe.scroll_moves}:{}),
       ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
       click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
       footer_recovery_attempted:footerRecovery.has(g)});
