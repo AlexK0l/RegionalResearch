@@ -116,6 +116,7 @@ function inspectSabyVehicleSummary(raw){
 }
 export function validateSabyVehicleSummary(raw){return inspectSabyVehicleSummary(raw).value;}
 const signature=s=>JSON.stringify(s.groups.map(g=>[g.key,g.category,g.count]).sort((a,b)=>a[0].localeCompare(b[0])));
+const categorySignature=s=>JSON.stringify(s.groups.map(g=>[g.category,g.count]).sort((a,b)=>a[0].localeCompare(b[0])));
 const notify=(onDiagnostic,diagnostic)=>{try{onDiagnostic?.(diagnostic);}catch{/* Diagnostics cannot affect collection. */}};
 function routeDiagnostic(report,reason){
   return {reason,route_reason:ROUTE_REASONS.has(report?.reason)?report.reason:"other_route_guard"};
@@ -504,7 +505,9 @@ export async function collectSabyVehicleInventory(page,{
         missing.navigationAttempted=recovered?.navigationAttempted===true;
         if(!same())return missing;
         if(recovered?.drawerOpened===true&&recovered.summary?.count===s.count&&
-           signature(recovered.summary)===signature(s)&&now()<deadline){
+           Array.isArray(recovered.summary.groups)&&recovered.summary.groups.every(g=>/^-\d{1,9}$/.test(g.key||""))&&
+           new Set(recovered.summary.groups.map(g=>g.key)).size===s.groups.length&&
+           categorySignature(recovered.summary)===categorySignature(s)&&now()<deadline){
           opened=true;drawerEncountered=true;
           // Reconciled drawer index uses negative actual tree keys.
           for(const g of pending){
