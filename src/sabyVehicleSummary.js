@@ -259,7 +259,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
         // recovery opportunity only if a fully verified summary category
         // can actually be released. Re-read from scratch, never combine
         // unverified rows or repeat a pagination click.
-        if(r?.reason==="footer_missing"&&r.clicks===0&&["absent","button_missing"].includes(r.footer_state)&&
+        if(r?.reason==="footer_missing"&&r.clicks===0&&(r.footer_state==="absent"||r.footer_state==="button_missing"&&r.scroll_moves>0)&&
           !footerRecovery.has(g)){
           const freed=await releaseCompletedWindow();
           if(freed==="wrong_company")return false;
