@@ -342,9 +342,9 @@ export async function openSabyAllVehicleDrawer(page,{
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const startingUrl=page?.url?.();
-  let attempts=0,polls=0,encountered=knownOpen===true,lastPresence="unknown";
+  let attempts=0,polls=0,encountered=knownOpen===true,lastPresence="unknown",alternateAllowed=false;
   const finish=status=>({status,opened:status==="visible",attempts,polls,
-    encountered,lastPresence,uiChanged:same()&&page.url()!==startingUrl});
+    encountered,lastPresence,uiChanged:same()&&page.url()!==startingUrl,alternateAllowed});
   const inspect=async()=>{
     if(!same())return "route_guard";
     if(now()>=deadline)return "time_limit";
@@ -376,7 +376,18 @@ export async function openSabyAllVehicleDrawer(page,{
     const target=page.locator('[data-qa="contractorCard-transport"] span[data-qa="contractorCard-transport__header"].contractor-Dialog-customHeader__clickable')
       .filter({hasText:/^\s*Автопарк компании\s*$/u,visible:true});
     try{
-      if(await target.count()!==1||!await target.isVisible())return finish("header_unavailable");
+      const count=await target.count();
+      if(count!==1||!await target.isVisible()){
+        // An absent clickable class is distinct from an ambiguous
+        // interactive header. Only the exact visible non-clickable
+        // widget header can authorize an alternative accordion action.
+        if(count===0&&same()){
+          const plain=page.locator('[data-qa="contractorCard-transport"] [data-qa="contractorCard-transport__header"]:not(.contractor-Dialog-customHeader__clickable)')
+            .filter({hasText:/^\s*Автопарк компании\s*$/u,visible:true});
+          alternateAllowed=await plain.count()===1&&await plain.isVisible()&&same();
+        }
+        return finish("header_unavailable");
+      }
     }catch{return finish("header_unavailable");}
     if(!same())return finish("route_guard");
     state=await inspect();
@@ -410,7 +421,7 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[]
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -505,7 +516,7 @@ export async function collectSabyVehicleInventory(page,{
       // if no drawer/control was clicked or seen, and only if its
       // independently reconciled index matches the original summary.
       if(!opened&&opening.status==="header_unavailable"&&
-         !opening.encountered&&!opening.attempts&&openNavigation&&!navigationTried&&
+         opening.alternateAllowed&&!opening.encountered&&!opening.attempts&&headerNavigationRecovery&&!navigationTried&&
          !missing.navigationAttempted&&same()&&now()<deadline){
         const recovered=await recoverNavigation(page,{
           originalUrl,wait,onDiagnostic,readSummary:async()=>null
