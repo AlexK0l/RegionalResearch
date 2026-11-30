@@ -334,14 +334,35 @@ export function scanSabyFinancialDOM(root=document){
       if(!buckets.has(key))buckets.set(key,[]);
       const value=text(el);
       if(typed){
-        if(/^(?:19|20)\d{2}$/.test(value))buckets.get(key).push(value);
+        if(/^(?:19|20)\d{2}$/.test(value))buckets.get(key).push({year:value,el});
         else if(/(?<!\d)(?:19|20)\d{2}(?!\d)/u.test(value))
-          buckets.get(key).push("ambiguous");
-      }else buckets.get(key).push(...[...value.matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)].map(m=>m[0]));
+          buckets.get(key).push({year:"ambiguous",el});
+      }else buckets.get(key).push(...[...value.matchAll(/(?<!\d)(?:19|20)\d{2}(?!\d)/gu)]
+        .map(m=>({year:m[0],el})));
     }
-    const sequences=[...new Map([...buckets.values()].filter(a=>a.length)
-      .map(a=>[JSON.stringify(a),a])).values()];
-    const years=sequences.length===1?sequences[0]:[];
+    const headerProofs=[];
+    for(const [header,values] of buckets){
+      if(!values.length)continue;
+      const years=values.map(v=>v.year);
+      let descriptorCount=null;
+      if(typed){
+        const headerCells=[...header.querySelectorAll('[data-qa="cell"]')].filter(e=>
+          visible(e)&&within(e)&&e.closest?.('[data-qa="header"]')===header);
+        descriptorCount=headerCells.length-years.length;
+        const yearCells=values.map(v=>v.el.closest?.('[data-qa="cell"]'));
+        // The observed scale and code columns precede the year cells.
+        // Lock that offset independently of the revenue row's length,
+        // preventing a lost year value from shifting into the code cell.
+        if(descriptorCount<1||descriptorCount>3||
+           yearCells.some((cell,i)=>!cell||cell!==headerCells[descriptorCount+i])){
+          headerProofs.push({years:["ambiguous"],descriptorCount:null});
+          continue;
+        }
+      }
+      headerProofs.push({years,descriptorCount});
+    }
+    const sequences=[...new Map(headerProofs.map(a=>[JSON.stringify(a),a])).values()];
+    const {years=[],descriptorCount=null}=sequences.length===1?sequences[0]:{};
     const scaleNodes=[...scope.querySelectorAll(".analytics-FinAnalysis__stickerHeader_left")]
       .filter(e=>within(e)&&visible(e));
     // Legacy fixture/layout has one label accessible via querySelector.
@@ -362,7 +383,7 @@ export function scanSabyFinancialDOM(root=document){
             (!el.closest?.('[data-qa="row"]')||el.closest('[data-qa="row"]')===row))
           .map(text);
         const labelCount=cells.length-years.length;
-        if(labelCount<1||labelCount>3)continue;
+        if(labelCount<1||labelCount>3||typed&&labelCount!==descriptorCount)continue;
         const label=cells.slice(0,labelCount).join(" ");
         const primary=/^От\s+основной\s+деятельности(?:\s|$)/iu.test(label);
         const line2110=/(?:^|\D)2110(?!\d)/u.test(label);
