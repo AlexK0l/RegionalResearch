@@ -259,7 +259,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
         // recovery opportunity only if a fully verified summary category
         // can actually be released. Re-read from scratch, never combine
         // unverified rows or repeat a pagination click.
-        if(r?.reason==="footer_missing"&&r.clicks===0&&r.footer_state==="absent"&&
+        if(r?.reason==="footer_missing"&&r.clicks===0&&["absent","button_missing"].includes(r.footer_state)&&
           !footerRecovery.has(g)){
           const freed=await releaseCompletedWindow();
           if(freed==="wrong_company")return false;
@@ -491,6 +491,28 @@ export async function collectSabyVehicleInventory(page,{
         drawer_clicks:opening.attempts,drawer_polls:opening.polls,
         drawer_seen:opened,drawer_mounted_seen:opening.encountered,
         last_presence:opening.lastPresence,ui_changed:opening.uiChanged});
+      // A small fleet may have a non-clickable header. The already
+      // established exact accordion control is an alternate route ONLY
+      // if no drawer/control was clicked or seen, and only if its
+      // independently reconciled index matches the original summary.
+      if(!opened&&opening.status==="header_unavailable"&&
+         !opening.encountered&&!opening.attempts&&openNavigation&&!navigationTried&&
+         !missing.navigationAttempted&&same()&&now()<deadline){
+        const recovered=await recoverNavigation(page,{
+          originalUrl,wait,onDiagnostic,readSummary:async()=>null
+        });
+        missing.navigationAttempted=recovered?.navigationAttempted===true;
+        if(!same())return missing;
+        if(recovered?.drawerOpened===true&&recovered.summary?.count===s.count&&
+           signature(recovered.summary)===signature(s)&&now()<deadline){
+          opened=true;drawerEncountered=true;
+          // Reconciled drawer index uses negative actual tree keys.
+          for(const g of pending){
+            const match=recovered.summary.groups.find(x=>x.category===g.category&&x.count===g.count);
+            if(match&&/^-\d{1,9}$/.test(match.key||""))g.key=match.key;
+          }
+        }
+      }
       // No category polls against a drawer that never appeared. Keep
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();
