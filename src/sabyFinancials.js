@@ -141,11 +141,11 @@ let financeMissingDiagnostics=0;
 //
 // This is a bounded attempt, not a claim that every firm has revenue. We
 // never use the banner alone to invent a fiscal year or amount.
-async function revealLazySabyFinance(page,inspect){
+async function revealLazySabyFinance(page,inspect,sameCard){
   const diag={scroller:"unavailable",scroll_steps:0,finance_item:false,
     selection:"none",lookup_attempts:0,scroll_retries:0,
-    scroll_reacquired:false};
-  if(typeof page?.locator!=="function")return {snapshot:null,diag};
+    scroll_reacquired:false,post_failure_reads:0};
+  if(typeof page?.locator!=="function"||!sameCard())return {snapshot:null,diag};
   // The user's captured Saby detail HTML places its main scroll node at
   // [data-qa=contractorCard-dialog-Stack] >
   //   ... .controls-SlidingPanel__scrollWrapper >
@@ -170,6 +170,7 @@ async function revealLazySabyFinance(page,inspect){
   for(let attempt=0;attempt<2&&!scroller;attempt++){
     diag.lookup_attempts++;
     for(const [selection,selector] of choices){
+      if(!sameCard())return {snapshot:null,diag};
       try{
         const candidate=page.locator(selector).first();
         const position=await candidate.evaluate(el=>({
@@ -201,6 +202,7 @@ async function revealLazySabyFinance(page,inspect){
   // while the company card and strict ID remain unchanged. Re-select ONLY
   // the same scoped wrapper once. Do not open any card or use body.scrollTop.
   const moveWithinCard=async fraction=>{
+    if(!sameCard())return false;
     const targetSelector=choices.find(([name])=>name===diag.selection)?.[1];
     const move=locator=>locator.evaluate((el,part)=>{
       const max=Math.max(0,el.scrollHeight-el.clientHeight);
@@ -213,6 +215,7 @@ async function revealLazySabyFinance(page,inspect){
       if(!targetSelector)return false;
       diag.scroll_retries++;
       await wait(400);
+      if(!sameCard())return false;
       try{
         const replacement=page.locator(targetSelector).first();
         const geometry=await replacement.evaluate(el=>({
@@ -220,7 +223,7 @@ async function revealLazySabyFinance(page,inspect){
           mounted:el.isConnected!==false
         }),undefined,{timeout:1800});
         if(!geometry?.mounted||!Number.isFinite(geometry.max)||
-           geometry.max<=20)return false;
+           geometry.max<=20||!sameCard())return false;
         await move(replacement);
         scroller=replacement;
         diag.scroll_reacquired=true;
@@ -233,6 +236,7 @@ async function revealLazySabyFinance(page,inspect){
     // has not yet mounted it, sweep a few positions through the card scroller.
     // No arbitrary document.body scroll and no clicks on unrelated panels.
     for(const fraction of [0.5,1,0.75,0.25]){
+      if(!sameCard())break;
       let moved=false;
       if(diag.scroll_steps===0 && await item.count().catch(()=>0)>0){
         diag.finance_item=true;
@@ -247,6 +251,22 @@ async function revealLazySabyFinance(page,inspect){
         if(original.max<=20)break;
         if(!await moveWithinCard(fraction)){
           diag.scroller="scroll_failed";
+          // The live Baltic Leasing card lost its original scroll
+          // wrapper while the finance grid was remounting. A detached
+          // wrapper is NOT evidence that the section is absent. Read the
+          // same owned page twice more, without more scrolls or clicks.
+          for(let retry=0;retry<2&&sameCard();retry++){
+            await wait(350);
+            if(!sameCard())break;
+            try{
+              const mounted=await inspect();
+              diag.post_failure_reads++;
+              if(mounted?.financeHeadings||!snapshot)snapshot=mounted;
+              if(parseSabyFinancialSnapshot(mounted).revenue_rub!==null){
+                snapshot=mounted;break;
+              }
+            }catch{break;}
+          }
           break;
         }
       }
@@ -261,12 +281,13 @@ async function revealLazySabyFinance(page,inspect){
     // Restore on the original locator, then reacquire the SAME verified
     // dialog scroll node if it detached. Never touch document.body.
     try{
+      if(!sameCard())throw Error("card_changed");
       await scroller.evaluate((el,top)=>{el.scrollTop=top;},original.top,
         {timeout:1500});
     }catch{
       try{
         const scoped=choices.find(([key])=>key===diag.selection)?.[1];
-        if(!scoped)throw Error("scoped_scroller_missing");
+        if(!scoped||!sameCard())throw Error("scoped_scroller_missing");
         await page.locator(scoped).first().evaluate(
           (el,top)=>{el.scrollTop=top;},original.top,{timeout:1500});
         diag.scroll_restore="reacquired";
@@ -420,8 +441,13 @@ export function scanSabyFinancialDOM(root=document){
     reportFound:Boolean(report)};
 }
 
-export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true}={}){
-  const inspect=()=>page.evaluate(scanSabyFinancialDOM);
+export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,sameCard=()=>true}={}){
+  const inspect=async()=>{
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    const snapshot=await page.evaluate(scanSabyFinancialDOM);
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    return snapshot;
+  };
 
   let snapshot=await inspect();
   let result=parseSabyFinancialSnapshot(snapshot);
@@ -446,7 +472,8 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // is mounted. Try the verified company's own bounded scroll viewer.
   let lazyDiag={scroller:"not_needed",scroll_steps:0,finance_item:false};
   if(result.revenue_rub===null && !snapshot.financeHeadings){
-    const attempted=await revealLazySabyFinance(page,inspect);
+    const attempted=await revealLazySabyFinance(page,inspect,sameCard);
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     lazyDiag=attempted.diag;
     if(attempted.snapshot){
       snapshot=attempted.snapshot;
@@ -476,7 +503,8 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
       scroll_lookup_attempts:lazyDiag.lookup_attempts||0,
       scroll_retries:lazyDiag.scroll_retries||0,
       scroll_reacquired:lazyDiag.scroll_reacquired===true,
-      scroll_restore:lazyDiag.scroll_restore||"original"
+      scroll_restore:lazyDiag.scroll_restore||"original",
+      post_failure_reads:lazyDiag.post_failure_reads||0
     }));
   }
   return result;
