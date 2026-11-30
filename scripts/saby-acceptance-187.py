@@ -383,7 +383,17 @@ def main():
                 os.chown(target, USER.pw_uid, USER.pw_gid)
             env[key] = str(target)
         print("PROFILE_CLONE_READY", flush=True)
-        as_user(node, env, "run", work)
+        try:
+            as_user(node, env, "run", work)
+        except subprocess.CalledProcessError as error:
+            report = work / "report.json"
+            if error.returncode == 2 and report.is_file() and not report.is_symlink():
+                result = json.loads(report.read_text())
+                if (result.get("candidate_revision") == CANDIDATE and
+                        result.get("stats", {}).get("release_candidate_accepted") is False):
+                    print("SABY_187_QUALITY_GATE_REVIEW", flush=True)
+                    raise SystemExit(2)
+            raise
         print("SABY_187_INTEGRATED_EXECUTION_COMPLETE", flush=True)
     finally:
         restore()
