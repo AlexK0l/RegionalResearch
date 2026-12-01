@@ -194,9 +194,14 @@ def assert_no_acceptance():
         need(unit.startswith("regionalresearch-saby-") and all(
             c.isascii() and (c.isalnum() or c in ".-_") for c in unit
         ), "INVALID_ACCEPTANCE_MARKER")
-        status = prop(unit, "ActiveState")
-        need(status not in ("active", "activating", "reloading", "deactivating"),
-             "SABY_ACCEPTANCE_STILL_RUNNING")
+        check = subprocess.run(["systemctl", "show", unit, "-p", "LoadState",
+                                "-p", "ActiveState"], capture_output=True, text=True, timeout=30)
+        props = dict(line.split("=", 1) for line in check.stdout.splitlines() if "=" in line)
+        # Old transient units may already have been garbage-collected.
+        if props.get("LoadState") == "not-found":
+            continue
+        need(check.returncode == 0 and props.get("ActiveState") in
+             ("inactive", "failed"), "SABY_ACCEPTANCE_STILL_RUNNING_OR_UNKNOWN")
 
 def metadata(db):
     return {
@@ -281,6 +286,17 @@ def restore():
     log("ROLLBACK_RESTORED", OLD, "PID=" + str(pid(SERVICE)))
     assert_other_services(state)
 
+def reviewed_report():
+    folder = Path(Path("/root/saby-187-directory").read_text().strip())
+    need(folder.parent == Path("/root") and folder.name.startswith("saby-187-integrated-") and
+         folder.resolve() == folder, "INVALID_REPORT_DIRECTORY")
+    report_file = folder / "report.json"
+    need(report_file.is_file() and not report_file.is_symlink(), "MISSING_ACCEPTANCE_REPORT")
+    validate_report(json.loads(report_file.read_text()))
+    launch = json.loads((folder / "launcher-state.json").read_text())
+    need(launch.get("restored") is True, "ACCEPTANCE_NOT_RESTORED")
+    return report_file
+
 def main():
     need(os.geteuid() == 0 and not STATE.exists(), "ROOT_OR_NEW_RUN_REQUIRED")
     need(git("rev-parse", "HEAD") == OLD, "PRODUCTION_NOT_180")
@@ -291,15 +307,7 @@ def main():
     git("diff", "--quiet", "HEAD", "--")
     need(active(SERVICE) and active(PROMO) and active(X11), "REQUIRED_SERVICE_INACTIVE")
     assert_no_acceptance()
-    report_dir = Path("/root/saby-187-directory").read_text().strip()
-    folder = Path(report_dir)
-    need(folder.parent == Path("/root") and folder.name.startswith("saby-187-integrated-") and
-         folder.resolve() == folder, "INVALID_REPORT_DIRECTORY")
-    report_file = folder / "report.json"
-    need(report_file.is_file() and not report_file.is_symlink(), "MISSING_ACCEPTANCE_REPORT")
-    validate_report(json.loads(report_file.read_text()))
-    launch = json.loads((folder / "launcher-state.json").read_text())
-    need(launch.get("restored") is True, "ACCEPTANCE_NOT_RESTORED")
+    report_file = reviewed_report()
     queue = snapshot()
     log("QUEUE_IDLE", "jobs=" + str(len(queue["jobs"])))
     need(DB.is_file() and DB.resolve() == DB and not DB.is_symlink(), "UNEXPECTED_DATABASE_PATH")
@@ -368,9 +376,8 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--restore"]:
             restore()
         elif sys.argv[1:] == ["--check-report"]:
-            validate_report(json.loads((Path("/root/saby-187-directory").read_text().strip()
-                                       and Path(Path("/root/saby-187-directory").read_text().strip()) /
-                                       "report.json").read_text()))
+            need(os.geteuid() == 0, "ROOT_REQUIRED")
+            reviewed_report()
         else:
             need(not sys.argv[1:], "BAD_ARGUMENTS")
             main()
