@@ -51,7 +51,7 @@ export function loadSabyExportResume(dir,pilotPath){
     // No browser click can have been authorized for the reviewed company
     // because reserve is persisted first. Never reinterpret an uncertain,
     // submitted, ready, or fallback ticket as an unsubmitted company.
-    need(active.length===0&&ledger.items.length>0&&ledger.items.every(t=>t.state==="parsed")&&
+    need(active.length===0&&ledger.items.length>0&&ledger.items.length<ids.length&&ledger.items.every(t=>t.state==="parsed")&&
       sameJson(ledger.items.map(t=>t.owner.inn),ids.slice(0,ledger.items.length))&&
       report.review.length===1&&report.review[0]?.reason===preSubmitStops.get(report.stopped)&&
       report.review[0]?.inn===ids[ledger.items.length],"PRE_SUBMIT_CONTINUATION");

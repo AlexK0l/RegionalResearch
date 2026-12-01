@@ -298,3 +298,29 @@ test("manual handoff with wrong hash, receipt, workbook owner or uncertain Save 
   assert.equal(x.stopped,"reconciliation_required");
   assert.equal(prepared,0);assert.equal(h.calls.length,calls);
 });
+
+test("continuing a parsed prefix after card_open_error submits only the original unsubmitted suffix",async()=>{
+  const h=harness(),open=h.opts.adapter.openVerified;
+  const first=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{
+    ...h.opts.adapter,openVerified:async row=>{
+      if(row.inn===companies[1].inn)throw Error("SABY_EXPORT_OWNER_CHANGED");
+      return open(row);
+    }
+  }});
+  assert.equal(first.stopped,"card_open_error");
+  assert.deepEqual(first.review,[{inn:companies[1].inn,reason:"card_unavailable"}]);
+  assert.deepEqual(first.unprocessed,[companies[2].inn]);
+  assert.equal(first.ledger.items.length,1);
+  assert.equal(first.ledger.items[0].state,"parsed");
+  const prior=structuredClone(first.ledger.items[0]);
+  const result=await runSabyExportPipeline({...h.opts,maxPending:1,snapshot:first.ledger});
+  assert.equal(result.stopped,null);
+  assert.deepEqual(result.review,[]);
+  assert.deepEqual(result.unprocessed,[]);
+  assert.deepEqual(result.ledger.items[0],prior);
+  assert.ok(result.ledger.items.every(t=>t.state==="parsed"));
+  for(const company of companies){
+    assert.equal(h.calls.filter(c=>c==="submit:"+company.inn).length,1);
+    assert.equal(h.calls.filter(c=>c==="download:"+company.inn).length,1);
+  }
+});
