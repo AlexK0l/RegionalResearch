@@ -37,10 +37,13 @@ export async function runSabyExportPipeline({
   // in submitted/ready may be polled/downloaded, never submitted again.
   if(queue.recoveryRequired()){stopped="reconciliation_required";return summary();}
   const finishReady=async(t)=>{
-    let bytes,observation;
-    try{bytes=await adapter.download(t);}
+    let download,observation;
+    try{download=await adapter.download(t);}
     catch{await uncertain(t,"download_failed");return;}
-    if(!Buffer.isBuffer(bytes)){await uncertain(t,"download_failed");return;}
+    if(download?.receipt_key!==t.receipt_key||!Buffer.isBuffer(download?.bytes)){
+      await uncertain(t,"download_failed");return;
+    }
+    const bytes=download.bytes;
     try{observation=await parse(bytes,t.owner);}
     catch{
       // The completed source notification is already known, but its file
@@ -50,7 +53,9 @@ export async function runSabyExportPipeline({
     }
     const identity=observation?.identity;
     if(identity?.status!=="matched_export"||identity.inn!==t.owner.inn||
-       identity.kpp!==t.owner.kpp||!sabyNameMatches(t.owner.name,identity.name)){
+       identity.kpp!==t.owner.kpp||!sabyNameMatches(t.owner.name,identity.name)||
+       !/^[a-f0-9]{64}$/.test(observation.file_sha256||"")||
+       queue.snapshot().items.some(x=>x.file_sha256===observation.file_sha256)){
       await queue.fallback(t.id,"file_mismatch",{confirmedTerminal:true});return;
     }
     // Must be durable/idempotent by ticket id and file SHA. If process
@@ -89,7 +94,8 @@ export async function runSabyExportPipeline({
       let owner;
       try{owner=await adapter.openVerified(row);}
       catch{review.push({inn:row.inn,reason:"card_unavailable"});stopped="card_open_error";break;}
-      if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)){
+      if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)||
+         !/^\d{9}$/.test(owner.kpp||"")){
         review.push({inn:row.inn,reason:"identity_unverified"});progress=true;continue;
       }
       const ticket=await queue.reserve(owner);
