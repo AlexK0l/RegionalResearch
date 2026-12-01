@@ -442,7 +442,8 @@ export function scanSabyFinancialDOM(root=document){
     reportFound:Boolean(report)};
 }
 
-export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,needsEmployees=true,sameCard=()=>true}={}){
+export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,needsEmployees=true,
+  employeeOnlyRetry=false,sameCard=()=>true}={}){
   const inspect=async()=>{
     if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     const snapshot=await page.evaluate(scanSabyFinancialDOM);
@@ -473,6 +474,23 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // waits, clicks, lazy mounting or finance diagnostic. Any missing fact
   // remains a gap for the original full-details pass.
   if(visibleOnly||enough(result))return result;
+  // A freshly verified revenue table on the same card was already read
+  // on the first full visit. For the staff-only retry inspect the badge
+  // on the newly opened card, including the existing bounded passive
+  // hydration window. Do not repeat the unrelated bottom revenue scroll.
+  // An exhausted read leaves employees missing; it is NOT evidence of zero.
+  if(employeeOnlyRetry&&!needsRevenue&&needsEmployees){
+    for(let i=0;i<2&&!enough(result);i++){
+      if(typeof page.waitForTimeout==="function")await page.waitForTimeout(350);
+      else await new Promise(resolve=>setTimeout(resolve,350));
+      snapshot=await inspect();
+      result=retainEmployees(parseSabyFinancialSnapshot(snapshot));
+    }
+    console.info("[SABY_FINANCE_EMPLOYEE_RETRY] "+JSON.stringify({
+      status:result.employees===null?"unresolved":"collected",revenue_scroll:false
+    }));
+    return result;
+  }
   // Saby is a SPA: the year grid can hydrate after the already visible
   // employees badge. Small bounded DOM retries do NOT revisit the company.
   for(let attempt=0;attempt<2&&!enough(result)&&
