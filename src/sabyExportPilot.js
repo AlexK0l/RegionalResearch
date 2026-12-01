@@ -1,0 +1,108 @@
+// Read-only bounded quality pilot, not production enrichment or a claim
+// of matched historical speed. Reuse the existing stratified cohort
+// validator. Keep hashes/counts, never log raw contacts or vehicle IDs.
+import {createHash} from "node:crypto";
+import {buildFleetCohort,validateFleetCohort} from "./sabyFleetAcceptance.js";
+import {sabyInn,sabyNameMatches,sabyStoredSectionCoverage,sabyStoredVehicleFleet,
+  sabyStoredVehiclePartial,sabyFinancialGaps} from "./sabyEnrichment.js";
+import {parsePhoneEntries} from "./phoneExport.js";
+import {validSabyFinancialEvidence} from "./sabyFinancials.js";
+import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
+
+const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
+const hash=x=>createHash("sha256").update(String(x)).digest("hex");
+const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const distinct=a=>[...new Set(a)].sort();
+const str=x=>String(x??"").replace(/\s+/gu," ").trim().toLowerCase();
+const wholeGroups=groups=>groups.map(g=>({category:g.category,count:g.count,
+  model_year_sha256:hash(JSON.stringify(g.vehicles.map(v=>JSON.stringify([str(v.model),v.year??null])).sort()))}));
+const knownInt=x=>Number.isSafeInteger(x)&&x>=0;
+function reference(row){
+  const trusted=sabyStoredSectionCoverage(row,{transport:true}).trusted;
+  const saved=trusted?row.__evidence.saby:{};
+  const fleet=sabyStoredVehicleFleet(row),partial=fleet?null:sabyStoredVehiclePartial(row);
+  const gaps=sabyFinancialGaps(row);
+  return {phones:distinct((Array.isArray(saved.phones)?saved.phones:[]).flatMap(v=>
+    parsePhoneEntries(v).map(x=>hash(x.phone)))),
+    emails:distinct((Array.isArray(saved.emails)?saved.emails:[]).map(str).filter(Boolean).map(hash)),
+    employees:gaps.employees?null:Number(row["Численность"]),
+    revenue:gaps.revenue?null:Number(row["Выручка последнего подтвержденного года"]),
+    fleet:fleet?{status:"verified",count:fleet.count,categories:fleet.groups.map(({category,count})=>({category,count})),groups:wholeGroups(fleet.groups)}:
+      partial?{status:"partial",count:partial.announced_count,categories:partial.categories,groups:wholeGroups(partial.groups)}:
+        {status:"unknown",count:null,categories:[],groups:[]}};
+}
+export function buildSabyExportPilot(cp,{sourceId,excluded=[],limit=8}={}){
+  need(Number.isInteger(limit)&&limit>=2&&limit<=8&&Array.isArray(excluded),"LIMIT");
+  // Select from the established deterministic stratified direct-only
+  // cohort, not a success-only set. Exclude completed earlier exports
+  // and 12-digit INNs (not supported by the experimental adapter yet).
+  const base=buildFleetCohort(cp,{sourceId,limit:30});
+  const skip=new Set(excluded),byInn=new Map(cp.final_result.direct_buyers.map(r=>[sabyInn(r["ИНН"]),r]));
+  const selected=base.selected.filter(e=>{
+    const inn=sabyInn(e.row["ИНН"]);return inn.length===10&&!skip.has(inn);
+  }).slice(0,limit);
+  need(selected.length>=2,"INSUFFICIENT_NEW_COMPANIES");
+  const cohort=validateFleetCohort({...base,selected});
+  return validateSabyExportPilot({version:1,cohort,references:selected.map(e=>{
+    const inn=sabyInn(e.row["ИНН"]);
+    return {inn,...reference(byInn.get(inn))};
+  })});
+}
+export function validateSabyExportPilot(p){
+  need(p?.version===1&&Array.isArray(p.references),"PLAN");
+  const c=validateFleetCohort(p.cohort);
+  need(c.selected.length>=2&&c.selected.length<=8&&p.references.length===c.selected.length,"PLAN");
+  for(let i=0;i<c.selected.length;i++){
+    const inn=sabyInn(c.selected[i].row["ИНН"]),r=p.references[i];
+    need(/^\d{10}$/.test(inn)&&r?.inn===inn&&Array.isArray(r.phones)&&r.phones.every(hex)&&
+      Array.isArray(r.emails)&&r.emails.every(hex)&&
+      (r.revenue===null||knownInt(r.revenue))&&(r.employees===null||knownInt(r.employees))&&
+      ["verified","partial","unknown"].includes(r.fleet?.status)&&
+      Array.isArray(r.fleet.categories)&&Array.isArray(r.fleet.groups)&&
+      r.fleet.groups.every(g=>hex(g.model_year_sha256)),"REFERENCE");
+  }
+  return p;
+}
+// Bind live supplements to the fresh exact owner and submission ticket.
+// In particular an older same-INN observation is not a fresh live index.
+export function parseSabyExportPilot(bytes,owner,ticket,evidence){
+  const same=evidence?.owner;
+  need(same&&same.inn===owner.inn&&same.kpp===owner.kpp&&same.source_url===owner.source_url&&
+    same.verified_at===owner.verified_at&&sabyNameMatches(same.name,owner.name)&&
+    Number.isFinite(Date.parse(evidence.observed_at))&&ticket.owner.inn===owner.inn&&
+    ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
+    ticket.owner.source_url===owner.source_url,"SUPPLEMENT_OWNER");
+  const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,expectedFleetIndex:evidence.index});
+  return {...o,live_evidence:{index:evidence.index,financials:validSabyFinancialEvidence(evidence.financials),
+    observed_at:evidence.observed_at}};
+}
+const comparison=(prior,fresh)=>prior==null?"no_reference":fresh==null?"unavailable":prior===fresh?"match":"changed";
+export function summarizeSabyExportPilot(o,r){
+  need(o?.identity?.inn===r?.inn,"COMPARISON_OWNER");
+  const phones=distinct(o.contacts.phones.map(hash)),emails=distinct(o.contacts.emails.map(str).map(hash));
+  const fin=o.live_evidence?.financials;
+  const actualRevenue=fin?.revenue_rub??null;
+  const actualStaff=o.financials.employees;
+  const groups=o.fleet.groups.map(g=>({category:g.category,count:g.count,
+    model_rows:g.model_rows,year_rows:g.year_rows}));
+  const freshVerified=o.fleet.inventory||o.fleet.partial;
+  const verifiedGroups=wholeGroups(freshVerified?.groups||[]);
+  const oldGroups=r.fleet.groups;
+  const unresolved=oldGroups.filter(x=>!verifiedGroups.some(y=>y.category===x.category));
+  const changed=oldGroups.filter(x=>verifiedGroups.some(y=>y.category===x.category&&
+    (x.count!==y.count||x.model_year_sha256!==y.model_year_sha256)));
+  const total=o.live_evidence?.index?.count??null;
+  const fleetCount=r.fleet.count===null?"no_reference":total===null?"unavailable":comparison(r.fleet.count,total);
+  return {phones:phones.length,emails:emails.length,prior_saby_phones:r.phones.length,prior_saby_emails:r.emails.length,
+    missing_prior_phones:r.phones.filter(x=>!phones.includes(x)).length,
+    missing_prior_emails:r.emails.filter(x=>!emails.includes(x)).length,
+    employees:actualStaff,revenue_rub:actualRevenue,revenue_year:fin?.revenue_year??null,
+    employees_comparison:comparison(r.employees,actualStaff),revenue_comparison:comparison(r.revenue,actualRevenue),
+    employee_source_conflict:actualStaff!==null&&fin?.employees!=null&&actualStaff!==fin.employees,
+    fleet:{status:o.fleet.status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows,
+      year_rows:o.fleet.year_rows,live_index_total:total,groups,prior_status:r.fleet.status,
+      prior_total:r.fleet.count,prior_count_comparison:fleetCount,
+      prior_verified_groups:oldGroups.length,unresolved_prior_groups:unresolved.length,
+      changed_prior_groups:changed.length,verified_groups:verifiedGroups.length,
+      full_inventory_verified:Boolean(o.fleet.inventory)}};
+}

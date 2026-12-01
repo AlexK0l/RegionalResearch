@@ -305,3 +305,43 @@ structure, duplicates, route/owner changes and the complete menu-opening
 sequence without Save. The actual live checkbox interaction and receipt
 path still need acceptance. No new export, no production data writes,
 all services restored and production revision unchanged.
+
+## Successful two-company live acceptance (d3ed95e, 2026-12-01)
+
+Operator VPS run: exit 0, both ledger entries parsed, no review or
+unprocessed companies, no production SQLite writes or OpenAI calls.
+Total browser/session wall time 102466 ms. Production revision remained
+fcc849f and all three services active. First verified-card/prepare/
+save-to-ready/download timings 23292/7692/7820/739 ms; second
+37768/5195/6217/930 ms. Search and owner verification alone took 61060 ms
+(~60% of total), so parallel export generation alone cannot establish
+the requested 5–10x improvement. The first run used explicit isolated
+no-baseline smoke correlation (unique pending row, same-key ready and
+owner); the second matched all 13 prior rows and a new pending row.
+
+Bashneftegeofizika: matched owner, 13 phones, 10 emails, 2922 employees,
+546 exported vehicles, 529 usable model labels. Kem-Les: matched owner,
+one phone/email, 9 employees, About-only with positively disabled Fleet.
+Both match the previously supplied files on these aggregate facts.
+Neither rounded About banner is confirmed annual revenue. The large
+export has no independently reconciled fleet index in this smoke, and
+17 rows lack a usable label; do not promote it to a whole verified
+fleet. The no-fleet hidden template remains unknown, not verified zero.
+
+Next explicit pilot: up to eight NEW stratified direct-buyer legal
+entities from the latest completed Karelia checkpoint (read-only
+SQLite); validate the successful prior ledger, report and observations,
+exclude all previously exported INNs, and stop if any previous receipt
+requires reconciliation. Use existing fresh-verification saved-card
+navigation hints and catalog-history reuse when available, measure
+separately. Read only the independent live fleet summary and verified
+annual finance on the same freshly verified card before the two-section
+export. Bind that observation to exact owner and ticket; compare
+candidate file visibility to the selected scope. Keep every source
+vehicle model/year row in private evidence (no VIN/registration numbers).
+Compare against previously trusted Saby contacts, numeric stored facts,
+and saved fleet controls; missing/differing facts require review, never
+overwrite or delete them. The diagnostic runner remains serial and
+isolated; no production integration or new matched 32-company speed
+claim. The selected checkpoint cohort is NOT the old matched
+benchmark, and saved hints are not a representative cold-start sample.

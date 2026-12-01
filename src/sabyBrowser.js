@@ -4,7 +4,7 @@
 import path from "node:path";
 import { chromium } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
-import { readSabyFinancials } from "./sabyFinancials.js";
+import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -60,7 +60,7 @@ import {
 } from "./sabyPostRouteIdentity.js";
 import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
-import {collectSabyVehicleInventory} from "./sabyVehicleSummary.js";
+import {collectSabyVehicleInventory,readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
 import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisclosure.js";
 
@@ -906,10 +906,23 @@ async function openCompany(page, row, settings, timing=null) {
 // Explicitly experimental entry point, unused by collectSabyCompany and
 // Stage12. Reuse the production resolver rather than a new search path.
 // The export requires a stronger, independently observed KPP as well.
-export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()){
+export async function openSabyExportCard(page,row,settings=sabyBrowserSettings(),{sourceRow=null,onEvent=()=>{}}={}){
   const inn=sabyInn(row?.inn),name=String(row?.name||"").trim();
   if(inn.length!==10||!name)throw Error("SABY_EXPORT_OWNER_INPUT");
-  const opened=await openCompany(page,{"ИНН":inn,"Организация":name},settings);
+  const sourceMatches=sourceRow&&sabyInn(sourceRow["ИНН"])===inn&&sabyNameMatches(name,sourceRow["Организация"]);
+  const source=sourceMatches?sourceRow:{"ИНН":inn,"Организация":name};
+  let usedHint=false,opened=null;
+  if(sourceMatches&&savedSabyFinanceCardUrl(source)){
+    const start=performance.now();
+    opened=await openSavedSabyFinanceCard(page,source,settings);
+    usedHint=Boolean(opened);
+    onEvent({stage:"export_saved_card",hit:usedHint,elapsed_ms:Math.round(performance.now()-start)});
+  }
+  if(!opened){
+    const start=performance.now();
+    opened=await openCompany(page,source,settings);
+    onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
+  }
   const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
   if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
     !sabyNameMatches(name,opened.identity.name)||page.url()!==url)
@@ -933,12 +946,44 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };
   const owner=await read();
-  if(!owner)throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
+  if(!owner){
+    if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
+    throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
+  }
   return {owner,root,verifyOwner:async()=>{
     const current=await read().catch(()=>null);
     return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
       current.source_url===owner.source_url&&sabyNameMatches(owner.name,current.name));
   }};
+}
+
+// Pilot-only supplement on the SAME freshly verified card, before the
+// export. An observed independent category total may reconcile the XLSX;
+// the annual finance reader supplies a fiscal year and exact rubles.
+// No old fleet drawer expansion, extra exported sections or new search.
+export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{}}={}){
+  const guard=async()=>card&&await card.verifyOwner()===true;
+  if(!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+  const route=page.url(),same=()=>page.url()===route;
+  const start=performance.now();
+  let index=null;
+  for(let n=0;n<3&&!index;n++){
+    if(!same())throw Error("SABY_EXPORT_OWNER_CHANGED");
+    const s=await readSabyVehicleSummary(page,route);
+    if(s)index={count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))};
+    if(!index&&n<2)await delay(350);
+  }
+  if(!same()||!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+  onEvent({stage:"export_live_index",status:index?"observed":"unknown",
+    count:index?.count??null,elapsed_ms:Math.round(performance.now()-start)});
+  const financeStart=performance.now();
+  let financials=null;
+  try{financials=validSabyFinancialEvidence(await readSabyFinancials(page,{sameCard:same}));}
+  catch{/* Missing is not zero. Recheck ownership before export. */}
+  if(!same()||!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+  onEvent({stage:"export_live_finance",revenue_verified:financials?.revenue_rub!=null,
+    employees_verified:financials?.employees!=null,elapsed_ms:Math.round(performance.now()-financeStart)});
+  return {owner:structuredClone(card.owner),index,financials,observed_at:new Date().toISOString()};
 }
 
 export function readSabyContactAncestorText(heading){

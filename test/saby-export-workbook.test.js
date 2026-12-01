@@ -232,3 +232,15 @@ test("reduced Saby workbook retains 35 template sheets; hidden header-only fleet
   assert.equal(result.ledger.items[0].state,"parsed");
   assert.deepEqual(result.unprocessed,[]);
 });
+
+test("live ticket requires the exact visible workbook section set",()=>{
+  const both={format:"xlsx",sections:["О компании","Автопарк компании"]};
+  const about={format:"xlsx",sections:["О компании"],fleet_unavailable:true};
+  assert.equal(parseSabyExportWorkbook(fixture(),owner,{expectedSelection:both}).fleet.exported_rows,5);
+  assert.throws(()=>parseSabyExportWorkbook(fixture({legacyExtras:true}),owner,{expectedSelection:both}),/FILE_SELECTION/);
+  assert.throws(()=>parseSabyExportWorkbook(fixture(),owner,{expectedSelection:about}),/FILE_SELECTION/);
+  const empty=fixture({hiddenFleet:true,emptyFleet:true});
+  assert.equal(parseSabyExportWorkbook(empty,owner,{expectedSelection:about}).fleet.status,"unknown");
+  assert.throws(()=>parseSabyExportWorkbook(empty,owner,{expectedSelection:about,expectedFleetIndex:index}),/FLEET_SELECTION_CONFLICT/);
+  assert.throws(()=>parseSabyExportWorkbook(empty,owner,{expectedSelection:both}),/FILE_SELECTION/);
+});

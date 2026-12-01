@@ -14,7 +14,8 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
-  maxIdlePolls=60,pollMs=1000,wait=sleep,parse=parseSabyExportXlsx
+  maxIdlePolls=60,pollMs=1000,wait=sleep,
+  parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
     typeof parse==="function"&&typeof wait==="function"&&
@@ -48,7 +49,7 @@ export async function runSabyExportPipeline({
       await uncertain(t,"download_failed");return;
     }
     const bytes=download.bytes;
-    try{observation=await parse(bytes,t.owner);}
+    try{observation=await parse(bytes,t.owner,t);}
     catch{
       // The completed source notification is already known, but its file
       // is invalid. No second export for this company; old collector can

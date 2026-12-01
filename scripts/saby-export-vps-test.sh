@@ -10,10 +10,15 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA>"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot]"
   exit 0
 fi
-test "$#" = 1
+PILOT=0
+case "$#" in
+  1) ;;
+  2) test "$2" = "--pilot"; PILOT=1 ;;
+  *) exit 2 ;;
+esac
 [[ "$REV" =~ ^[a-f0-9]{40}$ ]]
 test "$(id -u)" = 0
 
@@ -35,7 +40,7 @@ test "$(sudo -u regionalresearch git rev-parse HEAD)" = "$BASE"
 test "$(sudo -u regionalresearch git -C "$CODE" rev-parse HEAD)" = "$REV"
 test -z "$(sudo -u regionalresearch git -C "$CODE" status --porcelain)"
 sudo -u regionalresearch git diff --quiet "$BASE" "$REV" -- package.json package-lock.json
-if [ -n "$(find "$RUNROOT" -maxdepth 2 -name ledger.json -print -quit)" ]; then
+if [ "$PILOT" = 0 ] && [ -n "$(find "$RUNROOT" -maxdepth 2 -name ledger.json -print -quit)" ]; then
   echo "PRIOR_LEDGER_EXISTS_RECONCILE_FIRST"
   exit 2
 fi
@@ -83,6 +88,20 @@ for entry in "${BENV[@]}"; do
   esac
 done
 echo "BROWSER_ENVIRONMENT_OK"
+
+PILOT_ARGS=()
+RUNTIME=480
+if [ "$PILOT" = 1 ]; then
+  echo "=== READ-ONLY PILOT PLAN ==="
+  PLAN="$RUNROOT/pilot-$STAMP.json"
+  sudo -u regionalresearch "$NODE" "$CODE/scripts/saby-export-pilot-plan.js" \
+    --runroot="$RUNROOT" \
+    --db="$APP/data/checkpoints.sqlite" \
+    --region="Республика Карелия" \
+    --out="$PLAN"
+  PILOT_ARGS=(--pilot-file="$PLAN")
+  RUNTIME=1800
+fi
 
 echo "=== QUEUE CHECK ==="
 "$NODE" --env-file="$APP/.env" --input-type=module <<'JS'
@@ -170,7 +189,7 @@ systemd-run \
   -p User=regionalresearch \
   -p Group=regionalresearch \
   -p WorkingDirectory="$APP" \
-  -p RuntimeMaxSec=480 \
+  -p RuntimeMaxSec="$RUNTIME" \
   -p TimeoutStopSec=15 \
   -p KillMode=control-group \
   -p UMask=0077 \
@@ -186,4 +205,5 @@ systemd-run \
   --first-unbaselined-smoke \
   --expected-sha="$REV" \
   --out="$OUT" \
+  "${PILOT_ARGS[@]}" \
   2>&1 | sudo -u regionalresearch tee "$RUNROOT/smoke-$STAMP.log"

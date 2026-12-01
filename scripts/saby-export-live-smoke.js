@@ -6,7 +6,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
-import {withSabyBrowser,openSabyExportCard} from "../src/sabyBrowser.js";
+import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence} from "../src/sabyBrowser.js";
+import {validateSabyExportPilot,parseSabyExportPilot,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
+import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 
@@ -14,7 +16,7 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
 const arg=x=>argv.find(a=>a.startsWith("--"+x+"="))?.slice(x.length+3);
 const root=path.resolve(fileURLToPath(new URL("..",import.meta.url)));
-const samples=[{inn:"0275009544",name:"Башнефтегеофизика, АО"},
+const smokeSamples=[{inn:"0275009544",name:"Башнефтегеофизика, АО"},
   {inn:"1000002634",name:"Кемь-ЛЕС, ООО"}];
 function command(program,args){
   const r=spawnSync(program,args,{encoding:"utf8",timeout:10000});
@@ -51,14 +53,33 @@ async function main(){
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   await fs.mkdir(dest,{mode:0o700}); // never overwrite or automatically resume a prior run
+  const pilotPath=arg("pilot-file");
+  let pilot=null,pilotSha=null;
+  if(pilotPath){
+    need(path.isAbsolute(pilotPath)&&path.dirname(await fs.realpath(pilotPath))===parent&&
+      /^pilot-\d+\.json$/.test(path.basename(pilotPath)),"PILOT_PATH");
+    const bytes=await fs.readFile(pilotPath);
+    need(bytes.length<=32*1024*1024,"PILOT_SIZE");
+    pilot=validateSabyExportPilot(JSON.parse(bytes.toString("utf8")));
+    pilotSha=createHash("sha256").update(bytes).digest("hex");
+  }
+  const samples=pilot?pilot.cohort.selected.map(e=>({inn:String(e.row["ИНН"]).trim(),name:String(e.row["Организация"]).trim()})):smokeSamples;
+  const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[String(e.row["ИНН"]).trim(),e.row]));
+  const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
+  const supplements=new Map();
   const started=performance.now(),events=[],observations=[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
-  await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn)},{exclusive:true});
+  await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
   const result=await withSabyBrowser(async({page,settings})=>{
     const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
       allowFirstUnbaselinedSmoke:has("first-unbaselined-smoke"),
-      openVerifiedCard:r=>openSabyExportCard(page,r,settings),onEvent:log});
+      openVerifiedCard:async r=>{
+        const card=await openSabyExportCard(page,r,settings,pilot?{sourceRow:sourceRows.get(r.inn),onEvent:log}:{});
+        if(pilot)supplements.set(r.inn,await readSabyExportCardEvidence(page,card,{onEvent:log}));
+        return card;
+      },onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,
+      ...(pilot?{parse:(bytes,owner,ticket)=>parseSabyExportPilot(bytes,owner,ticket,supplements.get(owner.inn))}:{}),
       persistLedger:async ledger=>atomicJson(dest,"ledger.json",ledger),
       persistObservation:async(ticket,o)=>{
         const summary={id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
@@ -68,17 +89,28 @@ async function main(){
           fleet:{status:o.fleet.status,sheet_status:o.fleet.sheet_status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows}};
         // Counts and candidate evidence only. No raw contact values,
         // vehicle identifiers, workbook files or production CRM writes.
+        if(pilot){
+          summary.quality=summarizeSabyExportPilot(o,references.get(ticket.owner.inn));
+          // Retain every original model/year row in a private file.
+          // No VIN, GRZ, raw phone/email values or other workbook sheets.
+          await atomicJson(dest,"vehicle-evidence-"+ticket.id+".json",{
+            id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
+            live_evidence:o.live_evidence,fleet:o.fleet
+          },{exclusive:true});
+          supplements.delete(ticket.owner.inn);
+        }
         await atomicJson(dest,"observation-"+ticket.id+".json",summary,{exclusive:true});
         observations.push(summary);
       }
     });
-  },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false"},acceptDownloads:true});
+  },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
+    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{})},acceptDownloads:true});
   const report={version:1,commit:arg("expected-sha"),wall_ms:Math.round(performance.now()-started),
-    max_pending:1,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason})),
+    max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason})),
     review:result.review,unprocessed:result.unprocessed,observations,events,production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:true});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));
-  if(result.stopped||observations.length!==samples.length)process.exitCode=2;
+  if(result.stopped||observations.length!==samples.length||result.ledger.items.some(t=>t.state!=="parsed"))process.exitCode=2;
 }
 main().catch(e=>{console.error("[SABY_EXPORT_SMOKE_FAILED] "+
   (/^SABY_EXPORT_[A-Z_]+$/.test(e?.message||"")?e.message:"REDACTED_FAILURE"));process.exitCode=2;});

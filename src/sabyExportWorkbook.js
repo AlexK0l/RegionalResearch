@@ -11,7 +11,7 @@ import {isSabyTruckVehicleLabel} from "./sabyVehicleLabels.js";
 import {isSabyVehicleCategory,verifiedSabyVehicleFleet,verifiedSabyVehiclePartial}
   from "./sabyVehicleInventory.js";
 
-import {SABY_EXPORT_SHEETS} from "./sabyExportPolicy.js";
+import {SABY_EXPORT_SHEETS,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
 export {SABY_EXPORT_SHEETS} from "./sabyExportPolicy.js";
 const [ABOUT,FLEET]=SABY_EXPORT_SHEETS;
 const MAX_ROWS=10000,MAX_COLS=64,MAX_FILE=32*1024*1024,MAX_EXPANDED=128*1024*1024;
@@ -224,13 +224,25 @@ function readFleet(sheet,expectedIndex,nowYear){
 
 // Expects the legal identity from the caller's verified card/submission.
 // Offline CLI callers provide a reference identity, not live proof.
-export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTCFullYear(),expectedFleetIndex=null}={}){
+export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTCFullYear(),expectedFleetIndex=null,expectedSelection=null}={}){
   const inn=sabyInn(expected?.inn),name=norm(expected?.name);
   // With no requisites sheet, an independently verified card INN/KPP/name
   // is mandatory. A filename or INN alone is not sufficient owner proof.
   need(inn&&inn.length===10&&name&&/^\d{9}$/.test(expected?.kpp||""),"EXPECTED_LEGAL_ENTITY");
   need(Array.isArray(book.SheetNames)&&book.SheetNames.length<=100&&
     new Set(book.SheetNames).size===book.SheetNames.length,"SHEET_NAMES");
+  if(expectedSelection!==null){
+    const selection=normalizeSabyExportSelection(expectedSelection);
+    need(selection&&Array.isArray(book.Workbook?.Sheets),"FILE_SELECTION");
+    const metas=book.Workbook.Sheets;
+    need(metas.length===book.SheetNames.length&&new Set(metas.map(s=>s.name)).size===metas.length&&
+      metas.every(s=>book.SheetNames.includes(s.name)&&[undefined,0,1,2].includes(s.Hidden)),"FILE_SELECTION");
+    const visible=metas.filter(s=>!s.Hidden).map(s=>s.name);
+    need(visible.length===selection.sections.length&&selection.sections.every(s=>visible.includes(s)),"FILE_SELECTION");
+    // A positive independent index contradicts an About-only unavailable
+    // selection. Never reinterpret that as a confirmed zero inventory.
+    need(!(selection.fleet_unavailable&&expectedFleetIndex?.count>0),"FLEET_SELECTION_CONFLICT");
+  }
   const about=fields(readSheet(book,ABOUT,{required:true}).rows);
   const aInn=one(about,"ИНН",true),kpp=one(about,"КПП",true);
   // OGRN may be absent from the selected sheet. Never copy the caller's
