@@ -5,6 +5,8 @@ import {SABY_EXPORT_SHEETS,normalizeSabyExportSelection,sameSabyExportSelection}
 import {setTimeout as sleep} from "node:timers/promises";
 export const SABY_EXPORT_UI=Object.freeze({
   additional:'[data-qa="AdditionalAction"]',
+  additionalButton:".controls-BaseButton.controls-Button_clickable",
+  menuCaption:'.controls-Menu__content[title="Сохранить в файл"]',
   menu:'[templateforlog="ContractorCard/_toolbarActions/Actions/AdditionalAction/Menu"]',
   expand:".controls-Menu__additional",
   menuItem:'[data-qa="item"][data-name="menu"]',
@@ -95,34 +97,94 @@ export function nextSabyExportSelectionAction(snapshot){
   return missing?{type:"section",name:missing,checked:true}:{type:"done",request:info.desired};
 }
 
+// Diagnostic projection: never log arbitrary section captions, raw HTML,
+ // account information, routes, Playwright call logs or exception messages.
+export function summarizeSabyExportSelectionState(s){
+  const sections=Array.isArray(s?.sections)?s.sections:[];
+  const state=v=>[true,false,"mixed"].includes(v)?v:null;
+  const target=name=>sections.filter(x=>x.name===name).slice(0,4)
+    .map(x=>({checked:state(x.checked),disabled:state(x.disabled)}));
+  return {
+    groups:Number.isInteger(s?.groups)?s.groups:null,
+    group_counts:Array.isArray(s?.group_counts)?s.group_counts.slice(0,8).map(n=>Number.isInteger(n)?n:null):[],
+    master:state(s?.all),master_disabled:state(s?.all_disabled),
+    sections:sections.length,unknown_checked:sections.filter(x=>typeof x.checked!=="boolean").length,
+    unknown_disabled:sections.filter(x=>typeof x.disabled!=="boolean").length,
+    selected:sections.filter(x=>x.checked===true).length,
+    extra_selected:sections.filter(x=>x.checked===true&&!SABY_EXPORT_SHEETS.includes(x.name)).length,
+    selected_disabled:sections.filter(x=>x.checked===true&&x.disabled===true).length,
+    about:target(ABOUT),fleet:target(FLEET),
+    formats:["PDF","XLS"].map(name=>({name,controls:(Array.isArray(s?.formats)?s.formats:[])
+      .filter(x=>x.name===name).slice(0,4).map(x=>({selected:state(x.selected),disabled:state(x.disabled)}))})),
+    layout_valid:inspectSelection(s)!==null,
+    selection_valid:attestSabyExportDialog(s)!==null
+  };
+}
+export function safeSabyExportError(error){
+  const value=typeof error?.message==="string"?error.message:"";
+  return /^SABY_EXPORT_(?:UI|SERIAL|SMOKE|OWNER|KPP|QUEUE|PIPELINE)_[A-Z_]{1,70}$/.test(value)?
+    value:error?.name==="TimeoutError"?"PLAYWRIGHT_TIMEOUT":"REDACTED_FAILURE";
+}
 const visible=locator=>locator.filter({visible:true});
 async function unique(locator,code,timeout=4000){
   const found=visible(locator);
-  await found.first().waitFor({state:"visible",timeout});
-  need(await found.count()===1,code);
+  try{await found.first().waitFor({state:"visible",timeout});}
+  catch(error){
+    if(error?.name==="TimeoutError")throw Error("SABY_EXPORT_UI_"+code+"_WAIT_TIMEOUT");
+    throw error;
+  }
+  need(await found.count()===1,code+"_AMBIGUOUS");
   return found;
 }
 
 // Card scope and verifyOwner are supplied by the existing strict card
 // resolver. No search/navigation, no click on Save, no notification writes.
 // Fail closed on ambiguous actions or a changed card.
-export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000}={}){
-  need(page&&card&&typeof verifyOwner==="function","CONFIG");
-  const owner=async()=>need(await verifyOwner()===true,"OWNER_CHANGED");
-  await owner();
+export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,onDiagnostic=()=>{}}={}){
+  need(page&&card&&typeof verifyOwner==="function"&&typeof onDiagnostic==="function","CONFIG");
+  const owner=async phase=>{
+    const verified=await verifyOwner()===true;
+    onDiagnostic({stage:"ui_owner",phase,verified});
+    need(verified,"OWNER_CHANGED");
+  };
+  await owner("before_menu");
   need(await visible(page.locator(SABY_EXPORT_UI.dialog)).count()===0,"DIALOG_ALREADY_OPEN");
-  const additional=await unique(card.locator(SABY_EXPORT_UI.additional),"ADDITIONAL",timeout);
-  await owner();await additional.click({timeout});
+  need(await visible(page.locator(SABY_EXPORT_UI.menu)).count()===0,"MENU_ALREADY_OPEN");
+  // The actual v2 operator click was on the visible BaseButton inside
+  // AdditionalAction, not the toolbar item's bounding-box center.
+  const wrapper=card.locator(SABY_EXPORT_UI.additional);
+  const buttons=wrapper.locator(SABY_EXPORT_UI.additionalButton);
+  onDiagnostic({stage:"ui_toolbar",page_wrappers:await visible(page.locator(SABY_EXPORT_UI.additional)).count(),
+    scoped_wrappers:await visible(wrapper).count(),scoped_buttons:await visible(buttons).count()});
+  const additional=await unique(buttons,"ADDITIONAL_BUTTON",timeout);
+  await owner("before_additional_click");
+  onDiagnostic({stage:"ui_click_additional"});
+  await additional.click({timeout});
   const menu=await unique(page.locator(SABY_EXPORT_UI.menu),"MENU",timeout);
+  onDiagnostic({stage:"ui_menu_open"});
   const items=()=>visible(menu.locator(SABY_EXPORT_UI.menuItem).filter({hasText:/^\s*Сохранить в файл\s*$/u}));
-  if(await items().count()===0){
-    const expand=await unique(menu.locator(SABY_EXPORT_UI.expand),"EXPAND",timeout);
-    await owner();await expand.click({timeout});
+  const expanders=()=>visible(menu.locator(SABY_EXPORT_UI.expand));
+  // Popup mounts asynchronously. Await an actual visible export item
+  // OR the observed expansion control before deciding which to click.
+  const until=Date.now()+timeout;
+  while(await items().count()===0&&await expanders().count()===0&&Date.now()<until)await sleep(100);
+  const itemCount=await items().count(),expandCount=await expanders().count();
+  onDiagnostic({stage:"ui_menu_controls",export_items:itemCount,expanders:expandCount});
+  if(itemCount===0){
+    const expand=await unique(expanders(),"EXPAND",timeout);
+    await owner("before_expand_click");
+    onDiagnostic({stage:"ui_click_expand"});
+    await expand.click({timeout});
   }
   const item=await unique(items(),"MENU_ITEM",timeout);
-  await owner();await item.click({timeout});
+  const caption=await unique(item.locator(SABY_EXPORT_UI.menuCaption),"MENU_CAPTION",timeout);
+  await owner("before_menu_item_click");
+  onDiagnostic({stage:"ui_click_export_item"});
+  await caption.click({timeout});
   const dialog=await unique(page.locator(SABY_EXPORT_UI.dialog),"DIALOG",timeout);
-  await owner();return dialog;
+  onDiagnostic({stage:"ui_dialog_open"});
+  await owner("after_dialog_open");
+  return dialog;
 }
 
 export async function readSabyExportDialog(dialog){
@@ -171,35 +233,50 @@ export async function readSabyExportDialog(dialog){
     formats:raw.formats};
 }
 
-async function waitDialogState(dialog,predicate,timeout){
+async function waitDialogState(dialog,predicate,timeout,onDiagnostic){
   const deadline=Date.now()+timeout;
+  let snapshot,initial=true;
   do{
-    const snapshot=await readSabyExportDialog(dialog);
-    if(predicate(snapshot))return snapshot;
+    snapshot=await readSabyExportDialog(dialog);
+    if(initial){
+      onDiagnostic({stage:"ui_dialog_state_initial",...summarizeSabyExportSelectionState(snapshot)});
+      initial=false;
+    }
+    if(predicate(snapshot)){
+      onDiagnostic({stage:"ui_dialog_state_ready",...summarizeSabyExportSelectionState(snapshot)});
+      return snapshot;
+    }
     if(Date.now()>=deadline)break;
     await sleep(100);
   }while(Date.now()<deadline);
+  onDiagnostic({stage:"ui_dialog_state_timeout",...summarizeSabyExportSelectionState(snapshot)});
   throw Error("SABY_EXPORT_UI_STATE_UNVERIFIED");
 }
 
 // Concrete preparation primitive for the observed ordinary UI. No Save
 // click. Every click is scoped to the visible dialog and owner guard;
 // hydration or an unrecognized CSS state times out without submission.
-export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000}={}){
-  need(dialog&&typeof verifyOwner==="function","CONFIG");
-  const owner=async()=>need(await verifyOwner()===true,"OWNER_CHANGED");
-  await owner();
-  let snapshot=await waitDialogState(dialog,s=>inspectSelection(s)!==null,timeout);
+export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000,onDiagnostic=()=>{}}={}){
+  need(dialog&&typeof verifyOwner==="function"&&typeof onDiagnostic==="function","CONFIG");
+  const owner=async phase=>{
+    const verified=await verifyOwner()===true;
+    onDiagnostic({stage:"ui_owner",phase,verified});
+    need(verified,"OWNER_CHANGED");
+  };
+  await owner("before_selection");
+  let snapshot=await waitDialogState(dialog,s=>inspectSelection(s)!==null,timeout,onDiagnostic);
   for(let n=0;n<40;n++){
-    await owner();
+    await owner("before_selection_action");
     const action=nextSabyExportSelectionAction(snapshot);
     need(action,"SELECTION_UNVERIFIED");
     if(action.type==="done"){
       const result=attestSabyExportDialog(snapshot);
       need(result,"SELECTION_UNVERIFIED");
       await unique(dialog.locator(SABY_EXPORT_UI.save),"SAVE",timeout);
-      await owner();
-      const final=attestSabyExportDialog(await readSabyExportDialog(dialog));
+      await owner("before_final_selection_read");
+      const finalSnapshot=await readSabyExportDialog(dialog);
+      onDiagnostic({stage:"ui_final_selection",...summarizeSabyExportSelectionState(finalSnapshot)});
+      const final=attestSabyExportDialog(finalSnapshot);
       need(sameSabyExportSelection(result,final),"SELECTION_CHANGED");
       return final;
     }
@@ -207,9 +284,15 @@ export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000
     const control=action.type==="format"?
       dialog.locator(SABY_EXPORT_UI.format).filter({hasText:exact}):
       dialog.locator(SABY_EXPORT_UI.groups).locator(SABY_EXPORT_UI.checkbox)
-        .filter({has:dialog.page().locator(SABY_EXPORT_UI.caption).filter({hasText:exact})});
+        .locator(SABY_EXPORT_UI.caption).filter({hasText:exact});
+    // V2 clicks landed on the caption itself. Never click the center of
+    // an unrelated part of the checkbox wrapper or a disabled control.
+    onDiagnostic({stage:"ui_selection_action",action:action.type,
+      target:action.name===ABOUT?"about":action.name===FLEET?"fleet":action.type==="format"?"xls":"other",
+      checked:typeof action.checked==="boolean"?action.checked:null,
+      visible_controls:await visible(control).count()});
     const item=await unique(control,"CONTROL",timeout);
-    await owner();
+    await owner("before_selection_click");
     const before=await readSabyExportDialog(dialog);
     need(JSON.stringify(before)===JSON.stringify(snapshot),"SELECTION_CHANGED");
     await item.click({timeout});
@@ -217,7 +300,7 @@ export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000
       action.type==="format"?s.formats.some(f=>f.name==="XLS"&&f.selected):
         s.sections.filter(c=>c.name===action.name).length===1&&
         s.sections.some(c=>c.name===action.name&&c.checked===action.checked)
-    ),timeout);
+    ),timeout,onDiagnostic);
   }
   throw Error("SABY_EXPORT_UI_ACTION_LIMIT");
 }

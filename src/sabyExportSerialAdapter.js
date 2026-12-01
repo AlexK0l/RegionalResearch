@@ -6,7 +6,7 @@ import {open} from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
 import {sabyInn,sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
-  readSabyExportDialog,attestSabyExportDialog} from "./sabyExportVisibleUi.js";
+  readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {checkSabyExportZip} from "./sabyExportWorkbook.js";
 
@@ -162,7 +162,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(".controls-Header__caption").filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
   const guard=async()=>{origin();need(card&&await card.verifyOwner()===true,"OWNER_CHANGED");};
   const expectTicket=t=>need(active&&active.id===t?.id&&active.key===t.receipt_key&&sameOwner(active.owner,t.owner),"TICKET");
-  return {
+  const adapter={
     maxPending:1,
     async openVerified(row){
       need(!poisoned&&!active,"ACTIVE_OR_UNCERTAIN");
@@ -194,8 +194,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
       await guard();
       need(await toasts().count()===0,"PREEXISTING_NOTIFICATION");
-      const started=performance.now(),dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout});
-      const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout});
+      const started=performance.now();
+      const onDiagnostic=e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-started)});
+      const dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
+      const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
       prepared={dialog,selection};emit("prepare",started);return structuredClone(selection);
     },
     async submit(ticket,request){
@@ -285,4 +287,20 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       return {receipt_key:key,bytes};
     }
   };
+  // Preserve the pipeline's existing stop/replay rules. Diagnostic events
+  // distinguish failures without copying browser errors, selectors, URLs,
+  // raw keys or company/contact text into the operator log.
+  for(const name of ["openVerified","prepareExport","submit","poll","download"]){
+    const operation=adapter[name];
+    adapter[name]=async(...args)=>{
+      const started=performance.now();
+      try{return await operation(...args);}
+      catch(error){
+        onEvent({stage:name+"_failed",reason:safeSabyExportError(error),
+          elapsed_ms:Math.round(performance.now()-started)});
+        throw error;
+      }
+    };
+  }
+  return adapter;
 }

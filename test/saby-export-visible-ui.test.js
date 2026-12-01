@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeSabyExportCheckbox,attestSabyExportDialog,nextSabyExportSelectionAction,
-  summarizeSabyExportHistory,freshSabyExportReceiptCandidate,SABY_EXPORT_UI,openSabyExportDialog} from "../src/sabyExportVisibleUi.js";
+  summarizeSabyExportHistory,freshSabyExportReceiptCandidate,SABY_EXPORT_UI,openSabyExportDialog,
+  summarizeSabyExportSelectionState,safeSabyExportError} from "../src/sabyExportVisibleUi.js";
 
 const evidence=(state,disabled=false)=>({visible:true,native_states:[],explicit_disabled:false,
   markers:[{visible:true,classes:["controls-CheckboxMarker","controls-CheckboxMarker__state-"+state],
@@ -73,4 +74,40 @@ test("owner guard prevents any menu operation when identity changed",async()=>{
   await assert.rejects(openSabyExportDialog({page,card:page,verifyOwner:async()=>false}),/OWNER_CHANGED/);
   assert.equal(touched,0);
   assert.equal(SABY_EXPORT_UI.save,'[data-qa="ContractorCard-SaveToFile__saveButton"]');
+});
+
+test("selection diagnostic exposes only bounded states, not unknown labels",()=>{
+  const s=snapshot();
+  s.sections[2].name="private-string";
+  s.sections[2].checked=true;
+  s.sections[3].disabled=null;
+  const d=summarizeSabyExportSelectionState(s);
+  assert.equal(d.extra_selected,1);
+  assert.equal(d.unknown_disabled,1);
+  assert.equal(d.layout_valid,false);
+  assert.equal(d.selection_valid,false);
+  assert.deepEqual(d.about,[{checked:true,disabled:false}]);
+  assert.ok(!JSON.stringify(d).includes("private-string"));
+  assert.equal(safeSabyExportError(Error("SABY_EXPORT_UI_MENU_WAIT_TIMEOUT")),"SABY_EXPORT_UI_MENU_WAIT_TIMEOUT");
+  assert.equal(safeSabyExportError(Error("password=private-string")),"REDACTED_FAILURE");
+  assert.equal(safeSabyExportError({name:"TimeoutError",message:"private-string"}),"PLAYWRIGHT_TIMEOUT");
+});
+test("missing scoped toolbar button produces specific diagnostic before any click",async()=>{
+  let clicks=0;
+  const events=[];
+  class Locator{
+    constructor(count=0){this.n=count;}
+    filter(){return this;}
+    first(){return this;}
+    async count(){return this.n;}
+    locator(selector){return new Locator(selector===SABY_EXPORT_UI.additional?0:0);}
+    async waitFor(){if(this.n===0){const e=Error("private-url");e.name="TimeoutError";throw e;}}
+    async click(){clicks++;}
+  }
+  const page={locator(selector){return new Locator(selector===SABY_EXPORT_UI.additional?1:0);}};
+  await assert.rejects(openSabyExportDialog({page,card:new Locator(1),verifyOwner:async()=>true,
+    onDiagnostic:e=>events.push(e)}),/ADDITIONAL_BUTTON_WAIT_TIMEOUT/);
+  assert.equal(clicks,0);
+  assert.deepEqual(events.find(e=>e.stage==="ui_toolbar"),{stage:"ui_toolbar",page_wrappers:1,scoped_wrappers:0,scoped_buttons:0});
+  assert.ok(!JSON.stringify(events).includes("private-url"));
 });

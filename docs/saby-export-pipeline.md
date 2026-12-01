@@ -210,3 +210,29 @@ locators are bound to a CSS-escaped row key, not a row position, even
 during actionability waits. Ambiguous scoped KPP evidence is never
 overridden by the accepted registered KPP. The smoke checks the existing
 profile and canonical output parent before creating a private output dir.
+
+## First VPS acceptance and focused UI diagnostics
+
+The initial live launch failed before browser startup. The normal VPS
+drop-in supplies writable XDG_CONFIG_HOME and XDG_CACHE_HOME; copying
+the effective browser environment from the production process resolved
+that launch failure. The following run reached exact verified markup
+ownership of Bashneftegeofizika in 26.251 s and stopped in preparation
+with selection_unverified (33.755 s total). No reservation, export,
+production SQLite write or OpenAI request occurred; all three services
+were restored, production remained 187. KPP verification also succeeded
+under the current strict export-card entry point.
+
+The exact preparation failure was hidden by the coarse pipeline review
+code. Re-inspection of the actual v2/v3 traces confirms the operator
+clicked the inner AdditionalAction BaseButton, exact menu caption and
+checkbox caption; v3 showed groups initially absent then 16+19 controls.
+The next revision uses those exact clickable descendants, waits for
+either the export menu item or observed expander, and emits privacy-safe
+stage/count/state diagnostics before and after each preparation action.
+A missing scoped button, owner change, hydration failure or ambiguous
+selection still stops before Save. The full 35-control and owner guards
+are unchanged. Errors from all adapter operations are reported as
+allowlisted machine codes or generic timeout/redacted failure, not raw
+Playwright logs. The exact live cause remains unconfirmed until the
+next instrumented run. No automatic replay.
