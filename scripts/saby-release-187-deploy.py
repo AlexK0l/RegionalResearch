@@ -288,8 +288,14 @@ def restore():
 
 def reviewed_report():
     folder = Path(Path("/root/saby-187-directory").read_text().strip())
-    need(folder.parent == Path("/root") and folder.name.startswith("saby-187-integrated-") and
-         folder.resolve() == folder, "INVALID_REPORT_DIRECTORY")
+    # The acceptance launch uses mktemp -d /root/saby-187-integrated.XXXXXX.
+    # Preserve the root-directory and canonical-path guards. Validate the
+    # actual six-character mktemp suffix instead of the wrong separator.
+    prefix = "saby-187-integrated."
+    suffix = folder.name.removeprefix(prefix)
+    need(folder.parent == Path("/root") and folder.name.startswith(prefix) and
+         len(suffix) == 6 and suffix.isascii() and suffix.isalnum() and
+         folder.is_dir() and folder.resolve() == folder, "INVALID_REPORT_DIRECTORY")
     report_file = folder / "report.json"
     need(report_file.is_file() and not report_file.is_symlink(), "MISSING_ACCEPTANCE_REPORT")
     validate_report(json.loads(report_file.read_text()))
