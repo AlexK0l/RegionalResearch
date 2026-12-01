@@ -179,6 +179,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
       ...(safe.scroll_moves?{scroll_moves:safe.scroll_moves}:{}),
       ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
+      ...(Number.isSafeInteger(safe.observed_rows)?{observed_rows:safe.observed_rows}:{}),
       click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
       footer_recovery_attempted:footerRecovery.has(g)});
   };
@@ -581,7 +582,7 @@ export async function collectSabyVehicleInventory(page,{
         // a fresh whole inventory in this observation without guessing.
         const terminal=unresolved.length>0&&unresolved.every(g=>{
           const failure=failures.get(g.category);
-          return failure?.tree_reason==="invalid_model"&&failure.rows===g.count;
+          return failure?.tree_reason==="invalid_model"&&failure.observed_rows===g.count;
         });
         if(terminal&&!contradiction){
           notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:delayed.length,
@@ -595,7 +596,7 @@ export async function collectSabyVehicleInventory(page,{
         // Do not re-paginate a deterministically invalid full-sized group.
         const remaining=[...unresolved.filter(g=>{
           const f=failures.get(g.category);
-          return !(f?.tree_reason==="invalid_model"&&f.rows===g.count);
+          return !(f?.tree_reason==="invalid_model"&&f.observed_rows===g.count);
         }),...delayed];
         return await collect(remaining)?outcome():missing;
       }
