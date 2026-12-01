@@ -288,8 +288,8 @@ async function execute(){
   stats.baseline_187_visit_ms=plan.baseline_187_visit_ms;
   stats.wall_reduction_pct=Math.round((1-stats.elapsed_ms/stats.baseline_187_elapsed_ms)*1000)/10;
   stats.visit_reduction_pct=Math.round((1-stats.visit_ms/stats.baseline_187_visit_ms)*1000)/10;
-  stats.missing_vs_187=rows.reduce((n,r)=>n+(r.comparison_187.missing?.length||0),0);
-  stats.changed_vs_187=rows.reduce((n,r)=>n+(r.comparison_187.changed?.length||0),0);
+  stats.missing_vs_187=rows.reduce((n,r)=>n+(r.comparison_187.historical_missing.length),0);
+  stats.changed_vs_187=rows.reduce((n,r)=>n+(r.comparison_187.historical_changed.length),0);
   stats.quality_vs_187_passed=stats.full_sweep&&stats.visited===32&&stats.identities>=31&&
     !stats.missing_vs_187&&!stats.changed_vs_187&&!stats.card_changed_visits&&
     !stats.manual_differences&&!stats.prior_no_fleet_changed&&!stats.systemic_errors&&
