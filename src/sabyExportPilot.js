@@ -85,6 +85,23 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
   return {...o,live_evidence:{index:evidence.index,financials:validSabyFinancialEvidence(evidence.financials),
     observed_at:evidence.observed_at}};
 }
+// A failed older runner did not durably save the pre-submit supplement.
+// A new verified card observation is useful separately, but cannot
+// retroactively prove the old exported inventory complete.
+export function parseSabyExportRecovered(bytes,owner,ticket,evidence){
+  const fresh=evidence?.owner;
+  need(fresh&&fresh.inn===owner.inn&&fresh.kpp===owner.kpp&&fresh.source_url===owner.source_url&&
+    sabyNameMatches(fresh.name,owner.name)&&ticket.owner.inn===owner.inn&&
+    ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
+    ticket.owner.source_url===owner.source_url&&
+    Number.isFinite(Date.parse(fresh.verified_at))&&Number.isFinite(Date.parse(evidence.observed_at))&&
+    Number.isFinite(Date.parse(ticket.created_at))&&
+    Date.parse(fresh.verified_at)>=Date.parse(ticket.created_at)&&
+    Date.parse(evidence.observed_at)>=Date.parse(fresh.verified_at),"RECOVERED_SUPPLEMENT_OWNER");
+  const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request});
+  return {...o,live_evidence:{index:evidence.index,financials:validSabyFinancialEvidence(evidence.financials),
+    observed_at:evidence.observed_at,phase:"after_original_submission"}};
+}
 const comparison=(prior,fresh)=>prior==null?"no_reference":fresh==null?"unavailable":prior===fresh?"match":"changed";
 export function summarizeSabyExportPilot(o,r){
   need(o?.identity?.inn===r?.inn,"COMPARISON_OWNER");
@@ -107,7 +124,8 @@ export function summarizeSabyExportPilot(o,r){
   const verifiedTruck=verifiedGroups.find(g=>g.category==="Грузовые");
   const truckModels=oldTrucks===null||oldTrucks===0?"no_reference":
     !verifiedTruck?"unavailable":verifiedTruck.model_year_sha256===r.trucks.model_year_sha256?"match":"changed";
-  return {phones:phones.length,emails:emails.length,prior_saby_phones:r.phones.length,prior_saby_emails:r.emails.length,
+  return {supplement_phase:o.live_evidence?.phase||"before_submission",
+    phones:phones.length,emails:emails.length,prior_saby_phones:r.phones.length,prior_saby_emails:r.emails.length,
     missing_prior_phones:r.phones.filter(x=>!phones.includes(x)).length,
     missing_prior_emails:r.emails.filter(x=>!emails.includes(x)).length,
     employees:actualStaff,revenue_rub:actualRevenue,revenue_year:fin?.revenue_year??null,

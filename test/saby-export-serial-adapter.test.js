@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
   selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
-  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline} from "../src/sabyExportSerialAdapter.js";
+  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
 const title="Выгрузка: Экспорт сведений по контрагенту";
@@ -97,4 +97,35 @@ test("preexisting history waits for stable positive ready state without any expo
     timeout:10000,wait:async()=>{}
   }),/BASELINE_UNRESOLVED/);
   assert.ok(count<=120);
+});
+
+test("completed bounded invalid ZIP reaches strict parser; transfer/path failures are safely classified",async()=>{
+  const bytes=Buffer.from("not a zip"),events=[];
+  let deleted=0,closed=0;
+  const make=()=>({suggestedFilename:()=>label+".xlsx",failure:async()=>null,path:async()=>"/private/mock",
+    cancel:async()=>{},delete:async()=>{deleted++;}});
+  const file=()=>({stat:async()=>({isFile:()=>true,size:bytes.length}),close:async()=>{closed++;},
+    read:async(dst,start,len,pos)=>{
+      const n=Math.max(0,Math.min(len,bytes.length-pos));
+      bytes.copy(dst,start,pos,pos+n);return {bytesRead:n};
+    }});
+  const result=await readSabyDownloadBytes(make(),owner,2000,{onDiagnostic:e=>events.push(e),openFile:async()=>file()});
+  assert.deepEqual(result,bytes);assert.equal(deleted,1);assert.equal(closed,1);
+  assert.equal(events.at(-1).phase,"bytes_ready");
+  await assert.rejects(readSabyDownloadBytes({...make(),failure:async()=>"private URL"},owner,2000,
+    {onDiagnostic:e=>events.push(e),openFile:async()=>{throw Error("must not open");}}),/DOWNLOAD_TRANSFER_FAILED/);
+  await assert.rejects(readSabyDownloadBytes({...make(),path:async()=>{throw Error("private path");}},owner,2000,
+    {onDiagnostic:e=>events.push(e)}),/DOWNLOAD_PATH_FAILED/);
+  assert.ok(!JSON.stringify(events).includes("private"));
+});
+test("recovery requires a persisted failed-download receipt; no uncertain Save or missing key",async()=>{
+  const ticket={id:"00000000-0000-4000-8000-000000000001",state:"uncertain",reason:"download_failed",
+    receipt_key:"a".repeat(64),owner:{...owner,kpp:"770101001",source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001"}};
+  assert.equal(canRecoverSabyDownload(ticket),true);
+  assert.equal(canRecoverSabyDownload({...ticket,reason:"submission_uncertain"}),false);
+  assert.equal(canRecoverSabyDownload({...ticket,receipt_key:null}),false);
+  let opened=0;
+  const adapter=createSabySerialExportAdapter({page:{},exclusiveSession:true,openVerifiedCard:async()=>{opened++;}});
+  await assert.rejects(adapter.recoverReady({...ticket,reason:"submission_uncertain"}),/RECOVERY_TICKET/);
+  assert.equal(opened,0);
 });

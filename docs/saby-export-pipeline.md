@@ -360,3 +360,34 @@ selection rather than the desired two-section scope. The stricter file
 selection check correctly rejected that earlier inconsistent mock; it is
 not a reason to weaken the real file guard. Parse failures now emit only
 safe machine codes and preserve the no-replay terminal fallback.
+
+## Pilot stopped at the first completed receipt (5de57e3, 2026-12-01)
+
+Eight companies were planned read-only from Karelia, excluding both
+already parsed controls. The first saved-card hint was freshly verified
+in 3591 ms. The summary index was unavailable (6636 ms); exact-year
+finance and staff were found (11868 ms). Both selected sections and XLS
+were proven; all 14 baseline ready rows overlapped the new pending row,
+which became same-key owner-matched ready in 7162 ms. The subsequent
+download failed with a redacted error (1509 ms). No observation was
+committed. The ledger correctly retained a known receipt with
+uncertain/download_failed; the other seven companies were untouched.
+Production revision and services were restored; no DB writes/OpenAI.
+
+The earlier download routine validated ZIP structure twice and hid
+workbook-specific error codes behind REDACTED_FAILURE. That is one
+possible cause, not a confirmed diagnosis. The next revision logs safe
+transfer/path/open/read phases and checks transfer completion. A bounded
+completed byte buffer goes to the existing strict parser; corrupt or
+unsafe archives are terminal parse failures, never repeat Save.
+Explicit resume verifies the original plan SHA, run/report/ledger and
+previous observations, archives the previous report and ledger, and
+requires the identical stored receipt hash and exact ready owner in
+the ordinary visible history before downloading. If missing, stop; no
+substitute same-INN ready report, no new export. After recovery, continue
+only unprocessed companies from the original plan. Newly captured
+pre-submit supplements are durable before reservation. A fresh card
+read after an older failed submission is separately dated and cannot
+reconcile the previously exported fleet as a fresh whole. A failed
+receipt or inconsistent previous report remains blocked. Saved-card
+fleet-index failure reasons are now logged without raw DOM or names.

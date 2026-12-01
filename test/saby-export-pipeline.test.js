@@ -200,3 +200,41 @@ test("about-only export completes and does not block the rest of the plan",async
   assert.deepEqual(out.ledger.items[0].selected_request,onlyAbout);
   assert.equal(h.parsed.length,1);
 });
+
+test("explicit recovery reuses only the acknowledged failed download, never Save, then continues the original plan",async()=>{
+  const h=harness();
+  const initial=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{
+    ...h.opts.adapter,poll:async t=>({status:"ready",receipt_key:t.receipt_key}),
+    download:async()=>{throw Error("transfer");}
+  }});
+  assert.equal(initial.stopped,"download_failed");
+  const ticket=initial.ledger.items[0];
+  assert.equal(ticket.state,"uncertain");
+  assert.ok(ticket.receipt_key);
+  let recovered=0;
+  const adapter={...h.opts.adapter,
+    recoverReady:async t=>{recovered++;assert.equal(t.id,ticket.id);return {status:"ready",receipt_key:t.receipt_key};},
+    poll:async t=>({status:"ready",receipt_key:t.receipt_key})};
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,adapter,snapshot:initial.ledger,recoverDownload:true});
+  assert.equal(recovered,1);
+  assert.equal(out.stopped,null);
+  assert.ok(out.ledger.items.every(t=>t.state==="parsed"));
+  assert.equal(h.calls.filter(c=>c==="submit:"+ticket.owner.inn).length,1);
+  assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,3);
+  assert.equal(out.ledger.items[0].id,ticket.id);
+});
+test("no recovery on a missing or foreign receipt, or an uncertain Save, even with explicit opt-in",async()=>{
+  const h=harness();
+  const initial=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{...h.opts.adapter,
+    poll:async t=>({status:"ready",receipt_key:t.receipt_key}),download:async()=>{throw Error("transfer");}}});
+  const calls=h.calls.length;
+  const adapter={...h.opts.adapter,recoverReady:async()=>({status:"ready",receipt_key:hash("foreign")})};
+  const blocked=await runSabyExportPipeline({...h.opts,maxPending:1,adapter,snapshot:initial.ledger,recoverDownload:true});
+  assert.equal(blocked.stopped,"reconciliation_required");assert.deepEqual(blocked.ledger,initial.ledger);
+  assert.equal(h.calls.length,calls);
+  const bad=structuredClone(initial.ledger);bad.items[0].reason="submission_uncertain";
+  let invoked=false;
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{...adapter,recoverReady:async()=>{invoked=true;}},
+    snapshot:bad,recoverDownload:true});
+  assert.equal(out.stopped,"reconciliation_required");assert.equal(invoked,false);
+});

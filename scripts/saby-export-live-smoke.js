@@ -7,9 +7,10 @@ import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence} from "../src/sabyBrowser.js";
-import {validateSabyExportPilot,parseSabyExportPilot,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
+import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
 import {sabyInn} from "../src/sabyEnrichment.js";
+import {loadSabyExportResume} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 
@@ -53,10 +54,18 @@ async function main(){
   const canonical=path.join(parent,path.basename(dest));
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
-  await fs.mkdir(dest,{mode:0o700}); // never overwrite or automatically resume a prior run
-  const pilotPath=arg("pilot-file");
-  let pilot=null,pilotSha=null;
-  if(pilotPath){
+  const resuming=has("resume-existing"),pilotPath=arg("pilot-file");
+  let resume=null,pilot=null,pilotSha=null;
+  if(resuming){
+    need(pilotPath&&/^\d{9,12}$/.test(arg("resume-stamp")||""),"RESUME_ARGS");
+    resume=loadSabyExportResume(dest,pilotPath);
+    pilot=resume.pilot;pilotSha=resume.pilotSha;
+    await atomicJson(dest,"resume-"+arg("resume-stamp")+".json",{
+      version:1,commit:arg("expected-sha"),pilot_sha256:pilotSha,
+      original_hashes:resume.originalHashes,previous_report:resume.report,previous_ledger:resume.ledger
+    },{exclusive:true});
+  }else await fs.mkdir(dest,{mode:0o700});
+  if(pilotPath&&!resuming){
     need(path.isAbsolute(pilotPath)&&path.dirname(await fs.realpath(pilotPath))===parent&&
       /^pilot-\d+\.json$/.test(path.basename(pilotPath)),"PILOT_PATH");
     const bytes=await fs.readFile(pilotPath);
@@ -68,20 +77,41 @@ async function main(){
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
   const supplements=new Map();
-  const started=performance.now(),events=[],observations=[];
+  const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
-  await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
+  if(!resume)await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
   const result=await withSabyBrowser(async({page,settings})=>{
     const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
-      allowFirstUnbaselinedSmoke:has("first-unbaselined-smoke"),
-      openVerifiedCard:async r=>{
+      allowFirstUnbaselinedSmoke:!resume&&has("first-unbaselined-smoke"),
+      openVerifiedCard:async(r,{recoveryTicket=null}={})=>{
         const card=await openSabyExportCard(page,r,settings,pilot?{sourceRow:sourceRows.get(r.inn),onEvent:log}:{});
-        if(pilot)supplements.set(r.inn,await readSabyExportCardEvidence(page,card,{onEvent:log}));
+        if(pilot){
+          if(recoveryTicket&&resume?.priorSupplement){
+            supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
+          }else{
+            const evidence=await readSabyExportCardEvidence(page,card,{onEvent:log});
+            supplements.set(r.inn,{evidence,after:Boolean(recoveryTicket)});
+          }
+        }
         return card;
       },onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
-      ...(pilot?{parse:(bytes,owner,ticket)=>parseSabyExportPilot(bytes,owner,ticket,supplements.get(owner.inn))}:{}),
-      persistLedger:async ledger=>atomicJson(dest,"ledger.json",ledger),
+      ...(resume?{snapshot:resume.ledger,recoverDownload:true}:{}),
+      ...(pilot?{parse:(bytes,owner,ticket)=>{
+        const s=supplements.get(owner.inn);
+        return s?.after?parseSabyExportRecovered(bytes,owner,ticket,s.evidence):
+          parseSabyExportPilot(bytes,owner,ticket,s?.evidence);
+      }}:{}),
+      persistLedger:async ledger=>{
+        // Persist the pre-submit supplement BEFORE the reserved intent,
+        // so it survives a transfer failure or subsequent process exit.
+        if(pilot)for(const t of ledger.items.filter(x=>x.state==="reserved")){
+          const s=supplements.get(t.owner.inn);
+          need(s&&!s.after,"SUPPLEMENT_NOT_CAPTURED");
+          await atomicJson(dest,"supplement-"+t.id+".json",s.evidence,{exclusive:true});
+        }
+        await atomicJson(dest,"ledger.json",ledger);
+      },
       persistObservation:async(ticket,o)=>{
         const summary={id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
           selected_request:ticket.selected_request,identity:o.identity.status,
@@ -106,10 +136,14 @@ async function main(){
     });
   },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
     ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{})},acceptDownloads:true});
-  const report={version:1,commit:arg("expected-sha"),wall_ms:Math.round(performance.now()-started),
+  const wall=Math.round(performance.now()-started);
+  const report={version:1,commit:arg("expected-sha"),
+    ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,
+      resume_count:(resume.report.resume_count||0)+1,cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{}),
+    wall_ms:wall,
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason})),
     review:result.review,unprocessed:result.unprocessed,observations,events,production_sqlite_writes:0,openai_requests:0};
-  await atomicJson(dest,"report.json",report,{exclusive:true});
+  await atomicJson(dest,"report.json",report,{exclusive:!resume});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));
   if(result.stopped||observations.length!==samples.length||result.ledger.items.some(t=>t.state!=="parsed"))process.exitCode=2;
 }

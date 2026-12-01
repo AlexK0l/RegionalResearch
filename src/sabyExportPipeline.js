@@ -14,7 +14,7 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
-  maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},
+  maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -40,7 +40,21 @@ export async function runSabyExportPipeline({
   // A reserved or uncertain intent on resume may already have reached
   // Saby. Stop before any new submission or navigation. A known receipt
   // in submitted/ready may be polled/downloaded, never submitted again.
-  if(queue.recoveryRequired()){stopped="reconciliation_required";return summary();}
+  if(queue.recoveryRequired()){
+    const candidates=queue.snapshot().items.filter(t=>active.has(t.state));
+    const t=candidates[0];
+    if(recoverDownload!==true||maxPending!==1||candidates.length!==1||
+      t.state!=="uncertain"||t.reason!=="download_failed"||!t.receipt_key||
+      typeof adapter.recoverReady!=="function"){
+      stopped="reconciliation_required";return summary();
+    }
+    let proof;
+    try{proof=await adapter.recoverReady(t);}catch{/* exact receipt unavailable; preserve original intent */}
+    if(proof?.status!=="ready"||proof.receipt_key!==t.receipt_key){
+      stopped="reconciliation_required";return summary();
+    }
+    await queue.reconcileDownloadReady(t.id,t.receipt_key,{verifiedReady:true});
+  }
   const finishReady=async(t)=>{
     let download,observation;
     try{download=await adapter.download(t);}

@@ -11,13 +11,19 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
+RESUME=""
 case "$#" in
   1) ;;
-  2) test "$2" = "--pilot"; PILOT=1 ;;
+  2)
+    case "$2" in
+      --pilot) PILOT=1 ;;
+      --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
+      *) exit 2 ;;
+    esac ;;
   *) exit 2 ;;
 esac
 [[ "$REV" =~ ^[a-f0-9]{40}$ ]]
@@ -51,7 +57,12 @@ test -d "$CODE/node_modules"
 STAMP=$(date +%s)
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
-test ! -e "$OUT"
+if [ -n "$RESUME" ]; then
+  OUT="$RUNROOT/result-$RESUME"
+  test -d "$OUT"
+else
+  test ! -e "$OUT"
+fi
 test ! -e "$RUNROOT/smoke-$STAMP.log"
 
 PID=$(systemctl show regionalresearch -p MainPID --value)
@@ -112,7 +123,14 @@ check_queue
 
 PILOT_ARGS=()
 RUNTIME=480
-if [ "$PILOT" = 1 ]; then
+if [ -n "$RESUME" ]; then
+  echo "=== VERIFY EXISTING PILOT AND ACKNOWLEDGED RECEIPT ==="
+  PLAN="$RUNROOT/pilot-$RESUME.json"
+  sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" \
+    --run="$OUT" --pilot="$PLAN"
+  PILOT_ARGS=(--pilot-file="$PLAN" --resume-existing --resume-stamp="$STAMP")
+  RUNTIME=1800
+elif [ "$PILOT" = 1 ]; then
   echo "=== READ-ONLY PILOT PLAN ==="
   PLAN="$RUNROOT/pilot-$STAMP.json"
   sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-pilot-plan.js" \

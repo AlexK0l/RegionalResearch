@@ -26,7 +26,7 @@ function completedPrevious(root){
     const s=load(ledger);
     const checked=createSabyExportQueue({snapshot:s,maxPending:1,persist:async()=>{}}).snapshot();
     const report=load(path.join(dir,"report.json")),run=load(path.join(dir,"run.json"));
-    need(run.version===1&&report.version===1&&run.commit===report.commit&&
+    need(run.version===1&&report.version===1&&run.commit===(report.origin_commit??report.commit)&&
       /^[a-f0-9]{40}$/.test(run.commit)&&run.max_pending===1&&report.max_pending===1&&
       Array.isArray(run.companies)&&run.companies.length===checked.items.length&&
       new Set(run.companies).size===run.companies.length&&

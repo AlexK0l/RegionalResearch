@@ -8,7 +8,9 @@ import {sabyInn,sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
   readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
-import {checkSabyExportZip} from "./sabyExportWorkbook.js";
+// The workbook parser alone validates ZIP structure after a completed
+// transfer. An invalid archive is a terminal parse failure, not evidence
+// that Save needs to be retried.
 
 const TITLE="Выгрузка: Экспорт сведений по контрагенту";
 const HEADER='.controls-Header__caption[title="Выгрузка: Экспорт сведений по контрагенту"]';
@@ -185,15 +187,26 @@ const deadline=async (promise,ms,code)=>{
   })]);}finally{clearTimeout(timer);}
 };
 
-async function downloadBytes(download,owner,timeout){
-  let handle;
+// Distinguish transfer, path, filesystem and parsing failures without
+// emitting an external URL, filename, raw Playwright error or file data.
+export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic=()=>{},openFile=open}={}){
+  let handle,phase="filename";
+  const mark=(next,fields={})=>{
+    phase=next;onDiagnostic({stage:"download_detail",phase,...fields});
+  };
   try{
     need(matchSabyExportFilename(download.suggestedFilename(),owner),"DOWNLOAD_FILENAME");
+    mark("transfer");
+    const failure=await deadline(download.failure(),timeout,"DOWNLOAD_TIMEOUT");
+    need(failure===null,"DOWNLOAD_TRANSFER_FAILED");
+    mark("path");
     const file=await deadline(download.path(),timeout,"DOWNLOAD_TIMEOUT");
     need(typeof file==="string"&&file,"DOWNLOAD_PATH");
-    handle=await open(file,"r");
+    mark("open");
+    handle=await openFile(file,"r");
     const stat=await handle.stat();
-    need(stat.isFile()&&stat.size>=22&&stat.size<=MAX_FILE,"DOWNLOAD_SIZE");
+    need(stat.isFile()&&Number.isSafeInteger(stat.size)&&stat.size>=0&&stat.size<=MAX_FILE,"DOWNLOAD_SIZE");
+    mark("read",{bytes:stat.size});
     const buffer=Buffer.alloc(stat.size);
     let offset=0;
     while(offset<buffer.length){
@@ -202,15 +215,29 @@ async function downloadBytes(download,owner,timeout){
     }
     const extra=await handle.read(Buffer.alloc(1),0,1,offset);
     need(extra.bytesRead===0&&(await handle.stat()).size===buffer.length,"DOWNLOAD_CHANGED");
-    checkSabyExportZip(buffer);
+    // A completed, bounded byte buffer (even a broken ZIP) is returned to
+    // the strict XLSX parser. Do not waive any workbook validation.
+    mark("bytes_ready",{bytes:buffer.length});
     return buffer;
+  }catch(error){
+    const reason=safeSabyExportError(error);
+    const safe=reason==="REDACTED_FAILURE"?
+      "SABY_EXPORT_SERIAL_DOWNLOAD_"+phase.toUpperCase()+"_FAILED":reason;
+    onDiagnostic({stage:"download_detail_failed",phase,reason:safe});
+    throw Error(safe);
   }finally{
     await handle?.close().catch(()=>{});
-    // A Playwright-managed temporary file, not any user-selected path.
-    // Cancel unfinished transfers and clean up even on a validation error.
     await deadline(Promise.resolve().then(()=>download.cancel()),2000,"CANCEL_TIMEOUT").catch(()=>{});
     await deadline(Promise.resolve().then(()=>download.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});
   }
+}
+
+export function canRecoverSabyDownload(ticket){
+  return ticket?.state==="uncertain"&&ticket.reason==="download_failed"&&
+    /^[a-f0-9]{64}$/.test(ticket.receipt_key||"")&&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(ticket.id||"")&&
+    /^\d{10}$/.test(ticket.owner?.inn||"")&&/^\d{9}$/.test(ticket.owner?.kpp||"")&&
+    isSabyProfileUrl(ticket.owner.source_url)&&Boolean(ticket.owner.name);
 }
 
 // openVerifiedCard must provide the freshly verified own card root,
@@ -318,6 +345,54 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         /^\d{9}$/.test(o.kpp||"")&&card.root&&typeof card.verifyOwner==="function","OWNER");
       await guard();emit("open_verified",started);return structuredClone(o);
     },
+    // Explicit recovery of a previously acknowledged READY receipt.
+    // No export dialog or Save action is reachable from this operation.
+    // Across browser restarts we require the exact persisted hashed key
+    // and owner; never substitute a newer same-company history entry.
+    async recoverReady(ticket){
+      need(!active&&!prepared&&!poisoned&&canRecoverSabyDownload(ticket),"RECOVERY_TICKET");
+      const started=performance.now();
+      const diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
+      card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket});
+      need(card?.owner?.verified===true&&sameOwner(card.owner,ticket.owner),"RECOVERY_OWNER");
+      await guard();
+      const end=Date.now()+Math.min(receiptTimeout,15000);
+      let opened=false,streak=0,known=[];
+      while(Date.now()<end){
+        origin();
+        const count=await histories().count();
+        need(count<=1,"RECOVERY_HISTORY_AMBIGUOUS");
+        if(count===0){
+          need(!opened,"RECOVERY_HISTORY_CLOSED");
+          const notices=await noticeEvidence();
+          need(notices.length<=1,"RECOVERY_NOTIFICATION_AMBIGUOUS");
+          if(notices.length===1){
+            need(classifySabyExportNotice(notices[0])!=="unknown","RECOVERY_NOTIFICATION_STATE");
+            const toast=await one(toasts(),"RECOVERY_NOTIFICATION",uiTimeout);
+            const header=await one(toast.locator(HEADER),"RECOVERY_HEADER",uiTimeout);
+            origin();await header.click({timeout:uiTimeout});opened=true;
+            diag("recovery_history_open_requested");
+            await one(histories(),"RECOVERY_HISTORY",uiTimeout);
+          }
+        }else{
+          opened=true;
+          const {entries}=await readHistory(page,ticket.owner,uiTimeout);
+          if(entries.length)known=mergeSabySerialBaseline(known,entries);
+          const exact=inspectSabySerialReady(entries,ticket.receipt_key)==="ready"&&readySabySerialBaseline(known,entries);
+          diag("recovery_history_state",{visible_exports:entries.length,exact_ready:exact,
+            pending:known.filter(r=>r.pending).length});
+          streak=exact?streak+1:0;
+          if(streak>=2){
+            active={id:ticket.id,key:ticket.receipt_key,owner:structuredClone(ticket.owner)};
+            lastHistory=known;first=false;
+            diag("recovery_exact_ready");
+            return {status:"ready",receipt_key:ticket.receipt_key};
+          }
+        }
+        await sleep(250);
+      }
+      throw Error("SABY_EXPORT_SERIAL_RECOVERY_RECEIPT_UNAVAILABLE");
+    },
     async prepareExport(owner,request){
       need(!active&&!poisoned&&card&&sameOwner(owner,card.owner)&&matchesSabyExportRequest(request),"PREPARE");
       await guard();
@@ -421,8 +496,16 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         const event=page.waitForEvent("download",{timeout:downloadTimeout});
         // Consume a possible rejection even if click itself throws.
         event.catch(()=>{});
-        const [download]=await Promise.all([event,button.click({timeout:uiTimeout})]);
-        bytes=await downloadBytes(download,ticket.owner,downloadTimeout);
+        onEvent({stage:"download_detail",phase:"click_exact_receipt"});
+        let download;
+        try{[download]=await Promise.all([event,button.click({timeout:uiTimeout})]);}
+        catch(error){
+          const reason=safeSabyExportError(error);
+          onEvent({stage:"download_detail_failed",phase:"click_or_event",reason});
+          throw Error(reason==="REDACTED_FAILURE"?"SABY_EXPORT_SERIAL_DOWNLOAD_CLICK_OR_EVENT_FAILED":
+            reason==="PLAYWRIGHT_TIMEOUT"?"SABY_EXPORT_SERIAL_DOWNLOAD_EVENT_TIMEOUT":reason);
+        }
+        bytes=await readSabyDownloadBytes(download,ticket.owner,downloadTimeout,{onDiagnostic:onEvent});
         need(received.length===1&&received[0]===download,"MULTIPLE_DOWNLOADS");
       }finally{
         page.off("download",listener);
@@ -438,7 +521,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   // Preserve the pipeline's existing stop/replay rules. Diagnostic events
   // distinguish failures without copying browser errors, selectors, URLs,
   // raw keys or company/contact text into the operator log.
-  for(const name of ["openVerified","prepareExport","submit","poll","download"]){
+  for(const name of ["openVerified","recoverReady","prepareExport","submit","poll","download"]){
     const operation=adapter[name];
     adapter[name]=async(...args)=>{
       const started=performance.now();

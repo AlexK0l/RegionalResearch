@@ -975,7 +975,7 @@ export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{}}={}){
   let index=null;
   for(let n=0;n<3&&!index;n++){
     if(!same())throw Error("SABY_EXPORT_OWNER_CHANGED");
-    const s=await readSabyVehicleSummary(page,route);
+    const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt:n+1,...d})});
     if(s)index={count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))};
     if(!index&&n<2)await delay(350);
   }

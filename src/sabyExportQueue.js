@@ -119,6 +119,15 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
       need(["reserved","submitted","ready","uncertain"].includes(item.state)&&reasons.has(reason),"UNCERTAIN");
       return changed(item,"uncertain",{reason});
     });},
+    // Only an acknowledged ready receipt whose transfer failed can be
+    // reconciled automatically by the explicit recovery adapter.
+    // A reserved click or uncertain submission is NEVER replayable.
+    reconcileDownloadReady(id,receiptKey,{verifiedReady=false}={}){return transact(s=>{
+      const item=lookup(s,id);
+      need(verifiedReady===true&&item.state==="uncertain"&&item.reason==="download_failed"&&
+        hex(item.receipt_key)&&receiptKey===item.receipt_key,"RECOVERY_READY_PROOF");
+      return changed(item,"ready");
+    });},
     ready(id,receiptKey){return transact(s=>{
       const item=lookup(s,id);
       need(item.state==="submitted"&&receiptKey===item.receipt_key,"READY_RECEIPT");
