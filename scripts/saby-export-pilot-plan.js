@@ -40,9 +40,9 @@ function completedPrevious(root){
       need(!excluded.has(t.owner.inn)&&report.states.some(x=>x.inn===t.owner.inn&&x.state==="parsed"),"PRIOR_DUPLICATE_OR_STATE");
       const summary=load(path.join(dir,"observation-"+t.id+".json"));
       need(summary.id===t.id&&summary.inn===t.owner.inn&&summary.file_sha256===t.file_sha256&&
-        summary.identity==="matched_export"&&sameSabyExportSelection(summary.selected_request,t.selected_request)&&
+        summary.identity==="matched_export"&&(summary.file_source??null)===(t.file_source??null)&&sameSabyExportSelection(summary.selected_request,t.selected_request)&&
         report.observations.some(x=>x.id===t.id&&x.inn===t.owner.inn&&x.file_sha256===t.file_sha256&&
-          x.identity==="matched_export"&&sameSabyExportSelection(x.selected_request,t.selected_request)),"PRIOR_FILE");
+          x.identity==="matched_export"&&(x.file_source??null)===(t.file_source??null)&&sameSabyExportSelection(x.selected_request,t.selected_request)),"PRIOR_FILE");
       excluded.add(t.owner.inn);
     }
   }

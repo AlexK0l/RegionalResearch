@@ -15,6 +15,7 @@ import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
+import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -58,14 +59,20 @@ async function main(){
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile");
   need(!isolated||resuming,"ISOLATED_PROFILE_REQUIRES_RESUME");
-  let resume=null,pilot=null,pilotSha=null;
+  const manual=has("operator-confirm-existing"),operatorFile=arg("operator-file"),operatorSha=arg("operator-sha256");
+  need(manual?isolated&&resuming&&operatorFile&&operatorSha:!operatorFile&&!operatorSha,"OPERATOR_FILE_ARGS");
+  let resume=null,pilot=null,pilotSha=null,operatorRecovery=null;
   if(resuming){
     need(pilotPath&&/^\d{9,12}$/.test(arg("resume-stamp")||""),"RESUME_ARGS");
     resume=loadSabyExportResume(dest,pilotPath);
     pilot=resume.pilot;pilotSha=resume.pilotSha;
+    if(manual)operatorRecovery=await readSabyOperatorFile({file:operatorFile,root:parent,
+      expectedSha256:operatorSha,ticket:resume.ticket,confirmed:true});
     await atomicJson(dest,"resume-"+arg("resume-stamp")+".json",{
       version:1,commit:arg("expected-sha"),pilot_sha256:pilotSha,
       profile_mode:isolated?"new_isolated":"existing",
+      ...(manual?{operator_handoff:{inn:resume.ticket.owner.inn,file_sha256:operatorSha,
+        source:"operator_supplied",same_receipt_attested_by_operator:true}}:{}),
       original_hashes:resume.originalHashes,previous_report:resume.report,previous_ledger:resume.ledger
     },{exclusive:true});
   }else await fs.mkdir(dest,{mode:0o700});
@@ -137,9 +144,7 @@ async function main(){
       }
       await page.bringToFront();
     }
-    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
-      allowFirstUnbaselinedSmoke:!resume&&has("first-unbaselined-smoke"),
-      openVerifiedCard:async(r,{recoveryTicket=null}={})=>{
+    const openCard=async(r,{recoveryTicket=null}={})=>{
         // The persisted verified ticket's exact route is the navigation
         // hint for recovery, not an older hint from the checkpoint.
         const sourceRow=recoveryTicket?{
@@ -158,9 +163,22 @@ async function main(){
           }
         }
         return card;
-      },onEvent:log});
+    };
+    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
+      // In an explicitly isolated, exclusive first export after operator
+      // recovery, a fresh history baseline may not exist. Use the same
+      // bounded pending-to-ready correlation as the initial live smoke.
+      // Never accept any persisted previous receipt key.
+      allowFirstUnbaselinedSmoke:(!resume||manual)&&has("first-unbaselined-smoke"),
+      excludedReceiptKeys:resume?resume.ledger.items.map(t=>t.receipt_key).filter(Boolean):[],
+      openVerifiedCard:openCard,onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
-      ...(resume?{snapshot:resume.ledger,recoverDownload:true}:{}),
+      ...(resume?{snapshot:resume.ledger,recoverDownload:!manual}:{}),
+      ...(manual?{operatorRecovery:{...operatorRecovery,prepare:async t=>{
+        const c=await openCard({inn:t.owner.inn,name:t.owner.name},{recoveryTicket:t});
+        need(c.owner.inn===t.owner.inn&&c.owner.kpp===t.owner.kpp&&c.owner.source_url===t.owner.source_url&&
+          await c.verifyOwner()===true,"OPERATOR_LIVE_OWNER");
+      }}}:{}),
       ...(pilot?{parse:(bytes,owner,ticket)=>{
         const s=supplements.get(owner.inn);
         return s?.after?parseSabyExportRecovered(bytes,owner,ticket,s.evidence):
@@ -179,6 +197,7 @@ async function main(){
       persistObservation:async(ticket,o)=>{
         const summary={id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
           selected_request:ticket.selected_request,identity:o.identity.status,
+          ...(o.file_source?{file_source:o.file_source}:{}),
           phones:o.contacts.phones.length,emails:o.contacts.emails.length,
           employees:o.financials.employees,revenue_candidate:o.financials.revenue_candidate,
           fleet:{status:o.fleet.status,sheet_status:o.fleet.sheet_status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows}};
@@ -190,6 +209,7 @@ async function main(){
           // No VIN, GRZ, raw phone/email values or other workbook sheets.
           await atomicJson(dest,"vehicle-evidence-"+ticket.id+".json",{
             id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
+            ...(o.file_source?{file_source:o.file_source}:{}),
             live_evidence:o.live_evidence,fleet:o.fleet
           },{exclusive:true});
           supplements.delete(ticket.owner.inn);
@@ -218,7 +238,7 @@ async function main(){
     ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,
       resume_count:(resume.report.resume_count||0)+1,cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{}),
     wall_ms:wall,profile_mode:isolated?"new_isolated":"existing",
-    max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason})),
+    max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason,...(t.file_source?{file_source:t.file_source}:{})})),
     review:result.review,unprocessed:result.unprocessed,observations,events,production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:!resume});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));

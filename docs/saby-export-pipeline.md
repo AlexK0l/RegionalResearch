@@ -547,3 +547,37 @@ If credentials are not configured, MFA is required, or history is
 not visible in the new session, stop and request operator assistance.
 The underlying cause of the existing-profile exit is still unknown;
 the isolated mode is a controlled alternative, not a confirmed fix.
+
+## Clean authenticated browser passes, prior history entry point absent
+
+The f69c347 VPS run passed all 64 targeted tests. Both 97,940-byte
+synthetic HTTP/Blob controls succeeded before and after the normal
+Saby login in the same isolated browser; the saved card and current
+annual finance were verified, but the old receipt recovery timed out
+without opening history or clicking Download. Seven untouched
+companies remain. The original profile exit is not reproduced in
+the clean authenticated browser. No new Save or DB write occurred,
+production 187 restored. In the new session the old toast/history
+entry point is unavailable; this does not prove the old server file
+is missing.
+
+Operator already supplied the original manually downloaded XLSX for
+the acknowledged failed receipt. Explicit --resume-pilot-file mode
+requires that original file copied into the private runroot, exact
+known SHA256, operator confirmation, matching persisted receipt,
+owner (INN/name/KPP) and exact visible sheet selection. Prevalidate
+before service stop and validate again before using it. No arbitrary
+same-company workbook, no symlink, no overwrite of original ledger
+intent, no fresh Save for that owner. The ledger transitions directly
+from uncertain/download_failed to parsed with file_source
+operator_supplied, NOT an automated download claim. The original
+report/ledger are archived and the source is preserved in observation,
+vehicle evidence and subsequent restore checks. A later fresh finance
+observation remains dated after the original submission, cannot prove
+historical fleet completeness. A bad or unrelated operator file stops
+before any new submission. For the first new export only, in the
+explicit exclusive isolated session, permit the same pending-to-ready
+observation used in the original successful initial smoke if no
+baseline is visible; exclude all prior persisted receipt keys.
+Subsequent exports require the established baseline. Record the
+operator-assisted case separately from automatic timing.

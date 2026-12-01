@@ -56,6 +56,7 @@ export function loadSabyExportResume(dir,pilotPath){
   for(const t of parsed){
     const obs=readSabyResumeFile(path.join(dir,"observation-"+t.id+".json")).value;
     need(obs.id===t.id&&obs.inn===t.owner.inn&&obs.file_sha256===t.file_sha256&&obs.identity==="matched_export"&&
+      (obs.file_source??null)===(t.file_source??null)&&
       sameSabyExportSelection(obs.selected_request,t.selected_request)&&report.observations.some(x=>sameJson(x,obs)),"OBSERVATION");
   }
   // An interrupted sink write requires explicit reconciliation, not

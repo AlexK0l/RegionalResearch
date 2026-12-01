@@ -68,7 +68,7 @@ export function projectSabySerialHistory(rows,owner){
 // virtualized old READY rows, but must overlap and cannot contain pending
 // rows. Without a baseline this is permitted ONLY in explicitly enabled
 // isolated smoke, never a production receipt claim.
-export function selectSabySerialPending(before,after,{allowNoBaseline=false}={}){
+export function selectSabySerialPending(before,after,{allowNoBaseline=false,excludedReceiptKeys=[]}={}){
   if(!Array.isArray(after)||!after.length)return null;
   if(before!==null&&(!Array.isArray(before)||!before.length||before.some(r=>!r.ready)))return null;
   if(before===null&&!allowNoBaseline)return null;
@@ -76,8 +76,10 @@ export function selectSabySerialPending(before,after,{allowNoBaseline=false}={})
   if([...keys,...old].some(k=>!/^[a-f0-9]{64}$/.test(k))||
     new Set(keys).size!==keys.length||new Set(old).size!==old.length)return null;
   if(before!==null&&!old.some(k=>keys.includes(k)))return null;
+  if(!Array.isArray(excludedReceiptKeys)||excludedReceiptKeys.some(k=>!/^[a-f0-9]{64}$/.test(k||"")))return null;
   const pending=after.filter(r=>r.pending&&!r.ready);
-  return pending.length===1&&!old.includes(pending[0].receipt_key)?pending[0].receipt_key:null;
+  return pending.length===1&&!old.includes(pending[0].receipt_key)&&!excludedReceiptKeys.includes(pending[0].receipt_key)?
+    pending[0].receipt_key:null;
 }
 
 export function inspectSabySerialReady(rows,key){
@@ -255,10 +257,13 @@ export function canRecoverSabyDownload(ticket){
 // legal identity and read-only re-verifier. This function owns all
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
-  allowFirstUnbaselinedSmoke=false,uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
+  allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
   onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
-    [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000),"CONFIG");
+    [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
+    Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
+    excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||"")),"CONFIG");
+  const excludedKeys=[...new Set(excludedReceiptKeys)];
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
   const origin=()=>need(isSabyProfileUrl(page.url()),"ORIGIN");
@@ -455,7 +460,9 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         const state=JSON.stringify(info);
         if(state!==lastState){diag("receipt_history_state",info);lastState=state;}
         if(!key){
-          key=selectSabySerialPending(lastHistory,entries,{allowNoBaseline:first&&allowFirstUnbaselinedSmoke});
+          key=selectSabySerialPending(lastHistory,entries,{
+            allowNoBaseline:first&&allowFirstUnbaselinedSmoke,excludedReceiptKeys:excludedKeys
+          });
           if(key)diag("new_pending_receipt_seen");
           // An already-ready unknown row is never accepted as a fresh receipt.
           // Wait for grid hydration only; do not send another Save.
@@ -465,6 +472,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           if(state==="ready"){
             active={id:ticket.id,key,owner:structuredClone(ticket.owner)};
             lastHistory=mergeSabySerialBaseline(lastHistory||[],entries);first=false;poisoned=false;
+            excludedKeys.push(key);
             emit("save_to_ready",started);
             return {status:"submitted",receipt_key:key,selected_request:structuredClone(request)};
           }

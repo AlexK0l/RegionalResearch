@@ -137,3 +137,9 @@ test("transfer diagnostics preserve cancellation or an exact Chromium error code
   for(const text of ["https://example.test/secret?token=private","net::ERR_FAILED private",{},undefined])
     assert.equal(classifySabyDownloadFailure(text),"unclassified");
 });
+
+test("known persisted receipt is excluded even on explicitly unbaselined isolated first Save",()=>{
+  const rows=projectSabySerialHistory([old,pending],owner),key=rows.find(x=>x.pending).receipt_key;
+  assert.equal(selectSabySerialPending(null,rows,{allowNoBaseline:true}),key);
+  assert.equal(selectSabySerialPending(null,rows,{allowNoBaseline:true,excludedReceiptKeys:[key]}),null);
+});

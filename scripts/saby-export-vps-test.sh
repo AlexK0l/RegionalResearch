@@ -11,12 +11,13 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256]"
   exit 0
 fi
 PILOT=0
 RESUME=""
 ISOLATED=0
+OPERATOR_SHA=""
 case "$#" in
   1) ;;
   2)
@@ -26,6 +27,14 @@ case "$#" in
       --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
     esac ;;
+  3)
+    [[ "$2" = --resume-pilot-file=* ]]
+    PILOT=1; ISOLATED=1
+    RESUME="${2#--resume-pilot-file=}"
+    [[ "$RESUME" =~ ^[0-9]{9,12}$ ]]
+    OPERATOR_SHA="$3"
+    [[ "$OPERATOR_SHA" =~ ^[a-f0-9]{64}$ ]]
+    ;;
   *) exit 2 ;;
 esac
 [[ "$REV" =~ ^[a-f0-9]{40}$ ]]
@@ -134,6 +143,36 @@ if [ -n "$RESUME" ]; then
   if [ "$ISOLATED" = 1 ]; then
     echo "ISOLATED_PROFILE_OPT_IN_NORMAL_LOGIN"
     PILOT_ARGS+=(--isolated-profile)
+  fi
+  if [ -n "$OPERATOR_SHA" ]; then
+    # Derive the exact pending INN from the validated original plan,
+    # never from a filename or arbitrary shell input.
+    OPERATOR_INN=$(sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$OUT" "$PLAN" <<'JS'
+import {pathToFileURL} from "node:url";
+const [code,out,plan]=process.argv.slice(2);
+const {loadSabyExportResume}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
+const r=loadSabyExportResume(out,plan);
+console.log(r.ticket.owner.inn);
+JS
+)
+    [[ "$OPERATOR_INN" =~ ^[0-9]{10}$ ]]
+    OPERATOR_FILE="$RUNROOT/operator-$OPERATOR_INN.xlsx"
+    test -f "$OPERATOR_FILE"
+    sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$OUT" "$PLAN" "$RUNROOT" "$OPERATOR_FILE" "$OPERATOR_SHA" <<'JS'
+import {pathToFileURL} from "node:url";
+const [code,out,plan,root,file,expectedSha256]=process.argv.slice(2);
+const {loadSabyExportResume}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
+const {readSabyOperatorFile}=await import(pathToFileURL(code+"/src/sabyExportOperatorFile.js"));
+try{
+  const {ticket}=loadSabyExportResume(out,plan);
+  const x=await readSabyOperatorFile({file,root,expectedSha256,ticket,confirmed:true});
+  console.log("OPERATOR_WORKBOOK_VERIFIED",ticket.owner.inn,x.expected_sha256);
+}catch(error){
+  console.error("OPERATOR_WORKBOOK_REJECTED",/^SABY_EXPORT_[A-Z_]+$/.test(error?.message||"")?error.message:"REDACTED_FAILURE");
+  process.exitCode=2;
+}
+JS
+    PILOT_ARGS+=(--operator-confirm-existing --operator-file="$OPERATOR_FILE" --operator-sha256="$OPERATOR_SHA")
   fi
   RUNTIME=1800
 elif [ "$PILOT" = 1 ]; then

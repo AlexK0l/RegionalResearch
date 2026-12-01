@@ -34,6 +34,10 @@ function itemOf(raw){
   if(raw.receipt_key!==undefined){need(hex(raw.receipt_key),"RECEIPT");item.receipt_key=raw.receipt_key;}
   if(raw.file_sha256!==undefined){need(hex(raw.file_sha256),"FILE_HASH");item.file_sha256=raw.file_sha256;}
   if(raw.reason!==undefined){need(reasons.has(raw.reason),"REASON");item.reason=raw.reason;}
+  if(raw.file_source!==undefined){
+    need(item.state==="parsed"&&raw.file_source==="operator_supplied","FILE_SOURCE");
+    item.file_source=raw.file_source;
+  }
   if(["submitted","ready","parsed"].includes(item.state))need(item.receipt_key,"RECEIPT_REQUIRED");
   if(item.state==="reserved")need(!item.receipt_key&&!item.file_sha256&&!item.reason,"RESERVED_FIELDS");
   if(item.state==="parsed")need(item.file_sha256&&!item.reason,"PARSED_FIELDS");
@@ -141,6 +145,20 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
       need(identity?.status==="matched_export"&&identity.inn===item.owner.inn&&
         identity.kpp===item.owner.kpp&&sabyNameMatches(item.owner.name,identity.name),"FILE_OWNER");
       return changed(item,"parsed",{file_sha256:observation.file_sha256});
+    });},
+    // Explicit, audited operator handoff. This does not claim that a
+    // browser proved the file's receipt association. Only a previously
+    // acknowledged receipt with a failed transfer is eligible.
+    parsedFromOperatorFile(id,receiptKey,observation,{operatorConfirmed=false,expectedSha256}={}){return transact(s=>{
+      const item=lookup(s,id);
+      need(operatorConfirmed===true&&item.state==="uncertain"&&item.reason==="download_failed"&&
+        item.receipt_key===receiptKey&&hex(receiptKey)&&hex(expectedSha256)&&
+        observation?.file_sha256===expectedSha256&&observation.file_source==="operator_supplied"&&
+        !s.items.some(x=>x.file_sha256===expectedSha256),"OPERATOR_FILE_PROOF");
+      const identity=observation.identity;
+      need(identity?.status==="matched_export"&&identity.inn===item.owner.inn&&identity.kpp===item.owner.kpp&&
+        sabyNameMatches(item.owner.name,identity.name),"FILE_OWNER");
+      return changed(item,"parsed",{file_sha256:expectedSha256,file_source:"operator_supplied"});
     });},
     // Only definitive failed exports can enter fallback directly.
     // Unknown outcome blocks the ledger pending explicit reconciliation,

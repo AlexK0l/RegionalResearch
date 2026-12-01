@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import XLSX from "xlsx";
+import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {SABY_EXPORT_REQUEST,matchesSabyExportRequest} from "../src/sabyExportPolicy.js";
@@ -237,4 +239,62 @@ test("no recovery on a missing or foreign receipt, or an uncertain Save, even wi
   const out=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{...adapter,recoverReady:async()=>{invoked=true;}},
     snapshot:bad,recoverDownload:true});
   assert.equal(out.stopped,"reconciliation_required");assert.equal(invoked,false);
+});
+
+function manualFixture(ticket){
+  const b=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([
+    ["Наименование поля","Значение"],["Полное название",ticket.owner.name],
+    ["Краткое название",ticket.owner.name],["ИНН",ticket.owner.inn],["КПП",ticket.owner.kpp],
+    ["Численность сотрудников","12 чел."],["Телефоны","+7 (495) 123-45-67"]]),"О компании");
+  XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([
+    ["Категория","Марка","Модель","Год выпуска","VIN номер","Данные опубликованы"],
+    ["Грузовые","КАМАЗ","5490","2020","","16.08.2026"]]),"Автопарк компании");
+  return Buffer.from(XLSX.write(b,{type:"buffer",bookType:"xlsx"}));
+}
+test("operator handoff records provenance and never replays the acknowledged receipt",async()=>{
+  const h=harness();
+  const initial=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{...h.opts.adapter,
+    poll:async t=>({status:"ready",receipt_key:t.receipt_key}),download:async()=>{throw Error("transfer");}}});
+  const t=initial.ledger.items[0],bytes=manualFixture(t),sha=hash(bytes),events=[],sources=[];
+  let prepared=0;
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,snapshot:initial.ledger,
+    adapter:{...h.opts.adapter,recoverReady:async()=>{throw Error("must not recover via UI");},
+      poll:async x=>({status:"ready",receipt_key:x.receipt_key})},
+    parse:(b,o,x)=>x.id===t.id?parseSabyExportXlsx(b,o,{expectedSelection:x.selected_request}):observation(b,o),
+    operatorRecovery:{confirmed:true,bytes,expected_sha256:sha,receipt_key:t.receipt_key,
+      prepare:async x=>{assert.equal(x.id,t.id);prepared++;}},
+    persistObservation:async(x,o)=>{sources.push([x.owner.inn,o.file_source]);},
+    onDiagnostic:e=>events.push(e)
+  });
+  assert.equal(out.stopped,null);
+  assert.equal(prepared,1);
+  assert.equal(out.ledger.items[0].file_source,"operator_supplied");
+  assert.equal(out.ledger.items[0].file_sha256,sha);
+  assert.equal(out.ledger.items[0].receipt_key,t.receipt_key);
+  assert.equal(out.ledger.items[0].id,t.id);
+  assert.ok(out.ledger.items.slice(1).every(x=>x.state==="parsed"&&!x.file_source));
+  assert.equal(h.calls.filter(c=>c==="submit:"+t.owner.inn).length,1);
+  assert.equal(h.calls.filter(c=>c==="download:"+t.owner.inn).length,0);
+  assert.deepEqual(sources[0],[t.owner.inn,"operator_supplied"]);
+  assert.equal(events.find(x=>x.stage==="operator_file_reconciled").automated_download,false);
+  assert.equal(createSabyExportQueue({snapshot:out.ledger,maxPending:1,persist:async()=>{}}).snapshot().items[0].file_source,"operator_supplied");
+});
+test("manual handoff with wrong hash, receipt, workbook owner or uncertain Save cannot authorize another action",async()=>{
+  const h=harness(),initial=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{...h.opts.adapter,
+    poll:async t=>({status:"ready",receipt_key:t.receipt_key}),download:async()=>{throw Error("transfer");}}});
+  const t=initial.ledger.items[0],bytes=manualFixture(t),badBytes=manualFixture({...t,owner:{...t.owner,inn:"7702070139"}});
+  const calls=h.calls.length;
+  let prepared=0;
+  const proof={confirmed:true,bytes,expected_sha256:hash(bytes),receipt_key:t.receipt_key,prepare:async()=>{prepared++;}};
+  for(const changed of [{expected_sha256:hash("wrong")},{receipt_key:hash("wrong")},
+    {bytes:badBytes,expected_sha256:hash(badBytes)}]){
+    const x=await runSabyExportPipeline({...h.opts,maxPending:1,snapshot:initial.ledger,
+      operatorRecovery:{...proof,...changed}});
+    assert.equal(x.stopped,"reconciliation_required");assert.deepEqual(x.ledger,initial.ledger);
+  }
+  const bad=structuredClone(initial.ledger);bad.items[0].reason="submission_uncertain";
+  const x=await runSabyExportPipeline({...h.opts,maxPending:1,snapshot:bad,operatorRecovery:proof});
+  assert.equal(x.stopped,"reconciliation_required");
+  assert.equal(prepared,0);assert.equal(h.calls.length,calls);
 });

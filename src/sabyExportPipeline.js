@@ -3,6 +3,7 @@
 // operate on the authorized visible UI, one action at a time, and return
 // independently observed receipt identities. No guessed private endpoints.
 import {createSabyExportQueue} from "./sabyExportQueue.js";
+import {createHash} from "node:crypto";
 import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
 import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
@@ -14,7 +15,7 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
-  maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,
+  maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -30,6 +31,13 @@ export async function runSabyExportPipeline({
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
   const queue=createSabyExportQueue({snapshot,maxPending,persist:persistLedger});
   need(queue.snapshot().items.every(t=>plan.some(r=>r.inn===t.owner.inn&&sabyNameMatches(r.name,t.owner.name))),"RESUME_PLAN");
+  need(operatorRecovery===null||(
+    recoverDownload===false&&maxPending===1&&queue.recoveryRequired()&&
+    operatorRecovery.confirmed===true&&Buffer.isBuffer(operatorRecovery.bytes)&&
+    operatorRecovery.bytes.length>0&&operatorRecovery.bytes.length<=32*1024*1024&&
+    /^[a-f0-9]{64}$/.test(operatorRecovery.expected_sha256||"")&&
+    /^[a-f0-9]{64}$/.test(operatorRecovery.receipt_key||"")&&
+    typeof operatorRecovery.prepare==="function"),"OPERATOR_RECOVERY_CONFIG");
   const excluded=new Set(queue.snapshot().items.map(t=>t.owner.inn)),review=[];
   let idle=0,stopped=null;
   const summary=()=>({
@@ -43,17 +51,54 @@ export async function runSabyExportPipeline({
   if(queue.recoveryRequired()){
     const candidates=queue.snapshot().items.filter(t=>active.has(t.state));
     const t=candidates[0];
-    if(recoverDownload!==true||maxPending!==1||candidates.length!==1||
-      t.state!=="uncertain"||t.reason!=="download_failed"||!t.receipt_key||
-      typeof adapter.recoverReady!=="function"){
+    if(maxPending!==1||candidates.length!==1||t.state!=="uncertain"||
+      t.reason!=="download_failed"||!t.receipt_key){
       stopped="reconciliation_required";return summary();
     }
-    let proof;
-    try{proof=await adapter.recoverReady(t);}catch{/* exact receipt unavailable; preserve original intent */}
-    if(proof?.status!=="ready"||proof.receipt_key!==t.receipt_key){
-      stopped="reconciliation_required";return summary();
+    if(operatorRecovery!==null){
+      // The manual handoff is one specific acknowledged failed transfer.
+      // Independently check the supplied bytes and identity, then collect
+      // any separate fresh evidence. No adapter Save/Download/ready proof
+      // is invoked for this receipt. Do not mark a bad file terminal.
+      const bytes=Buffer.from(operatorRecovery.bytes),sha=operatorRecovery.expected_sha256;
+      if(operatorRecovery.receipt_key!==t.receipt_key||
+        createHash("sha256").update(bytes).digest("hex")!==sha||
+        queue.snapshot().items.some(x=>x.file_sha256===sha)){
+        stopped="reconciliation_required";return summary();
+      }
+      let observation;
+      try{
+        const base=parseSabyExportXlsx(bytes,t.owner,{expectedSelection:t.selected_request});
+        need(base.file_sha256===sha,"OPERATOR_FILE_HASH");
+        await operatorRecovery.prepare(t);
+        const parsed=await parse(bytes,t.owner,t);
+        need(parsed?.file_sha256===sha&&parsed.identity?.status==="matched_export"&&
+          parsed.identity.inn===t.owner.inn&&parsed.identity.kpp===t.owner.kpp&&
+          sabyNameMatches(t.owner.name,parsed.identity.name),"OPERATOR_FILE_IDENTITY");
+        observation={...parsed,file_source:"operator_supplied"};
+      }catch(error){
+        const code=typeof error?.message==="string"&&/^SABY_EXPORT_[A-Z_]{1,90}$/.test(error.message)?
+          error.message:"REDACTED_FAILURE";
+        onDiagnostic({stage:"operator_file_rejected",inn:t.owner.inn,reason:code});
+        stopped="reconciliation_required";return summary();
+      }
+      await persistObservation(t,observation);
+      await queue.parsedFromOperatorFile(t.id,t.receipt_key,observation,{
+        operatorConfirmed:true,expectedSha256:sha
+      });
+      onDiagnostic({stage:"operator_file_reconciled",inn:t.owner.inn,file_sha256:sha,
+        file_source:"operator_supplied",new_save:false,automated_download:false});
+    }else{
+      if(recoverDownload!==true||typeof adapter.recoverReady!=="function"){
+        stopped="reconciliation_required";return summary();
+      }
+      let proof;
+      try{proof=await adapter.recoverReady(t);}catch{/* exact receipt unavailable; preserve original intent */}
+      if(proof?.status!=="ready"||proof.receipt_key!==t.receipt_key){
+        stopped="reconciliation_required";return summary();
+      }
+      await queue.reconcileDownloadReady(t.id,t.receipt_key,{verifiedReady:true});
     }
-    await queue.reconcileDownloadReady(t.id,t.receipt_key,{verifiedReady:true});
   }
   const finishReady=async(t)=>{
     let download,observation;
