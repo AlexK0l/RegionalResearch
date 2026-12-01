@@ -264,3 +264,16 @@ stop safely. Added bounded state/timing diagnostics for the actual Save
 and receipt transition as well. This is still experimental serial
 acceptance, not proof of an exhaustive server-side history or parallel
 export safety.
+
+The repetitive root-side VPS wrapper is now committed as
+`scripts/saby-export-vps-test.sh`, for the existing /var/tmp/saby-export-190.*
+isolated worktree only. It verifies the pinned production and candidate
+commits, clean worktree, unchanged lockfile, private directory, no prior
+ledger, idle API queue (including active/pending scheduler counts),
+effective production HOME/DISPLAY/Chromium/XDG environment, service stop
+and browser exclusivity. A bounded transient service runs the explicit
+two-company smoke and restores the normal production unit via EXIT
+trap. It never fetches/updates production, installs packages, deletes
+test artifacts or automatically resubmits. The script has a Bash syntax
+and nonmutating help regression test on Linux. Only run it when the
+operator has closed other Saby sessions and will not submit new jobs.

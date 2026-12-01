@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Explicit operator-run two-company smoke from an existing isolated PR190
+# worktree. No production checkout updates, package installs or DB writes.
+# Never re-run when ANY prior ledger exists: reconcile uncertain Save first.
+set -Eeuo pipefail
+umask 077
+
+APP=/opt/regionalresearch
+BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
+REV="${1:-}"
+
+if [ "$REV" = "--help" ]; then
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA>"
+  exit 0
+fi
+test "$#" = 1
+[[ "$REV" =~ ^[a-f0-9]{40}$ ]]
+test "$(id -u)" = 0
+
+CODE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+RUNROOT=$(dirname -- "$CODE")
+test "$(dirname -- "$RUNROOT")" = /var/tmp
+[[ "$(basename -- "$RUNROOT")" =~ ^saby-export-190\.[A-Za-z0-9]+$ ]]
+test "$CODE" = "$RUNROOT/code"
+test "$(stat -c %U "$RUNROOT")" = regionalresearch
+
+exec 9>/run/lock/regionalresearch-saby-export-190.lock
+flock -n 9
+
+cd "$APP"
+echo "=== PRECHECK ==="
+systemctl is-active --quiet regionalresearch
+systemctl is-active --quiet regionalresearch-saby-xvfb
+test "$(sudo -u regionalresearch git rev-parse HEAD)" = "$BASE"
+test "$(sudo -u regionalresearch git -C "$CODE" rev-parse HEAD)" = "$REV"
+test -z "$(sudo -u regionalresearch git -C "$CODE" status --porcelain)"
+sudo -u regionalresearch git diff --quiet "$BASE" "$REV" -- package.json package-lock.json
+if [ -n "$(find "$RUNROOT" -maxdepth 2 -name ledger.json -print -quit)" ]; then
+  echo "PRIOR_LEDGER_EXISTS_RECONCILE_FIRST"
+  exit 2
+fi
+sudo -u regionalresearch test -w "$RUNROOT"
+test -d "$CODE/node_modules"
+
+STAMP=$(date +%s)
+OUT="$RUNROOT/result-$STAMP"
+UNIT="regionalresearch-saby-export-$STAMP"
+test ! -e "$OUT"
+test ! -e "$RUNROOT/smoke-$STAMP.log"
+
+PID=$(systemctl show regionalresearch -p MainPID --value)
+test "$PID" -gt 1
+NODE=$(readlink -f "/proc/$PID/exe")
+test -x "$NODE"
+
+echo "=== BROWSER ENVIRONMENT ==="
+mapfile -t BENV < <(
+  python3 - "$PID" <<'PY'
+import sys
+with open("/proc/"+sys.argv[1]+"/environ","rb") as f:
+    env=dict(x.split(b"=",1) for x in f.read().split(b"\0") if b"=" in x)
+for key in ["HOME","DISPLAY","PLAYWRIGHT_BROWSERS_PATH","XDG_CONFIG_HOME","XDG_CACHE_HOME"]:
+    value=env.get(key.encode(),b"").decode()
+    if not value or "\n" in value or "\r" in value:
+        raise SystemExit("MISSING_ENV_"+key)
+    print("--setenv="+key+"="+value)
+PY
+)
+test "${#BENV[@]}" = 5
+
+PROFILE=$(sudo -u regionalresearch "$NODE" --env-file="$APP/.env" --input-type=module -e '
+import path from "node:path";
+console.log(path.resolve(process.env.SABY_PROFILE_DIR || "data/saby-profile"));
+')
+test -d "$PROFILE"
+sudo -u regionalresearch test -w "$PROFILE"
+for entry in "${BENV[@]}"; do
+  case "$entry" in
+    --setenv=PLAYWRIGHT_BROWSERS_PATH=*) test -d "${entry#--setenv=PLAYWRIGHT_BROWSERS_PATH=}" ;;
+    --setenv=XDG_CONFIG_HOME=*) sudo -u regionalresearch test -w "${entry#--setenv=XDG_CONFIG_HOME=}" ;;
+    --setenv=XDG_CACHE_HOME=*) sudo -u regionalresearch test -w "${entry#--setenv=XDG_CACHE_HOME=}" ;;
+    --setenv=DISPLAY=*) sudo -u regionalresearch env "DISPLAY=${entry#--setenv=DISPLAY=}" xdpyinfo >/dev/null ;;
+  esac
+done
+echo "BROWSER_ENVIRONMENT_OK"
+
+echo "=== QUEUE CHECK ==="
+"$NODE" --env-file="$APP/.env" --input-type=module <<'JS'
+const r=await fetch("http://127.0.0.1:10000/api/jobs",{
+  headers:{Authorization:"Bearer "+process.env.API_ACCESS_TOKEN},
+  signal:AbortSignal.timeout(10000)
+});
+if(!r.ok)throw Error("QUEUE_HTTP_"+r.status);
+const d=await r.json();
+if(!Array.isArray(d.jobs)||!Number.isInteger(d.queue?.active)||!Number.isInteger(d.queue?.pending))
+  throw Error("QUEUE_FORMAT");
+const busy=d.jobs.filter(j=>!["completed","failed","cancelled","interrupted"].includes(j.state));
+console.log("QUEUE_TOTAL",d.jobs.length);
+console.log("QUEUE_BUSY",busy.length);
+console.log("QUEUE_ACTIVE",d.queue.active,"QUEUE_PENDING",d.queue.pending);
+if(busy.length||d.queue.active!==0||d.queue.pending!==0)process.exit(1);
+JS
+
+RESTORE=0
+cleanup() {
+  RC=$?
+  trap - EXIT INT TERM
+  set +e
+  if [ "$RESTORE" = 1 ]; then
+    echo "=== RESTORE PRODUCTION ==="
+    systemctl stop "$UNIT" >/dev/null 2>&1 || true
+    STATE=$(systemctl show "$UNIT" -p ActiveState --value 2>/dev/null)
+    case "$STATE" in
+      active|activating|deactivating|reloading)
+        echo "RESTORE_BLOCKED_TEST_STILL_RUNNING"
+        exit 1 ;;
+    esac
+    systemctl start regionalresearch || RC=1
+    READY=0
+    for i in $(seq 1 20); do
+      if curl -fsS --max-time 3 http://127.0.0.1:10000/health >/dev/null 2>&1; then
+        READY=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$READY" = 1 ] && systemctl is-active --quiet regionalresearch; then
+      echo "PRODUCTION_RESTORED"
+    else
+      echo "PRODUCTION_HEALTH_CHECK_FAILED"
+      RC=1
+    fi
+    systemctl is-active regionalresearch
+    systemctl is-active promoeditor || true
+    systemctl is-active regionalresearch-saby-xvfb
+  fi
+  echo "=== PRODUCTION REVISION ==="
+  ACTUAL=$(sudo -u regionalresearch git -C "$APP" rev-parse HEAD)
+  echo "$ACTUAL"
+  if [ "$ACTUAL" != "$BASE" ]; then
+    echo "PRODUCTION_REVISION_CHANGED"
+    RC=1
+  fi
+  echo "=== TEST RESULT ==="
+  echo "TEST_EXIT_CODE=$RC"
+  echo "RESULT_DIRECTORY=$OUT"
+  if [ -f "$OUT/report.json" ]; then
+    cat "$OUT/report.json"
+  fi
+  exit "$RC"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo "=== STOP PRODUCTION TEMPORARILY ==="
+RESTORE=1
+systemctl stop regionalresearch
+test "$(systemctl show regionalresearch -p ActiveState --value)" = inactive
+
+if ps -u regionalresearch -o comm= | grep -Eq '^[[:space:]]*(node|nodejs|chrome|chromium|chrome-headless)[[:space:]]*$'; then
+  echo "OTHER_BROWSER_OR_NODE_PROCESS_FOUND"
+  exit 1
+fi
+
+echo "=== LIVE EXPORT DIAGNOSTIC ==="
+systemd-run \
+  --unit="$UNIT" \
+  --wait --pipe --collect \
+  -p User=regionalresearch \
+  -p Group=regionalresearch \
+  -p WorkingDirectory="$APP" \
+  -p RuntimeMaxSec=480 \
+  -p TimeoutStopSec=15 \
+  -p KillMode=control-group \
+  -p UMask=0077 \
+  "${BENV[@]}" \
+  --setenv=SABY_PROFILE_DIR="$PROFILE" \
+  --setenv=SABY_HEADLESS=false \
+  "$NODE" \
+  --env-file="$APP/.env" \
+  "$CODE/scripts/saby-export-live-smoke.js" \
+  --live-confirmed \
+  --idle-confirmed \
+  --exclusive-session-confirmed \
+  --first-unbaselined-smoke \
+  --expected-sha="$REV" \
+  --out="$OUT" \
+  2>&1 | sudo -u regionalresearch tee "$RUNROOT/smoke-$STAMP.log"

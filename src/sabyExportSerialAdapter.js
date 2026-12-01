@@ -224,7 +224,9 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
   const origin=()=>need(isSabyProfileUrl(page.url()),"ORIGIN");
-  const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(HEADER).filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
+  // Detect even an unfamiliar matching notification without title; the
+  // exact observed header is required for interaction, not detection.
+  const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(".controls-Header__caption").filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
   const histories=()=>visible(page.locator(UI.history));
   const noticeEvidence=async()=>{
     return toasts().evaluateAll((els,header)=>{
