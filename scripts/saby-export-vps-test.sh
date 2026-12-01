@@ -11,17 +11,19 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
 RESUME=""
+ISOLATED=0
 case "$#" in
   1) ;;
   2)
     case "$2" in
       --pilot) PILOT=1 ;;
       --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
+      --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
     esac ;;
   *) exit 2 ;;
@@ -129,6 +131,10 @@ if [ -n "$RESUME" ]; then
   sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" \
     --run="$OUT" --pilot="$PLAN"
   PILOT_ARGS=(--pilot-file="$PLAN" --resume-existing --resume-stamp="$STAMP")
+  if [ "$ISOLATED" = 1 ]; then
+    echo "ISOLATED_PROFILE_OPT_IN_NORMAL_LOGIN"
+    PILOT_ARGS+=(--isolated-profile)
+  fi
   RUNTIME=1800
 elif [ "$PILOT" = 1 ]; then
   echo "=== READ-ONLY PILOT PLAN ==="

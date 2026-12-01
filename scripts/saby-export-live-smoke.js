@@ -14,6 +14,7 @@ import {loadSabyExportResume} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
+import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -44,7 +45,7 @@ async function atomicJson(dir,name,value,{exclusive=false}={}){
   }finally{await h?.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
 }
 async function main(){
-  if(has("help")){console.log("Live isolated smoke: --live-confirmed --idle-confirmed --exclusive-session-confirmed --expected-sha=<SHA> --out=/private/result-directory [--first-unbaselined-smoke|--pilot-file=/private/pilot.json [--resume-existing --resume-stamp=<timestamp>]]");return;}
+  if(has("help")){console.log("Live isolated smoke: --live-confirmed --idle-confirmed --exclusive-session-confirmed --expected-sha=<SHA> --out=/private/result-directory [--first-unbaselined-smoke|--pilot-file=/private/pilot.json [--resume-existing --resume-stamp=<timestamp> [--isolated-profile]]]");return;}
   guard();
   const out=arg("out");
   need(path.isAbsolute(out||""),"OUTPUT");
@@ -55,7 +56,8 @@ async function main(){
   const canonical=path.join(parent,path.basename(dest));
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
-  const resuming=has("resume-existing"),pilotPath=arg("pilot-file");
+  const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile");
+  need(!isolated||resuming,"ISOLATED_PROFILE_REQUIRES_RESUME");
   let resume=null,pilot=null,pilotSha=null;
   if(resuming){
     need(pilotPath&&/^\d{9,12}$/.test(arg("resume-stamp")||""),"RESUME_ARGS");
@@ -63,6 +65,7 @@ async function main(){
     pilot=resume.pilot;pilotSha=resume.pilotSha;
     await atomicJson(dest,"resume-"+arg("resume-stamp")+".json",{
       version:1,commit:arg("expected-sha"),pilot_sha256:pilotSha,
+      profile_mode:isolated?"new_isolated":"existing",
       original_hashes:resume.originalHashes,previous_report:resume.report,previous_ledger:resume.ledger
     },{exclusive:true});
   }else await fs.mkdir(dest,{mode:0o700});
@@ -85,15 +88,24 @@ async function main(){
   // Keep the default production browser launch and policies unchanged.
   const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
   await fs.chmod(downloadsPath,0o700);
-  let result;
+  let result,isolatedProfile=null;
   const blocked=()=>({stopped:"reconciliation_required",ledger:resume.ledger,
     review:resume.report.review,unprocessed:resume.report.unprocessed});
   try{
+    // This opt-in uses a newly created private profile for both the
+    // pre-login control and authenticated export session. Never copy or
+    // open the production profile in this mode.
+    if(isolated){
+      isolatedProfile=await fs.mkdtemp(path.join(dest,"isolated-profile-"));
+      await fs.chmod(isolatedProfile,0o700);
+      need(await fs.realpath(isolatedProfile)===isolatedProfile&&
+        !inside(profile,isolatedProfile)&&!inside(isolatedProfile,profile),"ISOLATED_PROFILE_SCOPE");
+    }
     // Compare the exact browser wrapper and installed Chromium with a
     // new empty profile FIRST. No auth, no original-profile copy, no
     // Saby navigation, no new exports. Close it before using the real
     // profile so peak memory does not double. Do not modify policies.
-    if(resume){
+    if(resume&&!isolated){
       const controlRoot=await fs.mkdtemp(path.join(dest,"clean-control-"));
       const profileDir=path.join(controlRoot,"profile"),downloadDir=path.join(controlRoot,"downloads");
       await fs.mkdir(profileDir,{mode:0o700});await fs.mkdir(downloadDir,{mode:0o700});
@@ -112,7 +124,10 @@ async function main(){
       if(!control.ok)result=blocked();
     }
     if(!result)result=await withSabyBrowser(async({page,context,settings})=>{
-    if(resume){
+    if(isolated){
+      const readiness=await prepareSabyIsolatedExportSession({page,context,settings,onDiagnostic:log});
+      if(!readiness.ready)return blocked();
+    }else if(resume){
       const preflight=await runSabyTransferPreflight(context,{onDiagnostic:e=>log({...e,profile:"existing"})});
       log({stage:"download_preflight_result",profile:"existing",...preflight});
       if(!preflight.ok){
@@ -184,17 +199,25 @@ async function main(){
       }
     });
   },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
-    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{})},acceptDownloads:true,downloadsPath});
+    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{}),
+    ...(isolated?{SABY_PROFILE_DIR:isolatedProfile}:{})},
+    autoLogin:!isolated,acceptDownloads:true,downloadsPath});
   }finally{
     // Do not touch the previous receipt, plan, or observations.
     // This directory was created exclusively for this browser session.
     await fs.rm(downloadsPath,{recursive:true,force:true}).catch(()=>{});
+    // Temporary authenticated profile contains session secrets. Remove
+    // only our own newly allocated directory after closing the context.
+    // The original Saby profile is never removed or modified here.
+    if(isolatedProfile)await fs.rm(isolatedProfile,{recursive:true,force:true}).catch(()=>{
+      log({stage:"isolated_profile_cleanup_required"});
+    });
   }
   const wall=Math.round(performance.now()-started);
   const report={version:1,commit:arg("expected-sha"),
     ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,
       resume_count:(resume.report.resume_count||0)+1,cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{}),
-    wall_ms:wall,
+    wall_ms:wall,profile_mode:isolated?"new_isolated":"existing",
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason})),
     review:result.review,unprocessed:result.unprocessed,observations,events,production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:!resume});

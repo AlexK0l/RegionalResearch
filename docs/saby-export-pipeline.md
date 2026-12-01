@@ -508,3 +508,42 @@ if both sets pass. No browser flags, security settings, installed
 versions, existing profile files or production code are changed.
 The clean-profile comparison remains a live acceptance test, not
 a confirmed remedy.
+
+## Positive clean control, existing browser disconnect (535c005)
+
+The VPS passed all 49 targeted regression tests. The fresh profile
+downloaded and byte-compared both synthetic XLSX controls (97,940
+bytes each). The existing authenticated profile received a completed
+HTTP 200 loopback response but failed with target_closed; its browser
+disconnected and context closed. The independent Blob test could not
+even create a page. Kernel scan reported zero OOM and process-crash
+events. No Saby history transfer or Save occurred in that attempt,
+the original uncertain/acknowledged receipt and seven remaining
+companies were preserved, all services active, production unchanged.
+
+This is strong evidence for a session/profile-dependent browser exit,
+not corrupt XLSX, failed server transfer, or a generally broken
+Chromium/Playwright installation. It is not proof of profile
+corruption: the clean control also differed in authentication and
+page/application state. Do not repair or reset the existing profile,
+disable security policies, reinstall the browser or keep retrying
+that same failing session.
+
+Explicit operator opt-in --resume-pilot-clean=RUN_STAMP creates a
+brand-new private temporary profile for the resumed export pilot.
+It runs both controls BEFORE login, performs the existing configured
+first-party Saby authentication at most once (manual confirmation
+stops), verifies the real Saby session, runs both controls again in
+that very browser, then verifies the session once more. Only after
+all checks succeed is the normal exact-receipt recovery adapter
+called; a different/missing receipt cannot authorize a replacement
+Save. It continues the original remaining cohort only after successful
+recovery. The existing profile is not opened, copied or modified by
+this mode. New normal authentication can affect an account's server-side
+sessions; operator opt-in is therefore required. No credentials,
+cookie contents, token values or raw auth errors reach logs. Only the
+new temporary profile/download directory is removed at session end.
+If credentials are not configured, MFA is required, or history is
+not visible in the new session, stop and request operator assistance.
+The underlying cause of the existing-profile exit is still unknown;
+the isolated mode is a controlled alternative, not a confirmed fix.
