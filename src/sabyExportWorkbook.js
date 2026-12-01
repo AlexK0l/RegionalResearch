@@ -156,8 +156,13 @@ function publicationDate(v){
   return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===iso?iso:null;
 }
 function modelLabel(brand,model){
-  const unknown=/^(?:нет данных|не указано|неизвестно|н\/д|n\/a|unknown|[-—]+)$/iu;
-  const a=unknown.test(norm(brand))?"":norm(brand),b=unknown.test(norm(model))?"":norm(model);
+  const unknown=/^(?:нет данных|не указан[оа]?|неизвестн[оа]?|н\/д|n\/a|unknown|[-—]+)$/iu;
+  const missingModel=/^(?:модель\s+(?:неизвестна|не указана|не определена)|(?:unknown|unspecified)\s+model)$/iu;
+  // Actual manually retrieved export (2026-12-01) contains an explicitly
+  // unknown model alongside a genuine make. Preserve both source values
+  // and its year/vehicle count, but never claim a complete model row.
+  if(unknown.test(norm(model))||missingModel.test(norm(model)))return null;
+  const a=unknown.test(norm(brand))?"":norm(brand),b=norm(model);
   const label=a&&b&&b.toLowerCase()!==a.toLowerCase()&&
     !b.toLowerCase().startsWith(a.toLowerCase()+" ")?a+" "+b:b||a;
   // Preserve the actual separate source values even when neither is a

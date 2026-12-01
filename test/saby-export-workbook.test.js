@@ -247,3 +247,18 @@ test("live ticket requires the exact visible workbook section set",()=>{
   assert.throws(()=>parseSabyExportWorkbook(empty,owner,{expectedSelection:about,expectedFleetIndex:index}),/FLEET_SELECTION_CONFLICT/);
   assert.throws(()=>parseSabyExportWorkbook(empty,owner,{expectedSelection:both}),/FILE_SELECTION/);
 });
+
+test("explicit unknown model remains a real vehicle with known make/year but cannot complete the model inventory",()=>{
+  const b=fixture();
+  const sheet=b.Sheets["Автопарк компании"];
+  sheet.C2.v="Модель неизвестна";
+  const r=parseSabyExportWorkbook(b,owner,{nowYear:2026,expectedFleetIndex:index});
+  const trucks=r.fleet.groups.find(g=>g.category==="Грузовые");
+  assert.equal(r.fleet.exported_rows,5);
+  assert.equal(r.fleet.year_rows,4);
+  assert.equal(trucks.count,2);
+  assert.equal(trucks.model_rows,1);
+  assert.deepEqual(trucks.vehicles[0],{brand:"КАМАЗ",model:"Модель неизвестна",label:null,year:2020,published:"2026-08-16"});
+  assert.equal(r.fleet.inventory,null);
+  assert.ok(!r.fleet.partial.groups.some(g=>g.category==="Грузовые"));
+});

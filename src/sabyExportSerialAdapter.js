@@ -187,6 +187,15 @@ const deadline=async (promise,ms,code)=>{
   })]);}finally{clearTimeout(timer);}
 };
 
+// Playwright usually reports only "canceled" for an interrupted Chromium
+// download. Preserve a safe diagnostic category, not an arbitrary message.
+// No browser restrictions are changed and no network request is replayed.
+export function classifySabyDownloadFailure(value){
+  if(value===null)return "none";
+  if(value==="canceled"||value==="cancelled")return "canceled";
+  if(typeof value==="string"&&/^net::ERR_[A-Z0-9_]{1,80}$/.test(value))return value.slice(5);
+  return "unclassified";
+}
 // Distinguish transfer, path, filesystem and parsing failures without
 // emitting an external URL, filename, raw Playwright error or file data.
 export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic=()=>{},openFile=open}={}){
@@ -198,6 +207,7 @@ export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic
     need(matchSabyExportFilename(download.suggestedFilename(),owner),"DOWNLOAD_FILENAME");
     mark("transfer");
     const failure=await deadline(download.failure(),timeout,"DOWNLOAD_TIMEOUT");
+    if(failure!==null)onDiagnostic({stage:"download_transfer_status",status:classifySabyDownloadFailure(failure)});
     need(failure===null,"DOWNLOAD_TRANSFER_FAILED");
     mark("path");
     const file=await deadline(download.path(),timeout,"DOWNLOAD_TIMEOUT");

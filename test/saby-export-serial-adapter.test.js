@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
   selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
-  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload} from "../src/sabyExportSerialAdapter.js";
+  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload,classifySabyDownloadFailure} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
 const title="Выгрузка: Экспорт сведений по контрагенту";
@@ -128,4 +128,12 @@ test("recovery requires a persisted failed-download receipt; no uncertain Save o
   const adapter=createSabySerialExportAdapter({page:{},exclusiveSession:true,openVerifiedCard:async()=>{opened++;}});
   await assert.rejects(adapter.recoverReady({...ticket,reason:"submission_uncertain"}),/RECOVERY_TICKET/);
   assert.equal(opened,0);
+});
+
+test("transfer diagnostics preserve cancellation or an exact Chromium error code, not sensitive error text",()=>{
+  assert.equal(classifySabyDownloadFailure(null),"none");
+  assert.equal(classifySabyDownloadFailure("canceled"),"canceled");
+  assert.equal(classifySabyDownloadFailure("net::ERR_CONNECTION_RESET"),"ERR_CONNECTION_RESET");
+  for(const text of ["https://example.test/secret?token=private","net::ERR_FAILED private",{},undefined])
+    assert.equal(classifySabyDownloadFailure(text),"unclassified");
 });

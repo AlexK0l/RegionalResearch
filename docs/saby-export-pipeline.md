@@ -397,3 +397,35 @@ not an older checkpoint route. A different freshly read KPP/route is
 rejected before accepting history. Offline tests cover original plan byte
 hash, remaining companies, no uncertain-Save recovery, preexisting sink
 writes, same-ticket transfer retry and post-submission evidence separation.
+
+## Same-receipt recovery and manually retrieved control workbook
+
+965aaec resumed the original pilot, verified the persisted exact ready
+receipt (15 visible ready exports, no pending), and made no new Save
+request. The browser emitted the download event with the expected
+filename, but download.failure() was non-null before file path or XLSX
+parsing. The other seven companies remain untouched and the acknowledged
+receipt remains recoverable. All production services and revision 187
+were restored. The operator then retrieved that existing XLSX on their
+own computer. Independent read-only ZIP/XML workbook inspection: 113634
+bytes, 185 archive members, valid CRC, 35 sheets with only the two
+requested sheets visible, exact INN and KPP, four employees, one phone,
+two email rows, three fleet rows (two trucks and one commercial),
+all three years present. One truck has an explicit unknown model and a
+known make. Preserve its row, make and year, but do not claim a complete
+model inventory; a new synthetic regression covers this shape. The
+rounded About revenue is not verified annual revenue. The original
+operator workbook is not committed. These facts show that a valid file
+exists and is accessible from the operator's browser, not that the VPS
+network or Playwright artifact handling is healthy.
+
+Investigate the already failed browser downloads using the authorized
+persistent profile's Chromium downloads history, query only state,
+interrupt_reason, danger_type, byte counts and the isolated time window
+of the two test units. Do not print URLs, target paths, cookies or
+unrelated history, and do not resubmit. Browser download history may
+omit temporary Playwright downloads; absence is inconclusive. The
+exact transfer error remains unknown until this read-only diagnostic
+or another instrumented download. Keep browser safety and download
+policies unchanged. The diagnostic classifier now preserves only the
+literal canceled state or a strictly formatted Chromium network code.
