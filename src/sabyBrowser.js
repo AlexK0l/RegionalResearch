@@ -6,6 +6,7 @@ import { chromium } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
 import {requireSabyExportOwnerProof} from "./sabyExportOwnerRecovery.js";
+import {recoverSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -981,7 +982,7 @@ export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visib
   const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
   await guard("before_index");
   const start=performance.now();
-  let index=null;
+  let index=null,navigation_total=null;
   const readIndex=async attempt=>{
     if(!same())throw Error("SABY_EXPORT_OWNER_CHANGED");
     const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt,...d})});
@@ -1009,7 +1010,12 @@ export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visib
     await guard("after_finance_index");
     onEvent({stage:"export_live_index_after_finance",status:index?"observed":"unknown",count:index?.count??null});
   }
-  return {owner:structuredClone(card.owner),index,financials,observed_at:new Date().toISOString(),
+  if(!index&&!visibleOnly){
+    const recovery=await recoverSabyExportFleetIndex(page,{route,
+      verifyOwner:async()=>{await guard("fleet_index_recovery");return true;},onEvent});
+    index=recovery.index;navigation_total=recovery.navigation_total;
+  }
+  return {owner:structuredClone(card.owner),index,navigation_total,financials,observed_at:new Date().toISOString(),
     mode:visibleOnly?"visible_only_recovery":"full"};
 }
 

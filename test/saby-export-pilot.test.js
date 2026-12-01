@@ -11,7 +11,7 @@ import {DatabaseSync} from "node:sqlite";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {applySabyEnrichment} from "../src/sabyEnrichment.js";
 import {loadSabyExportResume} from "../src/sabyExportResume.js";
-import {summarizeSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
+import {compareSabyExportCandidateFleet,summarizeSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
 const h=x=>createHash("sha256").update(x).digest("hex");
 test("pilot comparison distinguishes raw export rows from a verified inventory, annual finance from rounded banner and missing prior contacts",()=>{
   const inn="7707083893";
@@ -267,4 +267,22 @@ test("continue only unsubmitted companies after a pre-reservation stop, retain c
       assert.throws(()=>loadSabyExportResume(dir,pilotPath),/ORPHAN_REVIEW/);
     }
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
+});
+
+test("raw historical truck comparison remains candidate-only even when counts and models match",()=>{
+  const ref={trucks:{count:2,model_year_sha256:h(JSON.stringify([
+    JSON.stringify(["камаз 5490",2020]),JSON.stringify(["камаз 5490",2021])
+  ].sort()))},fleet:{count:3}};
+  const fleet={status:"exported",exported_rows:3,groups:[
+    {category:"Грузовые",count:2,vehicles:[{label:"КАМАЗ 5490",year:2021},{label:"КАМАЗ 5490",year:2020}]},
+    {category:"Коммерческие",count:1,vehicles:[{label:"ГАЗ",year:2010}]}
+  ]};
+  const r=compareSabyExportCandidateFleet(fleet,ref);
+  assert.equal(r.truck_count_comparison,"match");assert.equal(r.truck_model_comparison,"match");
+  assert.equal(r.candidate_total_comparison,"match");assert.equal(r.complete_inventory_claim,false);
+  fleet.groups[0].vehicles[0].label=null;
+  assert.equal(compareSabyExportCandidateFleet(fleet,ref).truck_model_comparison,"unavailable");
+  fleet.status="duplicate_vehicle_id";
+  assert.equal(compareSabyExportCandidateFleet(fleet,ref).candidate_truck_rows,null);
+  assert.equal(compareSabyExportCandidateFleet({status:"unknown",exported_rows:0,groups:[]},ref).truck_count_comparison,"unavailable");
 });

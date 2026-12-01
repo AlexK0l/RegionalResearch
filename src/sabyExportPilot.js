@@ -17,6 +17,8 @@ const str=x=>String(x??"").replace(/\s+/gu," ").trim().toLowerCase();
 const wholeGroups=groups=>groups.map(g=>({category:g.category,count:g.count,
   model_year_sha256:hash(JSON.stringify(g.vehicles.map(v=>JSON.stringify([str(v.model),v.year??null])).sort()))}));
 const knownInt=x=>Number.isSafeInteger(x)&&x>=0;
+const navigationTotal=e=>Number.isSafeInteger(e?.navigation_total)&&e.navigation_total>=1&&e.navigation_total<=35000?
+  e.navigation_total:null;
 function reference(row){
   const coverage=sabyStoredSectionCoverage(row,{transport:true});
   const saved=coverage.trusted?row.__evidence.saby:{};
@@ -82,7 +84,7 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
     ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
     ticket.owner.source_url===owner.source_url,"SUPPLEMENT_OWNER");
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,expectedFleetIndex:evidence.index});
-  return {...o,live_evidence:{index:evidence.index,financials:validSabyFinancialEvidence(evidence.financials),
+  return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
     observed_at:evidence.observed_at,mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full"}};
 }
 // A failed older runner did not durably save the pre-submit supplement.
@@ -99,11 +101,41 @@ export function parseSabyExportRecovered(bytes,owner,ticket,evidence){
     Date.parse(fresh.verified_at)>=Date.parse(ticket.created_at)&&
     Date.parse(evidence.observed_at)>=Date.parse(fresh.verified_at),"RECOVERED_SUPPLEMENT_OWNER");
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request});
-  return {...o,live_evidence:{index:evidence.index,financials:validSabyFinancialEvidence(evidence.financials),
+  return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
     observed_at:evidence.observed_at,phase:"after_original_submission",
     mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full"}};
 }
 const comparison=(prior,fresh)=>prior==null?"no_reference":fresh==null?"unavailable":prior===fresh?"match":"changed";
+// Raw XLSX rows can be compared with the historical reference without
+// pretending that an absent live index proved completeness. Do not
+// modify observations or substitute this comparison for a quality gate.
+export function compareSabyExportCandidateFleet(fleet,reference){
+  need(fleet&&reference&&Array.isArray(fleet.groups)&&
+    Number.isSafeInteger(fleet.exported_rows)&&fleet.exported_rows>=0,"CANDIDATE_FLEET");
+  const usable=["exported","index_reconciled","index_reconciled_partial"].includes(fleet.status)&&
+    fleet.exported_rows>0&&fleet.groups.length>0&&
+    fleet.groups.every(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count&&
+      Number.isSafeInteger(g.count)&&g.count>0)&&
+    new Set(fleet.groups.map(g=>g.category)).size===fleet.groups.length&&
+    fleet.groups.reduce((n,g)=>n+g.count,0)===fleet.exported_rows;
+  const group=usable?fleet.groups.find(g=>g.category==="Грузовые"):null;
+  // No group in a positive candidate XLSX is NOT verified zero; neither
+  // is a hidden About-only fleet sheet. Compare only positive rows.
+  const truckCount=group?.count??null;
+  const old=reference.trucks?.count??null;
+  const labels=group?.vehicles||[];
+  const complete=group&&labels.every(v=>typeof v.label==="string"&&v.label.trim()&&
+    (v.year===null||Number.isSafeInteger(v.year)));
+  const digest=complete?wholeGroups([{category:group.category,count:group.count,
+    vehicles:labels.map(v=>({model:v.label,year:v.year}))}])[0].model_year_sha256:null;
+  return {basis:"unpromoted_export_rows",exported_rows:fleet.exported_rows,
+    candidate_total:usable?fleet.exported_rows:null,prior_total:reference.fleet?.count??null,
+    candidate_total_comparison:comparison(reference.fleet?.count,usable?fleet.exported_rows:null),
+    candidate_truck_rows:truckCount,prior_truck_count:old,truck_count_comparison:comparison(old,truckCount),
+    truck_model_comparison:old==null||old===0?"no_reference":
+      digest===null?"unavailable":digest===reference.trucks.model_year_sha256?"match":"changed",
+    complete_inventory_claim:false};
+}
 export function summarizeSabyExportPilot(o,r){
   need(o?.identity?.inn===r?.inn,"COMPARISON_OWNER");
   const phones=distinct(o.contacts.phones.map(hash)),emails=distinct(o.contacts.emails.map(str).map(hash));
@@ -134,7 +166,8 @@ export function summarizeSabyExportPilot(o,r){
     employees_comparison:comparison(r.employees,actualStaff),revenue_comparison:comparison(r.revenue,actualRevenue),
     employee_source_conflict:actualStaff!==null&&fin?.employees!=null&&actualStaff!==fin.employees,
     fleet:{status:o.fleet.status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows,
-      year_rows:o.fleet.year_rows,live_index_total:total,groups,prior_status:r.fleet.status,
+      year_rows:o.fleet.year_rows,live_index_total:total,
+      navigation_total:navigationTotal(o.live_evidence),groups,prior_status:r.fleet.status,
       prior_total:r.fleet.count,prior_count_comparison:fleetCount,
       prior_verified_groups:oldGroups.length,unresolved_prior_groups:unresolved.length,
       changed_prior_groups:changed.length,verified_groups:verifiedGroups.length,

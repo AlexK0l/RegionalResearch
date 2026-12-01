@@ -8,10 +8,10 @@ import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,SabyReview} from "../src/sabyBrowser.js";
 import {SABY_EXPORT_DEFERRED_REASON} from "../src/sabyExportDeferred.js";
-import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
+import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot,compareSabyExportCandidateFleet} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
 import {sabyInn} from "../src/sabyEnrichment.js";
-import {loadSabyExportResume} from "../src/sabyExportResume.js";
+import {loadSabyExportResume,readSabyResumeFile} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
@@ -252,13 +252,25 @@ async function main(){
       log({stage:"isolated_profile_cleanup_required"});
     });
   }
+  // Include historical candidate comparisons for ALL durable exports,
+  // not just new ones. Old observations and vehicle evidence remain
+  // untouched. Never re-export a company to calculate this report.
+  const candidateFleetComparisons=[];
+  if(pilot)for(const o of observations){
+    const e=readSabyResumeFile(path.join(dest,"vehicle-evidence-"+o.id+".json")).value;
+    need(e.id===o.id&&e.inn===o.inn&&e.file_sha256===o.file_sha256&&
+      (e.file_source??null)===(o.file_source??null),"CANDIDATE_EVIDENCE");
+    candidateFleetComparisons.push({inn:o.inn,...compareSabyExportCandidateFleet(e.fleet,references.get(o.inn))});
+  }
   const wall=Math.round(performance.now()-started);
   const report={version:1,commit:arg("expected-sha"),
     ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,
       resume_count:(resume.report.resume_count||0)+1,cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{}),
     wall_ms:wall,profile_mode:isolated?"new_isolated":"existing",
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason,...(t.file_source?{file_source:t.file_source}:{})})),
-    review:result.review,unprocessed:result.unprocessed,observations,events,production_sqlite_writes:0,openai_requests:0};
+    review:result.review,unprocessed:result.unprocessed,observations,events,
+    ...(pilot?{candidate_fleet_comparisons:candidateFleetComparisons}:{}),
+    production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:!resume});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));
   if(result.stopped||observations.length!==samples.length||result.ledger.items.some(t=>t.state!=="parsed"))process.exitCode=2;

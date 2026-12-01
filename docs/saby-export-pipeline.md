@@ -668,3 +668,15 @@ an orphan review or conflicting evidence. Prior deferred reviews
 remain separate from successful exports and cannot silently turn
 an incomplete pilot into a completed quality acceptance. No
 production update; no second export of five parsed companies.
+
+The live summary widget was missing on all five parsed pilot companies,
+even after finance. Reuse the already implemented exact navigation
+counter and bounded in-card fleet-heading recovery only when a positive
+counter is actually observed. No new drawer clicks, row expansion or
+guessed DOM. A stable independent total without a reconciled category
+summary is a separate observation, not an inventory. Strict owner proof
+before and after recovery remains mandatory. This new recovery path is
+not yet validated against the live export pilot. In the report, compute
+candidate-only historical truck/total comparisons from all previously
+persisted raw model/year evidence, without rereading an XLSX, reordering
+the plan, promoting unverified data or modifying prior observations.
