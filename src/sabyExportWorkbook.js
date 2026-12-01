@@ -289,10 +289,14 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
 
 export function parseSabyExportXlsx(buffer,expected,options={}){
   checkSabyExportZip(buffer);
+  // SheetJS 0.18.5 attaches mutable ZIP cursor fields (l, chk,
+  // read_shift, write_shift) to its input Buffer. Preserve the original
+  // bytes AND object for repeated receipt validation and operator handoff.
+  const file_sha256=digest(buffer);
   let book;
   try{
-    book=XLSX.read(buffer,{type:"buffer",sheets:SABY_EXPORT_SHEETS,cellFormula:true,
+    book=XLSX.read(Buffer.from(buffer),{type:"buffer",sheets:SABY_EXPORT_SHEETS,cellFormula:true,
       cellHTML:false,cellStyles:false,cellNF:false,cellDates:false,bookVBA:false});
   }catch{fail("WORKBOOK_READ");}
-  return {...parseSabyExportWorkbook(book,expected,options),file_sha256:digest(buffer)};
+  return {...parseSabyExportWorkbook(book,expected,options),file_sha256};
 }

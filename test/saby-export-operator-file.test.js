@@ -6,6 +6,7 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import XLSX from "xlsx";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
+import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
 const hash=b=>createHash("sha256").update(b).digest("hex");
 test("operator file uses original bounded exact bytes, strict workbook and persisted owner",async()=>{
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-operator-file-")));
@@ -24,6 +25,19 @@ test("operator file uses original bounded exact bytes, strict workbook and persi
     const opts={root,file,expectedSha256:hash(bytes),ticket:t,confirmed:true};
     const out=await readSabyOperatorFile(opts);assert.deepEqual(out.bytes,bytes);
     assert.equal(out.receipt_key,t.receipt_key);assert.equal(out.observation.financials.employees,4);
+    // Keep the original deep equality assertion, not just a byte/hash
+    // comparison: no parser cursor properties may escape into the handoff.
+    const pristine=Buffer.from(bytes);
+    for(let i=0;i<2;i++){
+      const parsed=parseSabyExportXlsx(out.bytes,t.owner,{expectedSelection:t.selected_request});
+      assert.equal(parsed.file_sha256,opts.expectedSha256);
+      assert.deepEqual(out.bytes,pristine);
+      assert.deepEqual(Object.keys(out.bytes),Object.keys(pristine));
+    }
+    assert.throws(()=>parseSabyExportXlsx(out.bytes,{...t.owner,inn:"7702070139"},{expectedSelection:t.selected_request}),/SABY_EXPORT_/);
+    assert.deepEqual(out.bytes,pristine);
+    assert.equal(hash(out.bytes),opts.expectedSha256);
+    assert.deepEqual(await fs.readFile(file),pristine);
     await assert.rejects(readSabyOperatorFile({...opts,expectedSha256:hash("different")}),/FILE_HASH/);
     await assert.rejects(readSabyOperatorFile({...opts,confirmed:false}),/PROOF/);
     await assert.rejects(readSabyOperatorFile({...opts,ticket:{...t,reason:"submission_uncertain"}}),/PROOF/);

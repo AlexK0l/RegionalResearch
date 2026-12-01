@@ -581,3 +581,15 @@ observation used in the original successful initial smoke if no
 baseline is visible; exclude all prior persisted receipt keys.
 Subsequent exports require the established baseline. Record the
 operator-assisted case separately from automatic timing.
+
+## Immutable operator workbook input (2026-12-01)
+
+The 0fbd86d VPS run verified the operator file's SHA256, then stopped at
+67/68 offline tests, before the service stop or any browser action.
+The failing deepStrictEqual showed SheetJS cursor properties (l, chk,
+read_shift, write_shift) attached to the parsed Buffer, not differing
+archive bytes. Compute the original file hash before decoding and give
+SheetJS a private bounded copy. Keep the original strict comparison and
+add repeated success/rejected-owner parsing assertions for unchanged
+bytes, object keys, hash, and on-disk file. This is a parser-side fix,
+not a weakened assertion or a change to receipt/owner safeguards.
