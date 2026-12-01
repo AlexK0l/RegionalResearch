@@ -8,7 +8,7 @@ import {acceptedLegalStatusProof} from "./qualificationSafety.js";
 import {contactPhoneCoverage} from "./publicContactEnrichment.js";
 import {applySabyEnrichment,sabyEligibleRows,sabyInn,
   sabyWorkGaps,sabyHasWork,sabyFleetCoverage,reconcileStoredSabyPhones,
-  sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
+  sabyNameMatches,isSabyProfileUrl,sabyStoredSectionCoverage} from "./sabyEnrichment.js";
 import {collectSabySections,withSabyBrowser,SabyReview} from "./sabyBrowser.js";
 import {lostAllRequestedSabySections} from "./sabyInitialDetailGate.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
@@ -22,6 +22,8 @@ import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicle
 import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPassPhases}
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
+import {SABY_EVIDENCE_RETRY_POLICY,observeSabyRetryEvidence,restoreSabyRetryEvidence,
+  narrowSabyEvidenceRetry} from "./sabyRetryEvidence.js";
 
 const LEGACY_PHASES=SABY_LEGACY_PHASES;
 const PHASE_LABELS={
@@ -157,6 +159,21 @@ export async function runSabyContactFirst({
   const state=safeState(passState,entries,settings.maxCompanies,env,fleetScope,gaps,ceased);
   state.fleet_categories=fleetCategories;
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
+  // Pin a policy at plan creation. Existing unfinished/finished cursors
+  // with no marker retain the old behavior, regardless of .env changes.
+  const evidenceRetry=fullCard&&(validSabyPassCursor(passState)?
+    passState.retry_policy===SABY_EVIDENCE_RETRY_POLICY:
+    String(env.SABY_EVIDENCE_RETRY_ENABLED||"false").toLowerCase()==="true");
+  const retryEvidence={};
+  if(evidenceRetry){
+    state.retry_policy=SABY_EVIDENCE_RETRY_POLICY;
+    const committed=new Set(state.attempted);
+    for(const id of state.planned_inns){
+      if(!committed.has("full:"+id))continue;
+      const proof=restoreSabyRetryEvidence(byInn.get(id)?.row,passState?.retry_evidence?.[id]);
+      if(proof)retryEvidence[id]=proof;
+    }
+  }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
     migrating:validSabyPassCursor(passState)&&passState.strategy!==SABY_FULL_CARD_STRATEGY
@@ -169,9 +186,21 @@ export async function runSabyContactFirst({
     const id=sabyInn(entry.row["ИНН"]);
     if(fullCard&&phase==="retry"&&Object.hasOwn(scopedEmpty,id))
       return {contacts:false,financials:false,trucks:false};
-    const sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
+    let sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
       sectionNeeds(gaps.get(entry),phase,optimized,combineRetry,
         state.combined_detail_attempts[id]||{});
+    // Add a failed own-contact disclosure to an ALREADY scheduled
+    // retry, never create a new company visit merely for more contacts.
+    // The durable section ledger still permits at most two attempts.
+    if(fullCard&&phase==="retry"&&any(sections)){
+      const coverage=sabyStoredSectionCoverage(entry.row);
+      const pending=coverage.trusted&&entry.row.__evidence?.saby?.contact_disclosure==="pending";
+      if(pending&&fullCounts.get(id).contacts<2)sections.contacts=true;
+      sections.retryPass=true;
+    }
+    if(evidenceRetry&&phase==="retry")
+      sections=narrowSabyEvidenceRetry(entry.row,sections,retryEvidence[id]);
+    if(evidenceRetry&&any(sections))sections.evidenceRetry=true;
     return allVehicleCategories&&sections.trucks?{...sections,allVehicleCategories:true}:sections;
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
@@ -196,7 +225,8 @@ export async function runSabyContactFirst({
   const stateSnapshot=()=>({...state,timing:{...state.timing},attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
-      scoped_empty_searches:{...scopedEmpty}}:{})});
+      scoped_empty_searches:{...scopedEmpty}}:{}),
+    ...(evidenceRetry?{retry_evidence:{...retryEvidence}}:{})});
   const snapshot=()=>{
     const deferred=[],done=[],skipped=[];
     for(const entry of entries){
@@ -225,7 +255,14 @@ export async function runSabyContactFirst({
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
           retryPending:planned.filter(e=>any(needs(e,"retry"))&&!attempted.has("retry:"+sabyInn(e.row["ИНН"]))).length,
-          retrySkippedScopedEmpty:Object.keys(scopedEmpty).length}:{}),
+          retrySkippedScopedEmpty:Object.keys(scopedEmpty).length,
+          ...(evidenceRetry?{retryPolicy:SABY_EVIDENCE_RETRY_POLICY,
+            retryEvidenceCompanies:Object.keys(retryEvidence).length,
+            retryEmailOnlyDeferred:planned.filter(e=>{
+              const id=sabyInn(e.row["ИНН"]);
+              return fullCardNeeds(gaps.get(e),"retry",fullCounts.get(id)).contacts&&
+                !needs(e,"retry").contacts&&retryEvidence[id]?.expanded===true;
+            }).length}: {})}:{}),
         fleetCoverage:sabyFleetCoverage(result,all,gaps),
         phoneCoverage:contactPhoneCoverage(result)},
       completedInns:done,deferredInns:settings.enabled?deferred:[],
@@ -340,6 +377,10 @@ export async function runSabyContactFirst({
           }
           if(applied?.status==="ok"){
             appliedOk=true;
+            if(evidenceRetry&&phase==="full"){
+              const proof=observeSabyRetryEvidence(row,record,sections);
+              if(proof&&(proof.expanded||proof.revenue||proof.partial))retryEvidence[inn]=proof;
+            }
             if(sections.quickDetails){
               if(applied.revenueAdded||applied.employeesAdded)state.timing.quick_finance_filled++;
               if(sections.trucks&&(allVehicleCategories?applied.verifiedVehicles!==undefined&&!gaps.get(entry).trucks:

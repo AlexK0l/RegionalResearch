@@ -141,7 +141,7 @@ let financeMissingDiagnostics=0;
 //
 // This is a bounded attempt, not a claim that every firm has revenue. We
 // never use the banner alone to invent a fiscal year or amount.
-async function revealLazySabyFinance(page,inspect,sameCard){
+async function revealLazySabyFinance(page,inspect,sameCard,hasRequestedFacts){
   const diag={scroller:"unavailable",scroll_steps:0,finance_item:false,
     selection:"none",lookup_attempts:0,scroll_retries:0,
     scroll_reacquired:false,post_failure_reads:0};
@@ -263,7 +263,7 @@ async function revealLazySabyFinance(page,inspect,sameCard){
               const mounted=await inspect();
               diag.post_failure_reads++;
               if(mounted?.financeHeadings||!snapshot)snapshot=mounted;
-              if(parseSabyFinancialSnapshot(mounted).revenue_rub!==null){
+              if(hasRequestedFacts(parseSabyFinancialSnapshot(mounted))){
                 snapshot=mounted;break;
               }
             }catch{break;}
@@ -275,7 +275,7 @@ async function revealLazySabyFinance(page,inspect,sameCard){
       await wait(550);
       try{snapshot=await inspect();}
       catch{break;}
-      if(snapshot?.financeHeadings>0&&parseSabyFinancialSnapshot(snapshot).revenue_rub!==null)break;
+      if(hasRequestedFacts(parseSabyFinancialSnapshot(snapshot)))break;
     }
   }finally{
     // Wasaby may replace the scroll node while mounting the finance panel.
@@ -442,7 +442,8 @@ export function scanSabyFinancialDOM(root=document){
     reportFound:Boolean(report)};
 }
 
-export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,sameCard=()=>true}={}){
+export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,needsEmployees=true,
+  employeeOnlyRetry=false,sameCard=()=>true}={}){
   const inspect=async()=>{
     if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     const snapshot=await page.evaluate(scanSabyFinancialDOM);
@@ -454,36 +455,66 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   let result=parseSabyFinancialSnapshot(snapshot);
   // The employee badge is often above the lazy finance section; preserve
   // this verified observation while Saby unmounts it during scroll.
-  const initialEmployees=result.employees;
+  let observedEmployees=result.employees;
+  // An employee-only retry must not pay for a known revenue table;
+  // likewise a revenue-only visit stops on a verified annual amount.
+  // Never infer absence or overwrite the known CRM field.
+  // Keep the original revenue-led search when both gaps are present:
+  // a complete annual revenue row ends the active scroll, and any
+  // separately missing employees stay eligible for a later retry.
+  // When revenue is already known, wait only for the employee gap.
+  const enough=value=>needsRevenue?value.revenue_rub!==null:
+    (!needsEmployees||value.employees!==null||observedEmployees!==null);
+  const retainEmployees=value=>{
+    if(value.employees!==null)observedEmployees=value.employees;
+    return observedEmployees!==null&&value.employees===null?
+      {...value,status:"collected",employees:observedEmployees}:value;
+  };
   // Opportunistic read on the contact card: one DOM snapshot, no passive
   // waits, clicks, lazy mounting or finance diagnostic. Any missing fact
   // remains a gap for the original full-details pass.
-  if(visibleOnly||(!needsRevenue&&initialEmployees!==null))return result;
+  if(visibleOnly||enough(result))return result;
+  // A freshly verified revenue table on the same card was already read
+  // on the first full visit. For the staff-only retry inspect the badge
+  // on the newly opened card, including the existing bounded passive
+  // hydration window. Do not repeat the unrelated bottom revenue scroll.
+  // An exhausted read leaves employees missing; it is NOT evidence of zero.
+  if(employeeOnlyRetry&&!needsRevenue&&needsEmployees){
+    for(let i=0;i<2&&!enough(result);i++){
+      if(typeof page.waitForTimeout==="function")await page.waitForTimeout(350);
+      else await new Promise(resolve=>setTimeout(resolve,350));
+      snapshot=await inspect();
+      result=retainEmployees(parseSabyFinancialSnapshot(snapshot));
+    }
+    console.info("[SABY_FINANCE_EMPLOYEE_RETRY] "+JSON.stringify({
+      status:result.employees===null?"unresolved":"collected",revenue_scroll:false
+    }));
+    return result;
+  }
   // Saby is a SPA: the year grid can hydrate after the already visible
   // employees badge. Small bounded DOM retries do NOT revisit the company.
-  for(let attempt=0;attempt<2&&!result.revenue_rub&&
+  for(let attempt=0;attempt<2&&!enough(result)&&
       (snapshot.employeeTexts?.length>0||snapshot.financeHeadings>0||
        snapshot.reportFound||snapshot.banner);attempt++){
     if(typeof page.waitForTimeout==="function")await page.waitForTimeout(350);
     else await new Promise(resolve=>setTimeout(resolve,350));
     snapshot=await inspect();
-    result=parseSabyFinancialSnapshot(snapshot);
+    result=retainEmployees(parseSabyFinancialSnapshot(snapshot));
   }
   // A visible employee badge does not mean the bottom finance card
   // is mounted. Try the verified company's own bounded scroll viewer.
   let lazyDiag={scroller:"not_needed",scroll_steps:0,finance_item:false};
-  if(result.revenue_rub===null && !snapshot.financeHeadings){
-    const attempted=await revealLazySabyFinance(page,inspect,sameCard);
+  if(!enough(result) && !snapshot.financeHeadings){
+    const attempted=await revealLazySabyFinance(page,inspect,sameCard,
+      value=>enough(retainEmployees(value)));
     if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     lazyDiag=attempted.diag;
     if(attempted.snapshot){
       snapshot=attempted.snapshot;
-      result=parseSabyFinancialSnapshot(snapshot);
+      result=retainEmployees(parseSabyFinancialSnapshot(snapshot));
     }
   }
-  if(initialEmployees!==null&&result.employees===null){
-    result={...result,status:"collected",employees:initialEmployees};
-  }
+  result=retainEmployees(result);
   if(result.revenue_rub===null&&financeMissingDiagnostics<12){
     financeMissingDiagnostics++;
     const code=!snapshot.financeHeadings?

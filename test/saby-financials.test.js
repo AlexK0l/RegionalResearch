@@ -389,3 +389,42 @@ test("failed finance scroll has a bounded passive remount read, not another navi
     assert.equal(moves,1);
   }
 });
+
+
+test("employee-only retry stops on hydrated verified staff instead of waiting for known revenue",async()=>{
+  let reads=0,waits=0,scrolls=0;
+  const snapshot={years:[],revenueRows:[],employeeTexts:[],financeHeadings:0,
+    financeNodes:0,reportFound:false,banner:"Выручка 460.3 млн ₽"};
+  const page={evaluate:async()=>{
+    reads++;
+    return reads===1?snapshot:{...snapshot,employeeTexts:exampleSnapshot().employeeTexts};
+  },waitForTimeout:async()=>{waits++;},locator:()=>{scrolls++;throw Error("unexpected scroll");}};
+  const r=await readSabyFinancials(page,{needsRevenue:false,needsEmployees:true});
+  assert.equal(r.employees,parseSabyFinancialSnapshot(exampleSnapshot()).employees);
+  assert.notEqual(r.employees,null);assert.equal(reads,2);assert.equal(waits,1);assert.equal(scrolls,0);
+});
+
+
+test("same-sweep staff retry never repeats known revenue scroll or invents absent headcount",async()=>{
+  for(const mode of ["absent","hydrated","changed"]){
+    let reads=0,waits=0,owned=true,scrolls=0;
+    const snapshot={years:[],revenueRows:[],employeeTexts:[],financeHeadings:0,
+      financeNodes:0,reportFound:false,banner:""};
+    const page={evaluate:async()=>{
+      reads++;
+      return mode==="hydrated"&&reads===2?{...snapshot,employeeTexts:["8"]}:snapshot;
+    },waitForTimeout:async()=>{waits++;if(mode==="changed")owned=false;},
+      locator:()=>{scrolls++;throw Error("unexpected scroll");}};
+    const pending=readSabyFinancials(page,{needsRevenue:false,needsEmployees:true,
+      employeeOnlyRetry:true,sameCard:()=>owned});
+    if(mode==="changed")await assert.rejects(pending,/SABY_FINANCE_CARD_CHANGED/);
+    else{
+      const data=await pending;
+      assert.equal(data.employees,mode==="hydrated"?8:null);
+      assert.equal(data.revenue_rub,null);
+      assert.equal(reads,mode==="hydrated"?2:3);
+      assert.equal(waits,mode==="hydrated"?1:2);
+    }
+    assert.equal(scrolls,0);
+  }
+});

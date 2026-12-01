@@ -59,3 +59,32 @@ export async function recoverSabyExactNameCandidate(page,{inn,name,selection,set
     return fail("name_recovery_unresolved");
   }catch{return fail("name_recovery_failed");}
 }
+
+
+// The existing alternate-name query need not wait for an entire 18s
+// exact-INN window when the exact query has already settled twice.
+// This is only permission to run the existing safe alternate search,
+// not permission to accept a foreign row, absence, or an alias.
+export function createSabySettledNameRecoveryGate(){
+  let previous=null;
+  return {reset(){previous=null;},observe({selection,state,beforeSearch,settled,
+    onListRoute,elapsedMs,nowMs}={}){
+    const safe=eligibleSabyNameRecovery(selection,settled)&&onListRoute===true&&
+      elapsedMs>=3000&&Number.isFinite(nowMs)&&
+      beforeSearch?.inputExact===false&&beforeSearch?.serviceError===false&&
+      state?.inputExact===true&&state?.serviceError===false&&
+      state?.explicitEmpty===false&&
+      (state?.spinnerVisible===false||state?.spinnerVisible===true&&beforeSearch?.spinnerVisible===true);
+    if(!safe){previous=null;return false;}
+    const keys=["observed","foreignInnRows","notExact","primaryCandidates",
+      "branches","rawCandidates","uniqueTitles","geometryDuplicates","rejectedFragments"];
+    if(!keys.every(k=>Number.isSafeInteger(selection[k])&&selection[k]>=0)){
+      previous=null;return false;
+    }
+    const signature=JSON.stringify([...keys.map(k=>selection[k]),state.spinnerVisible]);
+    if(previous?.signature!==signature||nowMs<previous.at){
+      previous={signature,at:nowMs};return false;
+    }
+    return nowMs-previous.at>=700;
+  }};
+}
