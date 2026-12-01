@@ -8,7 +8,9 @@ import {sabyInn,sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
   readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
-import {observeSabyDownloadNetwork,inspectChromiumDownload} from "./sabyExportTransferDiagnostics.js";
+import {observeSabyDownloadNetwork,inspectChromiumDownload,classifySabyDownloadFailure,observeSabyTransferLifecycle}
+  from "./sabyExportTransferDiagnostics.js";
+export {classifySabyDownloadFailure} from "./sabyExportTransferDiagnostics.js";
 // The workbook parser alone validates ZIP structure after a completed
 // transfer. An invalid archive is a terminal parse failure, not evidence
 // that Save needs to be retried.
@@ -191,16 +193,10 @@ const deadline=async (promise,ms,code)=>{
 // Playwright usually reports only "canceled" for an interrupted Chromium
 // download. Preserve a safe diagnostic category, not an arbitrary message.
 // No browser restrictions are changed and no network request is replayed.
-export function classifySabyDownloadFailure(value){
-  if(value===null)return "none";
-  if(value==="canceled"||value==="cancelled")return "canceled";
-  if(typeof value==="string"&&/^net::ERR_[A-Z0-9_]{1,80}$/.test(value))return value.slice(5);
-  return "unclassified";
-}
 // Distinguish transfer, path, filesystem and parsing failures without
 // emitting an external URL, filename, raw Playwright error or file data.
 export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic=()=>{},openFile=open,onTransferFailure=async()=>{}}={}){
-  let handle,phase="filename";
+  let handle,phase="filename",completed=false;
   const mark=(next,fields={})=>{
     phase=next;onDiagnostic({stage:"download_detail",phase,...fields});
   };
@@ -213,7 +209,7 @@ export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic
       // Inspect current browser state before cancel/delete cleanup.
       try{await onTransferFailure(download);}catch{/* Keep the original failure. */}
     }
-    need(failure===null,"DOWNLOAD_TRANSFER_FAILED");
+    need(failure===null,"DOWNLOAD_TRANSFER_FAILED");completed=true;
     mark("path");
     const file=await deadline(download.path(),timeout,"DOWNLOAD_TIMEOUT");
     need(typeof file==="string"&&file,"DOWNLOAD_PATH");
@@ -242,7 +238,7 @@ export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic
     throw Error(safe);
   }finally{
     await handle?.close().catch(()=>{});
-    await deadline(Promise.resolve().then(()=>download.cancel()),2000,"CANCEL_TIMEOUT").catch(()=>{});
+    if(!completed)await deadline(Promise.resolve().then(()=>download.cancel()),2000,"CANCEL_TIMEOUT").catch(()=>{});
     await deadline(Promise.resolve().then(()=>download.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});
   }
 }
@@ -505,6 +501,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(inspectSabySerialReady(final.entries,active.key)==="ready"&&await row.getAttribute("item-key")===rows[0].key,"READY_CHANGED");
       const clickedAt=Date.now(),context=page.context();
       const network=observeSabyDownloadNetwork(context);
+      const life=observeSabyTransferLifecycle(context);life.add(page);
       const received=[];
       const listener=d=>{received.push(d);if(received.length===1)network.identify(d);};
       page.on("download",listener);
@@ -524,6 +521,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         }
         bytes=await readSabyDownloadBytes(download,ticket.owner,downloadTimeout,{
           onDiagnostic:onEvent,onTransferFailure:async d=>{
+            onEvent({stage:"download_lifecycle",...life.snapshot(page)});
             onEvent(await inspectChromiumDownload(context,d,clickedAt));
           }
         });
@@ -531,6 +529,8 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       }finally{
         page.off("download",listener);
         onEvent(network.finish());
+        onEvent({stage:"download_lifecycle_final",...life.snapshot(page)});
+        life.stop();
         for(const d of received.slice(1)){
           await deadline(Promise.resolve().then(()=>d.cancel()),2000,"CANCEL_TIMEOUT").catch(()=>{});
           await deadline(Promise.resolve().then(()=>d.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});

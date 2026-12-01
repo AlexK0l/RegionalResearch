@@ -471,3 +471,40 @@ and the restriction was not bypassed. The probe now classifies that
 specific Playwright navigation error without logging the URL. The offline
 observer fixture uses Playwright's actual response.status() method (an
 initial test incorrectly mocked it as a numeric property).
+
+## Separate clean profile after failed local controls (e6f9649)
+
+On the VPS all 47 targeted offline tests passed. The local HTTP control
+failed at transfer with an unclassified non-null failure; the Blob
+control failed at click on the same page. Both failed before any Saby
+receipt access or Save in that run. Existing report remains
+reconciliation_required with the same acknowledged ticket and seven
+untouched companies; production 187 and all services were restored.
+The problem therefore reproduces with a locally generated file, although
+this does not yet distinguish persistent-profile state, browser closure,
+policy, environment or a browser/Playwright defect.
+
+Review of the pinned Playwright v1.63.0 client artifact.ts, server
+artifact.ts/download.ts/errors.ts and chromium/crBrowser.ts confirms
+that failure() returns null for success, a specific context-denial
+message for disabled downloads, the target-close message when the
+artifact is closed, or the canceled/network failure. Classify those
+exact known messages (including TargetClosedError) instead of hiding
+them as unclassified. Record context/page close/crash and browser
+disconnect independently. A completed transfer still requires exact
+file bytes; do not treat an unknown status as success. The two local
+controls now use independent pages, record completed/interrupted local
+HTTP responses, and inspect current Chromium UI before cleanup.
+Completed downloads are deleted without unnecessary cancellation.
+
+Before any existing-profile launch on explicit resume, run both
+synthetic controls using the same installed browser/wrapper with a
+fresh temporary persistent profile, no login and no Saby navigation.
+Close and remove only that temporary profile before launching the
+real one. If it fails, stop with the existing receipt and original
+plan unchanged, without opening the real profile. If it passes,
+compare with the existing profile, then only resume the exact receipt
+if both sets pass. No browser flags, security settings, installed
+versions, existing profile files or production code are changed.
+The clean-profile comparison remains a live acceptance test, not
+a confirmed remedy.

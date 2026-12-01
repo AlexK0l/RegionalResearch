@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
 import {observeSabyDownloadNetwork,sabyDownloadUrlKind,classifyChromiumDownloadReason,
-  makeSabyTransferFixture,createSabyTransferProbeServer,inspectChromiumDownload,runSabyTransferPreflight,safeSabyTransferException}
+  makeSabyTransferFixture,createSabyTransferProbeServer,inspectChromiumDownload,runSabyTransferPreflight,safeSabyTransferException,
+  classifySabyDownloadFailure,observeSabyTransferLifecycle}
   from "../src/sabyExportTransferDiagnostics.js";
 import {checkSabyExportZip} from "../src/sabyExportWorkbook.js";
 
@@ -79,7 +80,8 @@ test("preflight setup failure cannot authorize Saby transfer",async()=>{
   const events=[];
   const result=await runSabyTransferPreflight({newPage:async()=>{throw Error("private");}},{onDiagnostic:e=>events.push(e)});
   assert.deepEqual(result,{http:false,blob:false,ok:false});
-  assert.equal(events.at(-1).phase,"setup");
+  assert.ok(events.some(e=>e.phase==="new_page"&&e.status==="failed"));
+  assert.equal(events.filter(e=>e.stage==="download_preflight"&&e.status==="failed").length,2);
   assert.ok(!JSON.stringify(events).includes("private"));
 });
 
@@ -93,6 +95,35 @@ test("browser policy rejection is reported without URL and never bypassed",async
     newPage:async()=>({goto:async()=>{throw e;},close:async()=>{}})
   },{onDiagnostic:event=>events.push(event)});
   assert.equal(result.ok,false);
-  assert.equal(events.at(-1).reason,"ERR_BLOCKED_BY_ADMINISTRATOR");
+  assert.equal(events.filter(e=>e.reason==="ERR_BLOCKED_BY_ADMINISTRATOR").length,2);
+  assert.ok(!JSON.stringify(events).includes("private"));
+});
+
+test("pinned Playwright known artifact failures and lifecycle events remain distinct and privacy-safe",()=>{
+  assert.equal(classifySabyDownloadFailure("Pass { acceptDownloads: true } when you are creating your browser context."),"downloads_denied_by_context");
+  assert.equal(classifySabyDownloadFailure("Target page, context or browser has been closed"),"target_closed");
+  assert.equal(classifySabyDownloadFailure("The operation was aborted"),"operation_aborted");
+  assert.equal(safeSabyTransferException(Error("locator.click: Target page, context or browser has been closed\nprivate URL")),"target_closed");
+  assert.equal(safeSabyTransferException(Object.assign(Error("private path"),{code:"ENOSPC"})),"ENOSPC");
+  assert.equal(safeSabyTransferException(Error("locator.click: Page crashed")),"page_crashed");
+  const browser=new EventEmitter();browser.isConnected=()=>false;
+  const context=new EventEmitter();context.browser=()=>browser;
+  const page=new EventEmitter();page.isClosed=()=>true;
+  const life=observeSabyTransferLifecycle(context);life.add(page);
+  page.emit("crash");page.emit("close");context.emit("close");browser.emit("disconnected");
+  assert.deepEqual(life.snapshot(page),{context_closed:true,browser_disconnected:true,browser_connected:false,page_is_closed:true,page_closed:1,page_crashed:1});
+  life.stop();assert.equal(context.listenerCount("close"),0);assert.equal(page.listenerCount("crash"),0);
+});
+test("HTTP attachment and Blob preflight are attempted on independent pages",async()=>{
+  let opened=0,closed=0;
+  const context={newPage:async()=>{
+    opened++;
+    return {goto:async()=>{},locator:()=>({waitFor:async()=>{},click:async()=>{throw Error("private");}}),
+      waitForEvent:()=>Promise.reject(Error("private")),close:async()=>{closed++;}};
+  }};
+  const events=[];
+  const result=await runSabyTransferPreflight(context,{onDiagnostic:e=>events.push(e)});
+  assert.equal(result.ok,false);assert.equal(opened,2);assert.equal(closed,2);
+  assert.deepEqual(events.filter(e=>e.stage==="download_preflight").map(e=>e.mode),["http","blob"]);
   assert.ok(!JSON.stringify(events).includes("private"));
 });

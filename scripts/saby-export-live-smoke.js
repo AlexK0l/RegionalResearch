@@ -13,7 +13,7 @@ import {sabyInn} from "../src/sabyEnrichment.js";
 import {loadSabyExportResume} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
-import {runSabyTransferPreflight} from "../src/sabyExportTransferDiagnostics.js";
+import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -86,16 +86,39 @@ async function main(){
   const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
   await fs.chmod(downloadsPath,0o700);
   let result;
+  const blocked=()=>({stopped:"reconciliation_required",ledger:resume.ledger,
+    review:resume.report.review,unprocessed:resume.report.unprocessed});
   try{
-    result=await withSabyBrowser(async({page,context,settings})=>{
+    // Compare the exact browser wrapper and installed Chromium with a
+    // new empty profile FIRST. No auth, no original-profile copy, no
+    // Saby navigation, no new exports. Close it before using the real
+    // profile so peak memory does not double. Do not modify policies.
     if(resume){
-      const preflight=await runSabyTransferPreflight(context,{onDiagnostic:log});
-      log({stage:"download_preflight_result",...preflight});
+      const controlRoot=await fs.mkdtemp(path.join(dest,"clean-control-"));
+      const profileDir=path.join(controlRoot,"profile"),downloadDir=path.join(controlRoot,"downloads");
+      await fs.mkdir(profileDir,{mode:0o700});await fs.mkdir(downloadDir,{mode:0o700});
+      let control={http:false,blob:false,ok:false};
+      try{
+        control=await withSabyBrowser(async({context})=>runSabyTransferPreflight(context,{
+          onDiagnostic:e=>log({...e,profile:"clean"})
+        }),{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",
+          SABY_STAGE12_ENABLED:"false",SABY_REUSE_CATALOG_HISTORY_ENABLED:"false",SABY_PROFILE_DIR:profileDir},
+          autoLogin:false,acceptDownloads:true,downloadsPath:downloadDir});
+      }catch(error){log({stage:"download_clean_browser_failed",reason:safeSabyTransferException(error)});}
+      finally{await fs.rm(controlRoot,{recursive:true,force:true}).catch(()=>{});}
+      log({stage:"download_preflight_result",profile:"clean",...control});
+      // If the clean profile fails, the same browser environment cannot
+      // be trusted. No reason to launch/authenticate the real profile.
+      if(!control.ok)result=blocked();
+    }
+    if(!result)result=await withSabyBrowser(async({page,context,settings})=>{
+    if(resume){
+      const preflight=await runSabyTransferPreflight(context,{onDiagnostic:e=>log({...e,profile:"existing"})});
+      log({stage:"download_preflight_result",profile:"existing",...preflight});
       if(!preflight.ok){
         // No Saby history download or Save if the same local browser
         // cannot first transfer both synthetic controls.
-        return {stopped:"reconciliation_required",ledger:resume.ledger,
-          review:resume.report.review,unprocessed:resume.report.unprocessed};
+        return blocked();
       }
       await page.bringToFront();
     }

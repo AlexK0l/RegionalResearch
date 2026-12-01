@@ -8,13 +8,28 @@ import {setTimeout as sleep} from "node:timers/promises";
 import XLSX from "xlsx";
 
 const hash=value=>createHash("sha256").update(String(value)).digest("hex");
-const safeCode=value=>typeof value==="string"&&/^net::ERR_[A-Z0-9_]{1,80}$/.test(value)?value.slice(5):
-  value==="canceled"||value==="cancelled"?"canceled":"unclassified";
+// Exact failure messages from the pinned Playwright 1.63.0 artifact,
+// download and TargetClosedError implementations. Do not equate every
+// non-null value with Chromium's "canceled" state.
+export function classifySabyDownloadFailure(value){
+  if(value===null)return "none";
+  if(value==="canceled"||value==="cancelled")return "canceled";
+  if(value==="Pass { acceptDownloads: true } when you are creating your browser context.")return "downloads_denied_by_context";
+  if(value==="Target page, context or browser has been closed")return "target_closed";
+  if(value==="The operation was aborted")return "operation_aborted";
+  if(typeof value==="string"&&/^net::ERR_[A-Z0-9_]{1,80}$/.test(value))return value.slice(5);
+  return "unclassified";
+}
+const safeCode=classifySabyDownloadFailure;
 export function safeSabyTransferException(error){
   if(error?.name==="TimeoutError"||error?.message==="SABY_EXPORT_TRANSFER_PROBE_TIMEOUT")return "timeout";
   // A Playwright navigation error includes a URL; extract only an exact
   // Chromium network code from the first line, never the URL/call log.
   const first=typeof error?.message==="string"?error.message.split(/\r?\n/u,1)[0]:"";
+  if(error?.name==="TargetClosedError"||/^(?:[\w.]+: )?Target page, context or browser has been closed$/.test(first))return "target_closed";
+  if(/^(?:[\w.]+: )?Pass \{ acceptDownloads: true \} when you are creating your browser context\.$/.test(first))return "downloads_denied_by_context";
+  if(/^(?:[\w.]+: )?Page crashed$/.test(first))return "page_crashed";
+  if(["EACCES","EPERM","ENOSPC","ENOENT","EROFS","EIO","EMFILE","ENFILE"].includes(error?.code))return error.code;
   const found=[...first.matchAll(/(?:^|[\s:])net::(ERR_[A-Z0-9_]{1,80})(?=$|[\s:])/g)];
   if(found.length===1)return found[0][1];
   if(/^SABY_EXPORT_TRANSFER_PROBE_[A-Z_]{1,70}$/.test(first))return first;
@@ -178,7 +193,7 @@ export function makeSabyTransferFixture(){
   XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(rows),"Control");
   return Buffer.from(XLSX.write(book,{type:"buffer",bookType:"xlsx",compression:false}));
 }
-export function createSabyTransferProbeServer(bytes){
+export function createSabyTransferProbeServer(bytes,{onResponse=()=>{}}={}){
   need(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=2*1024*1024,"PROBE_BYTES");
   const html='<meta charset="utf-8"><a id="direct" href="/fixture.xlsx">HTTP</a><a id="blob" download="'+PROBE_NAME+'">Blob</a><script>fetch("/blob-fixture.xlsx").then(r=>r.blob()).then(b=>{document.querySelector("#blob").href=URL.createObjectURL(b);});</script>';
   return createServer((req,res)=>{
@@ -189,6 +204,13 @@ export function createSabyTransferProbeServer(bytes){
       res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"});res.end(html);return;
     }
     if(req.url==="/fixture.xlsx"||req.url==="/blob-fixture.xlsx"){
+      const kind=req.url==="/fixture.xlsx"?"http":"blob";
+      let recorded=false;
+      const report=()=>{
+        if(recorded)return;recorded=true;
+        try{onResponse({mode:kind,finished:res.writableFinished===true});}catch{}
+      };
+      res.once("finish",report);res.once("close",report);
       res.writeHead(200,{"Content-Type":MIME,"Content-Length":bytes.length,
         "Cache-Control":"no-store",...(req.url==="/fixture.xlsx"?{"Content-Disposition":'attachment; filename="'+PROBE_NAME+'"'}:{})});
       res.end(bytes);return;
@@ -197,51 +219,103 @@ export function createSabyTransferProbeServer(bytes){
   });
 }
 
+// Observe browser/page lifecycle independently of artifact failure text.
+// A closing/crashing target and a canceled transfer are distinct facts.
+export function observeSabyTransferLifecycle(context){
+  let contextClosed=false,disconnected=false;
+  const browser=context.browser?.()||null,counts={page_closed:0,page_crashed:0};
+  const attached=new Map();
+  const closed=()=>{contextClosed=true;},lost=()=>{disconnected=true;};
+  context.on?.("close",closed);
+  browser?.on?.("disconnected",lost);
+  return {
+    add(page){
+      const onClose=()=>{counts.page_closed++;},onCrash=()=>{counts.page_crashed++;};
+      page.on?.("close",onClose);page.on?.("crash",onCrash);
+      attached.set(page,[onClose,onCrash]);
+    },
+    snapshot(page=null){
+      let pageClosed=null,browserConnected=null;
+      try{if(page&&typeof page.isClosed==="function")pageClosed=page.isClosed();}catch{}
+      try{if(browser&&typeof browser.isConnected==="function")browserConnected=browser.isConnected();}catch{}
+      return {context_closed:contextClosed,browser_disconnected:disconnected,
+        browser_connected:browserConnected,page_is_closed:pageClosed,...counts};
+    },
+    stop(){
+      context.off?.("close",closed);browser?.off?.("disconnected",lost);
+      for(const [page,[a,b]] of attached){page.off?.("close",a);page.off?.("crash",b);}
+      attached.clear();
+    }
+  };
+}
+
 export async function runSabyTransferPreflight(context,{timeout=12000,onDiagnostic=()=>{}}={}){
-  let page,server;
+  let server;
   const result={http:false,blob:false};
+  const sent={http:{finished:0,interrupted:0},blob:{finished:0,interrupted:0}};
+  const life=observeSabyTransferLifecycle(context);
   const bytes=makeSabyTransferFixture();
   try{
-    server=createSabyTransferProbeServer(bytes);
+    server=createSabyTransferProbeServer(bytes,{onResponse:e=>{
+      sent[e.mode][e.finished?"finished":"interrupted"]++;
+    }});
     await bounded(new Promise((resolve,reject)=>{
       server.once("error",reject);server.listen(0,"127.0.0.1",resolve);
     }),timeout);
     const port=server.address().port;
-    page=await context.newPage();
-    await page.goto("http://127.0.0.1:"+port+"/",{waitUntil:"domcontentloaded",timeout});
+    // Independent pages: an HTTP attachment may initiate a navigation
+    // or close its source page. That must not contaminate the Blob test.
     for(const mode of ["http","blob"]){
-      let download,phase="click";
+      let download,page,network,phase="new_page",completed=false;
+      const started=Date.now();
       try{
+        page=await context.newPage();life.add(page);
+        phase="navigation";
+        await page.goto("http://127.0.0.1:"+port+"/",{waitUntil:"domcontentloaded",timeout});
+        phase="click";
         const button=page.locator(mode==="http"?"#direct":"#blob[href^='blob:']");
         await button.waitFor({state:"visible",timeout});
+        if(typeof context.on==="function"&&typeof context.off==="function")network=observeSabyDownloadNetwork(context);
         const event=page.waitForEvent("download",{timeout});event.catch(()=>{});
-        [download]=await Promise.all([event,button.click({timeout})]);
+        [download]=await Promise.all([event,button.click({timeout})]);network?.identify(download);
         phase="filename";need(download.suggestedFilename()===PROBE_NAME,"PROBE_FILENAME");
         phase="transfer";
         const failure=await bounded(download.failure(),timeout);
         if(failure!==null){
-          onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,reason:safeCode(failure)});
+          onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,reason:safeCode(failure),
+            failure_type:typeof failure,...life.snapshot(page)});
+          onDiagnostic({mode,...await inspectChromiumDownload(context,download,started,{timeout:2000})});
           continue;
         }
+        completed=true;
         phase="path";const file=await bounded(download.path(),timeout);
         phase="bytes";need((await stat(file)).size===bytes.length,"PROBE_SIZE");
         const observed=await readFile(file);
         need(observed.equals(bytes),"PROBE_BYTES_MISMATCH");
         result[mode]=true;
-        onDiagnostic({stage:"download_preflight",mode,status:"ok",bytes:observed.length});
+        onDiagnostic({stage:"download_preflight",mode,status:"ok",bytes:observed.length,...life.snapshot(page)});
       }catch(error){
-        onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,reason:safeSabyTransferException(error)});
+        onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,
+          reason:safeSabyTransferException(error),...life.snapshot(page)});
       }finally{
-        if(download){await bounded(download.cancel(),2000).catch(()=>{});await bounded(download.delete(),2000).catch(()=>{});}
+        if(network)onDiagnostic({mode,...network.finish()});
+        // Don't issue a redundant cancellation for completed downloads.
+        // On failed/timed-out transfers clean only this synthetic item.
+        if(download){
+          if(!completed)await bounded(download.cancel(),2000).catch(()=>{});
+          await bounded(download.delete(),2000).catch(()=>{});
+        }
+        await page?.close().catch(()=>{});
       }
     }
-  }catch(error){onDiagnostic({stage:"download_preflight",status:"failed",phase:"setup",reason:safeSabyTransferException(error)});}
+  }catch(error){onDiagnostic({stage:"download_preflight",status:"failed",phase:"setup",reason:safeSabyTransferException(error),...life.snapshot()});}
   finally{
-    await page?.close().catch(()=>{});
     if(server){
       server.closeAllConnections?.();
       await bounded(new Promise(resolve=>server.close(()=>resolve())),2000).catch(()=>{});
     }
+    life.stop();
   }
+  onDiagnostic({stage:"download_probe_local_server",responses:sent});
   return {...result,ok:result.http&&result.blob};
 }
