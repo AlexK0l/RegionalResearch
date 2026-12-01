@@ -458,7 +458,11 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // An employee-only retry must not pay for a known revenue table;
   // likewise a revenue-only visit stops on a verified annual amount.
   // Never infer absence or overwrite the known CRM field.
-  const enough=value=>(!needsRevenue||value.revenue_rub!==null)&&
+  // Keep the original revenue-led search when both gaps are present:
+  // a complete annual revenue row ends the active scroll, and any
+  // separately missing employees stay eligible for a later retry.
+  // When revenue is already known, wait only for the employee gap.
+  const enough=value=>needsRevenue?value.revenue_rub!==null:
     (!needsEmployees||value.employees!==null||observedEmployees!==null);
   const retainEmployees=value=>{
     if(value.employees!==null)observedEmployees=value.employees;
