@@ -1,0 +1,116 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import XLSX from "xlsx";
+import {parseSabyExportWorkbook,parseSabyExportXlsx,checkSabyExportZip} from "../src/sabyExportWorkbook.js";
+
+const owner={inn:"7707083893",name:"ООО Альфа",kpp:"770101001",ogrn:"1027700132195"};
+const fleetHeader=["Категория","Марка","Модель","Год выпуска","VIN номер","Регион ГРЗ",
+  "Номер ЕРУЛ","Номер лицензии","Номер залога/лизига","Статус залога/лизига","Данные опубликованы"];
+function fixture({hiddenFleet=false,emptyFleet=false}={}){
+  const book=XLSX.utils.book_new();
+  const add=(name,rows)=>XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(rows),name);
+  add("О компании",[["Наименование поля","Значение"],[],
+    ["Полное название",'ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ "Альфа"'],
+    ["Краткое название","Альфа, ООО"],["ИНН",owner.inn],["КПП",owner.kpp],
+    ["Численность сотрудников","12 чел."],["Выручка: 25.1 млн ₽","Место на рынке"],[],
+    ["Телефоны","+7 (495) 123-45-67"],[null,"+7 (495) 123-45-68"],[],
+    ["Электронная почта","sales@example.test"],[null,"INFO@example.test"],[],
+    ["Директор","НЕ КОНТАКТ"],[null,"+7 (495) 777-77-77"],[null,"director@example.test"]]);
+  add("Реквизиты",[["Наименование поля","Значение"],[],["ИНН",owner.inn],
+    ["КПП",owner.kpp],["ОГРН",owner.ogrn]]);
+  add("Положение на рынке",[["Наименование\u00a0","Место нахождения","ИНН","КПП","Руководитель","Деятельность",
+    "Выручка","Стоимость","Пересечений в торгах","Штат "],
+    ["Чужая компания","Город","7702070139","770201001","",null,990000000,1000,1,"999"],
+    ["Альфа, ООО","Город",owner.inn,owner.kpp,"",null,25137000,1000,null,"12"]]);
+  add("Автопарк компании",[fleetHeader,...(emptyFleet?[]:[
+    ["Грузовые","КАМАЗ","5490","2020","VIN-FIXTURE-1",null,null,null,null,null,"16.08.2026"],
+    ["Грузовые","КАМАЗ","5490","2020","VIN-FIXTURE-2",null,null,null,null,null,"16.08.2026"],
+    ["Автобусы",null,"1234","2014",null,null,null,null,null,null,"02.03.2024"],
+    ["Автобусы",null,null,"2014",null,null,null,null,null,null,"02.03.2024"],
+    ["Спецтехника","JCB","3CX",null,null,null,null,null,null,null,"02.03.2024"]
+  ])]);
+  // Explicit owner and visibility metadata on generated in-memory books.
+  book.Workbook={Sheets:book.SheetNames.map(name=>({name,Hidden:name==="Автопарк компании"&&hiddenFleet?1:0}))};
+  add("Контракты",[["Телефон"],["+7 (495) 999-99-99"]]);
+  book.Workbook.Sheets.push({name:"Контракты",Hidden:0});
+  return book;
+}
+const index={count:5,categories:[{category:"Грузовые",count:2},{category:"Автобусы",count:2},
+  {category:"Спецтехника",count:1}]};
+test("export parsing reads only exact own contact blocks and exact INN/KPP market row; no inferred revenue year",()=>{
+  const b=fixture(),r=parseSabyExportWorkbook(b,owner,{nowYear:2026,expectedFleetIndex:index});
+  assert.equal(r.identity.status,"matched_export");
+  assert.deepEqual(r.contacts.phones,["74951234567","74951234568"]);
+  assert.deepEqual(r.contacts.emails,["sales@example.test","info@example.test"]);
+  assert.deepEqual(r.financials.revenue,{rub:25137000,year:null,status:"year_unconfirmed"});
+  assert.equal(r.financials.employees,12);
+  assert.equal(r.fleet.exported_rows,5);assert.equal(r.fleet.model_rows,3);
+  assert.equal(r.fleet.year_rows,4);assert.deepEqual(r.fleet.publication_dates,{"2026-08-16":2,"2024-03-02":3});
+  assert.equal(r.fleet.inventory,null);
+  assert.equal(r.fleet.status,"index_reconciled_partial");
+  assert.equal(r.fleet.partial.groups.reduce((n,g)=>n+g.count,0),3);
+  assert.ok(!JSON.stringify(r).includes("VIN-FIXTURE"));
+});
+test("no independent live index means candidate records, not a verified fleet",()=>{
+  const b=fixture(),r=parseSabyExportWorkbook(b,owner,{nowYear:2026});
+  assert.equal(r.fleet.status,"exported");assert.equal(r.fleet.inventory,null);assert.equal(r.fleet.partial,null);
+  b.Sheets["Автопарк компании"].C4={t:"s",v:"PAZ 3205"};
+  b.Sheets["Автопарк компании"].C5={t:"s",v:"PAZ 3205"};
+  const good=parseSabyExportWorkbook(b,owner,{nowYear:2026,expectedFleetIndex:index});
+  assert.equal(good.fleet.inventory.count,5);
+  assert.equal(good.fleet.inventory.groups.find(x=>x.category==="Грузовые").vehicles.length,2);
+  const mismatch=parseSabyExportWorkbook(b,owner,{expectedFleetIndex:{...index,count:6}});
+  assert.equal(mismatch.fleet.inventory,null);
+});
+test("stale template !ref cannot hide actual contact and vehicle rows",()=>{
+  const b=fixture();
+  b.Sheets["О компании"]["!ref"]="A1:B5";
+  b.Sheets["Автопарк компании"]["!ref"]="A1:K2";
+  b.Sheets["Положение на рынке"]["!ref"]="A1:J2";
+  const r=parseSabyExportWorkbook(b,owner,{nowYear:2026});
+  assert.equal(r.contacts.phones.length,2);assert.equal(r.fleet.exported_rows,5);
+  assert.equal(r.financials.revenue.rub,25137000);
+});
+test("XLSX read path validates ZIP and file contents, hidden empty template is unknown",()=>{
+  const buf=XLSX.write(fixture({hiddenFleet:true,emptyFleet:true}),{type:"buffer",bookType:"xlsx",compression:true});
+  const r=parseSabyExportXlsx(buf,owner,{nowYear:2026});
+  assert.match(r.file_sha256,/^[a-f0-9]{64}$/);assert.equal(r.fleet.status,"unknown");
+  assert.equal(r.fleet.exported_rows,0);assert.equal(r.fleet.inventory,null);
+  assert.equal(r.contacts.phones.length,2);
+  assert.throws(()=>checkSabyExportZip(Buffer.from("not xlsx")),/SABY_EXPORT_/);
+  assert.throws(()=>checkSabyExportZip(buf.subarray(0,buf.length-4)),/SABY_EXPORT_/);
+});
+test("identity mismatch, wrong branch, duplicate label and formula are rejected",()=>{
+  for(const [mutate,expected] of [
+    [b=>b.Sheets["Реквизиты"].B3.v="7702070139",owner],
+    [b=>b.Sheets["О компании"].B6.v="770201001",owner],
+    [b=>b.Sheets["О компании"].B4.v="Бета, ООО",{...owner,name:"ООО Бета"}],
+    [b=>{b.Sheets["О компании"].A21={t:"s",v:"ИНН"};b.Sheets["О компании"].B21={t:"s",v:"7702070139"};},owner],
+    [b=>b.Sheets["О компании"].B5.f="1+1",owner],
+    [()=>{},{...owner,kpp:"770201001"}],
+    [()=>{},{...owner,ogrn:"1027700132196"}],
+    [()=>{},{...owner,inn:"7702070139"}]
+  ]){
+    const b=fixture();mutate(b);
+    // If only the expected short name was changed, the full and short
+    // names must not independently authorize inconsistent identities.
+    assert.throws(()=>parseSabyExportWorkbook(b,expected),/SABY_EXPORT_/);
+  }
+});
+test("ambiguous market row, differing headcount and incompatible revenue cannot be promoted",()=>{
+  const b=fixture();
+  b.Sheets["Положение на рынке"].J3.v="99";
+  b.Sheets["Положение на рынке"].G3.v=990000000;
+  const r=parseSabyExportWorkbook(b,owner);
+  assert.equal(r.financials.staff_conflict,true);
+  assert.equal(r.financials.employees,null);assert.equal(r.financials.revenue,null);
+});
+test("duplicate VIN, hidden populated fleet and unknown category do not become verified transport",()=>{
+  const b=fixture();
+  b.Sheets["Автопарк компании"].E3.v="VIN-FIXTURE-1";
+  const r=parseSabyExportWorkbook(b,owner,{expectedFleetIndex:index});
+  assert.equal(r.fleet.duplicate_vin_rows,1);assert.equal(r.fleet.inventory,null);assert.equal(r.fleet.partial,null);
+  assert.throws(()=>parseSabyExportWorkbook(fixture({hiddenFleet:true}),owner),/HIDDEN_FLEET_DATA/);
+  const c=fixture();c.Sheets["Автопарк компании"].A2.v="Непонятная категория";
+  assert.throws(()=>parseSabyExportWorkbook(c,owner),/FLEET_CATEGORY/);
+});
