@@ -3,6 +3,7 @@
 // not a CRM write, a live-card attestation or an inferred zero fleet.
 import XLSX from "xlsx";
 import {createHash} from "node:crypto";
+import {inflateRawSync} from "node:zlib";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {parseSabyMoneyRub} from "./sabyFinancials.js";
@@ -59,6 +60,19 @@ export function checkSabyExportZip(input){
     need(unpacked<=MAX_EXPANDED&&total<=MAX_EXPANDED&&packed<=MAX_FILE&&
       offset+30+localName+localExtra+packed<=end&&
       input.toString("utf8",offset+30,offset+30+localName)===name,"ZIP_BOUNDS");
+    // The central directory can lie about inflated size. Verify each
+    // entry under its declared hard output bound before XLSX decodes it.
+    const dataStart=offset+30+localName+localExtra;
+    need(input.readUInt16LE(offset+8)===method&&
+      input.readUInt16LE(offset+6)===flags,"ZIP_LOCAL_HEADER");
+    if(method===0)need(packed===unpacked,"ZIP_LENGTH");
+    else {
+      let inflated;
+      try{inflated=inflateRawSync(input.subarray(dataStart,dataStart+packed),
+        {maxOutputLength:Math.max(1,unpacked)});}
+      catch{fail("ZIP_INFLATE");}
+      need(inflated.length===unpacked,"ZIP_LENGTH");
+    }
     p+=46+n+extra+comment;
   }
   need(p===end&&names.has("[Content_Types].xml")&&names.has("xl/workbook.xml"),"ZIP_WORKBOOK");
@@ -69,22 +83,25 @@ function readSheet(book,name,{required=false}={}){
   const meta=book.Workbook?.Sheets?.find(x=>x.name===name);
   if(!sheet){need(!required,"SHEET_REQUIRED");return {status:"missing",rows:[]};}
   need(meta&&[undefined,0,1,2].includes(meta.Hidden),"SHEET_METADATA");
-  const range=sheet["!ref"];
-  if(!range){need(!required,"SHEET_REQUIRED");return {status:"empty",rows:[]};}
-  const r=XLSX.utils.decode_range(range);
-  need(r.s.r===0&&r.s.c===0&&r.e.r<=MAX_ROWS&&r.e.c<MAX_COLS,"SHEET_RANGE");
-  // Do not accept formulas, cached error values or cells hidden outside
-  // a declared range. No formula evaluation, links or macro execution.
+  // Actual Saby files preserve the original *template* dimension:
+  // e.g. A1:K2 even when the XML contains hundreds of fleet rows.
+  // Never use !ref as a read cap or discard real cells outside it.
+  // Derive the sparse projection from the actual bounded cell addresses.
+  const rows=[];
   for(const [key,cell] of Object.entries(sheet)){
     if(key.startsWith("!"))continue;
     need(/^[A-Z]{1,3}[1-9]\d*$/.test(key)&&!cell.f&&!cell.F&&
       cell.t!=="e"&&cell.t!=="b","SHEET_CELL");
     const pos=XLSX.utils.decode_cell(key);
-    need(pos.r<=r.e.r&&pos.c<=r.e.c,"SHEET_CELL_RANGE");
-    if(typeof cell.v==="string")need(cell.v.length<=32767,"CELL_LENGTH");
+    need(pos.r<=MAX_ROWS&&pos.c<MAX_COLS,"SHEET_RANGE");
+    if(blank(cell.v))continue;
+    need(["string","number"].includes(typeof cell.v)&&
+      (typeof cell.v==="string"?cell.v.length<=32767:Number.isFinite(cell.v)),"CELL_VALUE");
+    if(!rows[pos.r])rows[pos.r]=[];
+    rows[pos.r][pos.c]=cell.v;
   }
-  const rows=XLSX.utils.sheet_to_json(sheet,{header:1,raw:true,defval:null,blankrows:true});
-  need(rows.length<=MAX_ROWS+1,"SHEET_RANGE");
+  for(let i=0;i<rows.length;i++)if(!rows[i])rows[i]=[];
+  if(!rows.length){need(!required,"SHEET_REQUIRED");return {status:"empty",rows:[]};}
   if(meta.Hidden){need(!required,"HIDDEN_IDENTITY");return {status:"hidden",rows};}
   return {status:"visible",rows};
 }
