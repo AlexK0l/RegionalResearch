@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -309,6 +310,81 @@ def verify_idle_transition(before, after, durable):
          "UNEXPLAINED_RUNTIME_HISTORY")
     return len(restored)
 
+def selftest():
+    # Entirely isolated synthetic WAL database, no live service, report,
+    # credentials or production database accessed.
+    completed = "a0000000-0000-0000-0000-000000000001"
+    interrupted = "a0000000-0000-0000-0000-000000000002"
+    with tempfile.TemporaryDirectory(prefix="rr-deploy187-selftest-") as tmp:
+        live = Path(tmp) / "live.sqlite"
+        backup = Path(tmp) / "backup.sqlite"
+        with contextlib.closing(sqlite3.connect(live)) as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE research_checkpoints(
+                  id TEXT PRIMARY KEY, region TEXT, mode TEXT, pipeline_version INTEGER,
+                  status TEXT, phase TEXT, completed_stage INTEGER,
+                  completed_final_batches INTEGER, payload TEXT NOT NULL,
+                  created_at TEXT, updated_at TEXT);
+                CREATE TABLE research_job_lifecycle(
+                  id TEXT PRIMARY KEY, region TEXT, mode TEXT, pipeline_version INTEGER,
+                  created_at_ms INTEGER, updated_at_ms INTEGER, state TEXT,
+                  source_checkpoint_id TEXT, percent REAL, summary TEXT, result_summary TEXT);
+                CREATE TABLE queued_research_jobs(id TEXT PRIMARY KEY);
+                CREATE TABLE memory_paused_jobs(id TEXT PRIMARY KEY);
+                CREATE TABLE runtime_maintenance(name TEXT PRIMARY KEY,last_at_ms INTEGER);
+            """)
+            payload = '{"fixture":"' + "x" * (2 * MIB + 123) + '"}'
+            db.execute("INSERT INTO research_checkpoints VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (completed, "fixture", "full", 1, "completed", "completed",
+                        9, 2, payload, "a", "b"))
+            for ident, state, result in ((completed, "completed", '{"resultStored":true}'),
+                                         (interrupted, "active", '{}')):
+                db.execute("INSERT INTO research_job_lifecycle VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           (ident, "fixture", "full", 1, 1, 2, state, "", 100, "{}", result))
+            db.commit()
+            original = durable_state(live, 1)
+            need(original["history"] == {completed: "completed", interrupted: "interrupted"},
+                 "SELFTEST_HISTORY_CLASSIFICATION")
+            with contextlib.closing(sqlite3.connect(backup)) as dest:
+                db.backup(dest)
+                dest.execute("PRAGMA journal_mode=DELETE").fetchone()
+            need(durable_state(backup, 1) == original, "SELFTEST_WAL_BACKUP_COMPARISON")
+            empty = {"active": 0, "pending": 0, "pipeline_version": 1, "jobs": []}
+            restored = dict(empty, jobs=[[completed, "completed"], [interrupted, "interrupted"]])
+            need(verify_idle_transition(empty, restored, original) == 2,
+                 "SELFTEST_RESTORED_HISTORY")
+            need(verify_idle_transition(restored, restored, original) == 0,
+                 "SELFTEST_STABLE_HISTORY")
+            def rejects(fn, expected):
+                try:
+                    fn()
+                except RuntimeError as err:
+                    need(str(err) == expected, "SELFTEST_WRONG_REJECTION")
+                else:
+                    raise RuntimeError("SELFTEST_UNSAFE_ACCEPTANCE")
+            rejects(lambda: verify_idle_transition(empty, dict(empty, jobs=[["foreign", "completed"]]),
+                                                   original), "UNEXPLAINED_RUNTIME_HISTORY")
+            rejects(lambda: verify_idle_transition(empty, dict(empty, jobs=[[completed, "failed"]]),
+                                                   original), "UNEXPLAINED_RUNTIME_HISTORY")
+            rejects(lambda: verify_idle_transition(restored, empty, original), "RUNTIME_HISTORY_LOST_OR_CHANGED")
+            rejects(lambda: verify_idle_transition(empty, dict(restored, active=1), original),
+                    "QUEUE_NOT_IDLE_AFTER_START")
+            rejects(lambda: verify_idle_transition(empty, dict(restored, pipeline_version=2), original),
+                    "PIPELINE_VERSION_CHANGED")
+            db.execute("UPDATE research_checkpoints SET payload=? WHERE id=?",
+                       (payload.replace("x", "y", 1), completed))
+            db.commit()
+            need(durable_state(live, 1) != original, "SELFTEST_SAME_SIZE_PAYLOAD_CHANGE")
+            need(durable_state(backup, 1) == original, "SELFTEST_BACKUP_CHANGED")
+            for table in ("queued_research_jobs", "memory_paused_jobs"):
+                db.execute("INSERT INTO " + table + " VALUES(?)", (interrupted,))
+                db.commit()
+                rejects(lambda: durable_state(live, 1), "DURABLE_QUEUE_NOT_EMPTY")
+                db.execute("DELETE FROM " + table)
+                db.commit()
+    log("DEPLOY_SELFTEST_OK", "restored_history", "wal_backup", "payload_change", "durable_queue")
+
 def reusable_backup(durable, pipeline_version):
     target = PRIOR_BACKUP / "after-stop.sqlite"
     manifest_file = PRIOR_BACKUP / "manifest.json"
@@ -498,6 +574,7 @@ def main():
         log("START_RELEASE", NEW)
         run("systemctl", "start", SERVICE, timeout=120)
         queue_after = wait_ready()
+        log("QUEUE_AFTER_START", "jobs=" + str(len(queue_after["jobs"])), "active=0", "pending=0")
         restored_history = verify_idle_transition(queue, queue_after, durable)
         need(durable_state(DB, pipeline_version) == durable, "DURABLE_STATE_CHANGED_AFTER_START")
         log("DURABLE_STATE_UNCHANGED", "restored_history=" + str(restored_history),
@@ -523,6 +600,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--restore"]:
             restore()
+        elif sys.argv[1:] == ["--selftest"]:
+            selftest()
         elif sys.argv[1:] == ["--check-report"]:
             need(os.geteuid() == 0, "ROOT_REQUIRED")
             reviewed_report()
