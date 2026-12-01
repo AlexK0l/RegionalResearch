@@ -23,7 +23,7 @@ and unknown inventory, and do not resubmit solely because the sheet is
 hidden. A hidden sheet alone never proves zero for arbitrary companies.
 The two-section selection contract remains fixed until observed UI evidence
 establishes how Saby represents an unavailable Fleet checkbox. The parser
-does not require Fleet to be visible. Live UI controls remain unobserved.
+does not require Fleet to be visible. The v2 operator probe now establishes the export dialog and history controls; see the UI evidence below.
 
 The earlier full-card exports showed stale template dimensions (A1:K2
 for 546 fleet rows), 481 records dated August 2026 and 65 dated March 2024,
@@ -81,10 +81,26 @@ synthetic regression covers the real 35-sheet, one-visible-sheet layout.
 The original files have not yet been run through the Node parser in this
 environment; acceptance requires that check as well.
 
-Still required: read-only structural probe report of the live export
-dialog (including availability/checked state of Fleet on the no-fleet
-card), notification receipt controls, and approximate submit-to-ready and
-download timings. Do not request the same workbook samples again. If the
+The v2 operator probe was complete (76 events, not truncated). Both save
+clicks, menu expansion, XLS selected and two history download clicks were
+observed. First ready message was observed 9.144 s after first save;
+second 6.566 s after second save (observation latency, not server timing).
+The first company About and Fleet captions were clicked; the second About
+caption only. No actual checkbox checked/disabled attributes were captured.
+History row keys remained stable within the open history view, but a
+pre-submit baseline and pending receipt keys were not captured. The toast
+has no observed stable receipt key. No claim of receipt/owner correlation
+or simultaneous pending exports is supported by this run.
+
+New isolated visible UI primitives open the observed menu/dialog under a
+caller-supplied verified card scope, read native/ARIA selection state,
+and summarize history row keys as hashes. They do not click Save or
+Download or authorize new receipts. If custom checkbox state is unknown,
+selection attestation fails closed. Probe v3 captures bounded checkbox
+subtrees and history state changes; only aliases for the two test owners,
+not raw text or IDs. Inspect no-fleet dialog without submission, then one
+new controlled large-fleet export with history baseline and completion.
+No need to send XLSX samples again. If the
 reduced workbook omits critical evidence, stop or fall back to the
 existing scoped collector rather than auto-selecting extra sections.
 
@@ -93,3 +109,13 @@ integration, licensed limits confirmation and matched quality/time
 acceptance are still required. No hidden APIs or rate-limit bypass.
 Measure wall time including lookup, downloads and fallback. Two independent
 exports are not yet evidence of any speedup. Do not merge/deploy.
+
+## Observed UI anchors (v2)
+
+- AdditionalAction, ContractorCard/_toolbarActions/Actions/AdditionalAction/Menu,
+  .controls-Menu__additional, exact menu item Сохранить в файл.
+- ContractorCard/Cards/ToolBar/SaveToFile, ContractorCard-SaveToFile__allSections,
+  __checkboxGroup, __checkboxGroup_second, __tumbler, __saveButton.
+- LongOperations/notifier:View and longOperations_notifier__popup;
+  LongOperations/history:InStack and longOperations_history__popup;
+  [data-qa=row][item-key], LongOperations-history__actionButton (Скачать).
