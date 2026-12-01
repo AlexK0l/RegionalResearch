@@ -155,7 +155,8 @@ function publicationDate(v){
   return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===iso?iso:null;
 }
 function modelLabel(brand,model){
-  const a=norm(brand),b=norm(model);
+  const unknown=/^(?:нет данных|не указано|неизвестно|н\/д|n\/a|unknown|[-—]+)$/iu;
+  const a=unknown.test(norm(brand))?"":norm(brand),b=unknown.test(norm(model))?"":norm(model);
   const label=a&&b&&b.toLowerCase()!==a.toLowerCase()&&
     !b.toLowerCase().startsWith(a.toLowerCase()+" ")?a+" "+b:b||a;
   // Preserve the actual separate source values even when neither is a
@@ -231,7 +232,7 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   const fullName=one(about,"Полное название",true),shortName=one(about,"Краткое название",true);
   need(aInn===inn&&dInn===inn&&/^\d{9}$/.test(kpp)&&kpp===dKpp&&/^\d{13}$/.test(ogrn)&&
     (!expected.kpp||expected.kpp===kpp)&&(!expected.ogrn||expected.ogrn===ogrn)&&
-    (sabyNameMatches(name,shortName)||sabyNameMatches(name,fullName)),"IDENTITY_MISMATCH");
+    sabyNameMatches(fullName,shortName)&&sabyNameMatches(name,shortName),"IDENTITY_MISMATCH");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>
     /^[+78][\d ().-]{10,30}$/.test(v)&&v.replace(/\D/g,"").length===11?
