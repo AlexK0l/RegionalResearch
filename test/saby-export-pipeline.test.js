@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {createSabyExportQueue} from "../src/sabyExportQueue.js";
+import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+
+const hash=x=>createHash("sha256").update(x).digest("hex");
+const companies=[{inn:"7707083893",name:"ООО Альфа"},{inn:"7702070139",name:"ООО Бета"},
+  {inn:"1000002634",name:"ООО Гамма"}];
+const owner=row=>({...row,verified:true,kpp:"770101001",verified_at:"2026-12-01T10:00:00Z",
+  source_url:"https://profile.saby.ru/page/contractor-info?id=12345678-1234-1234-1234-"+row.inn.padStart(12,"0")});
+const observation=(bytes,o)=>({identity:{status:"matched_export",inn:o.inn,kpp:o.kpp,name:o.name},file_sha256:hash(bytes)});
+
+test("ledger persists intent before submit, rejects duplicate receipt, caps pending exports and blocks replay",async()=>{
+  let saved=null;
+  const q=createSabyExportQueue({persist:async s=>{saved=s;}});
+  await assert.rejects(q.reserve({...owner(companies[0]),verified:false}),/FRESH_OWNER_REQUIRED/);
+  const a=await q.reserve(owner(companies[0]));
+  assert.equal(saved.items[0].state,"reserved");
+  await assert.rejects(q.reserve(owner(companies[1])),/RECONCILE_FIRST/);
+  await q.submitted(a.id,hash("a"));
+  const b=await q.reserve(owner(companies[1]));
+  await assert.rejects(q.submitted(b.id,hash("a")),/SUBMISSION/);
+  await q.submitted(b.id,hash("b"));
+  await assert.rejects(q.reserve(owner(companies[2])),/CAPACITY/);
+  await assert.rejects(q.ready(b.id,hash("a")),/READY_RECEIPT/);
+  await q.ready(b.id,hash("b"));
+  await assert.rejects(q.parsed(b.id,hash("b"),observation(Buffer.from("a"),a.owner)),/FILE_OWNER/);
+  await q.parsed(b.id,hash("b"),observation(Buffer.from("b"),b.owner));
+  assert.equal(q.pending(),1);
+  const c=await q.reserve(owner(companies[2]));
+  const resumed=createSabyExportQueue({snapshot:saved,persist:async()=>{}});
+  assert.equal(resumed.recoveryRequired(),true);
+  assert.equal(c.state,"reserved");
+  await assert.rejects(resumed.fallback(c.id,"expired"),/FALLBACK_PROOF/);
+});
+
+test("failed checkpoint persistence never authorizes next UI action",async()=>{
+  const q=createSabyExportQueue({persist:async()=>{throw Error("disk");}});
+  await assert.rejects(q.reserve(owner(companies[0])),/disk/);
+  assert.deepEqual(q.snapshot().items,[]);
+});
+
+function harness(){
+  let saved=null,operations=0,peak=0;
+  const calls=[],parsed=[],pending=new Map();
+  const adapterCall=fn=>async(...args)=>{
+    operations++;peak=Math.max(peak,operations);
+    try{return await fn(...args);}finally{operations--;}
+  };
+  const adapter={
+    openVerified:adapterCall(async row=>{calls.push("open:"+row.inn);return owner(row);}),
+    submit:adapterCall(async t=>{
+      assert.equal(saved.items.find(x=>x.id===t.id).state,"reserved");
+      calls.push("submit:"+t.owner.inn);
+      const receipt=hash(t.owner.inn);
+      pending.set(receipt,0);assert.ok(pending.size<=2);
+      return {status:"submitted",receipt_key:receipt};
+    }),
+    poll:adapterCall(async t=>{
+      const n=pending.get(t.receipt_key)+1;pending.set(t.receipt_key,n);
+      const first=t.owner.inn===companies[0].inn;
+      return {status:n>=(first?3:1)?"ready":"pending",receipt_key:t.receipt_key};
+    }),
+    download:adapterCall(async t=>{
+      assert.equal(saved.items.find(x=>x.id===t.id).state,"ready");
+      pending.delete(t.receipt_key);
+      calls.push("download:"+t.owner.inn);
+      return {receipt_key:t.receipt_key,bytes:Buffer.from(t.owner.inn)};
+    })
+  };
+  const opts={companies,adapter,parse:observation,
+    persistLedger:async s=>{saved=s;},
+    persistObservation:async(t,o)=>parsed.push([t.owner.inn,o.identity.inn]),
+    wait:async()=>{}};
+  return {opts,calls,parsed,get saved(){return saved;},get peak(){return peak;}};
+}
+test("asynchronous conveyor submits second export before first is ready; out-of-order results bind to their own ticket",async()=>{
+  const h=harness(),out=await runSabyExportPipeline(h.opts);
+  assert.equal(out.stopped,null);assert.deepEqual(out.unprocessed,[]);
+  assert.equal(h.peak,1); // only one UI operation at once
+  assert.ok(h.calls.indexOf("submit:"+companies[1].inn)<h.calls.indexOf("download:"+companies[0].inn));
+  assert.equal(h.parsed[0][0],companies[1].inn);
+  assert.ok(h.parsed.every(([a,b])=>a===b));
+  assert.ok(out.ledger.items.every(x=>x.state==="parsed"));
+});
+test("uncertain submit and mismatched notification stop without another export; resume does not replay",async()=>{
+  for(const mode of ["submit","poll","download"]){
+    const h=harness();
+    if(mode==="submit")h.opts.adapter.submit=async()=>{throw Error("timeout after click");};
+    if(mode==="poll")h.opts.adapter.poll=async()=>({status:"ready",receipt_key:hash("foreign")});
+    if(mode==="download")h.opts.adapter.download=async()=>({receipt_key:hash("foreign"),bytes:Buffer.from("x")});
+    const out=await runSabyExportPipeline(h.opts);
+    assert.ok(out.stopped);
+    assert.ok(out.ledger.items.some(x=>x.state==="uncertain"));
+    assert.deepEqual(h.parsed,[]);
+    const calls=h.calls.length;
+    const resumed=await runSabyExportPipeline({...h.opts,snapshot:out.ledger});
+    assert.equal(resumed.stopped,"reconciliation_required");assert.equal(h.calls.length,calls);
+  }
+});
+test("definitive parse failure remains fallback, not data or an extra submission",async()=>{
+  const h=harness(),out=await runSabyExportPipeline({...h.opts,parse:()=>{throw Error("wrong workbook");}});
+  assert.equal(out.stopped,null);assert.deepEqual(h.parsed,[]);
+  assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,3);
+  assert.ok(out.ledger.items.every(x=>x.state==="fallback"&&x.reason==="parse_failed"));
+});
+test("known submitted receipt can resume without repeating an export",async()=>{
+  const h=harness();
+  const out=await runSabyExportPipeline({...h.opts,maxIdlePolls:1,
+    adapter:{...h.opts.adapter,poll:async t=>({status:"pending",receipt_key:t.receipt_key})}});
+  assert.equal(out.stopped,"poll_budget_exhausted");
+  assert.equal(out.ledger.items.filter(x=>x.state==="submitted").length,2);
+  const resumed=await runSabyExportPipeline({...h.opts,snapshot:out.ledger});
+  assert.equal(resumed.stopped,null);
+  assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,3);
+  assert.ok(resumed.ledger.items.every(x=>x.state==="parsed"));
+});
