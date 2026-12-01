@@ -354,3 +354,9 @@ all-category inventory existed. A known KPP conflict disallows navigation
 hint acceptance; live evidence time must fall between owner verification
 and durable reservation. Serialized workbook, read-only SQLite planning,
 prior-ledger rejection and positive reconciliation have regression tests.
+
+The hidden-fleet pipeline fixture now attests the actual About-only
+selection rather than the desired two-section scope. The stricter file
+selection check correctly rejected that earlier inconsistent mock; it is
+not a reason to weaken the real file guard. Parse failures now emit only
+safe machine codes and preserve the no-replay terminal fallback.

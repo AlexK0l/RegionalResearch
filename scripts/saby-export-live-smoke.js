@@ -79,7 +79,7 @@ async function main(){
         if(pilot)supplements.set(r.inn,await readSabyExportCardEvidence(page,card,{onEvent:log}));
         return card;
       },onEvent:log});
-    return runSabyExportPipeline({companies:samples,adapter,maxPending:1,
+    return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
       ...(pilot?{parse:(bytes,owner,ticket)=>parseSabyExportPilot(bytes,owner,ticket,supplements.get(owner.inn))}:{}),
       persistLedger:async ledger=>atomicJson(dest,"ledger.json",ledger),
       persistObservation:async(ticket,o)=>{

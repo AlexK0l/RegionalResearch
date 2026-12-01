@@ -14,11 +14,11 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
-  maxIdlePolls=60,pollMs=1000,wait=sleep,
+  maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
-    typeof parse==="function"&&typeof wait==="function"&&
+    typeof parse==="function"&&typeof wait==="function"&&typeof onDiagnostic==="function"&&
     Number.isInteger(maxIdlePolls)&&maxIdlePolls>=1&&maxIdlePolls<=600&&
     Number.isInteger(pollMs)&&pollMs>=250&&pollMs<=10000&&
     ["openVerified","prepareExport","submit","poll","download"].every(k=>typeof adapter?.[k]==="function"),"CONFIG");
@@ -50,7 +50,10 @@ export async function runSabyExportPipeline({
     }
     const bytes=download.bytes;
     try{observation=await parse(bytes,t.owner,t);}
-    catch{
+    catch(error){
+      const code=typeof error?.message==="string"&&/^SABY_EXPORT_[A-Z_]{1,90}$/.test(error.message)?
+        error.message:"REDACTED_FAILURE";
+      try{onDiagnostic({stage:"export_parse_failed",inn:t.owner.inn,reason:code});}catch{/* preserve fallback */}
       // The completed source notification is already known, but its file
       // is invalid. No second export for this company; old collector can
       // be scheduled later on this terminal result.

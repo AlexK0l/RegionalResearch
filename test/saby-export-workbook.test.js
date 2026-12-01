@@ -199,7 +199,7 @@ test("reduced Saby workbook retains 35 template sheets; hidden header-only fleet
   const bytes=XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
   const read=XLSX.read(bytes,{type:"buffer",bookSheets:true});
   assert.equal(read.SheetNames.length,35);
-  const observation=parseSabyExportXlsx(bytes,owner);
+  const observation=parseSabyExportXlsx(bytes,owner,{expectedSelection:{format:"xlsx",sections:["О компании"],fleet_unavailable:true}});
   assert.equal(observation.identity.status,"matched_export");
   assert.equal(observation.fleet.status,"unknown");
   assert.equal(observation.fleet.sheet_status,"hidden");
@@ -215,8 +215,11 @@ test("reduced Saby workbook retains 35 template sheets; hidden header-only fleet
     adapter:{
       openVerified:async()=>({...owner,verified:true,verified_at:"2026-12-01T10:00:00Z",
         source_url:"https://profile.saby.ru/page/contractor-info?id=12345678-1234-1234-1234-123456789012"}),
-      prepareExport:async(_owner,request)=>request,
-      submit:async(_ticket,request)=>{submissions++;return {status:"submitted",receipt_key:receipt,selected_request:request};},
+      prepareExport:async()=>({format:"xlsx",sections:["О компании"],fleet_unavailable:true}),
+      submit:async(_ticket,request)=>{
+        assert.deepEqual(request,{format:"xlsx",sections:["О компании"],fleet_unavailable:true});
+        submissions++;return {status:"submitted",receipt_key:receipt,selected_request:request};
+      },
       poll:async()=>({status:"ready",receipt_key:receipt}),
       download:async()=>({receipt_key:receipt,bytes})
     },
