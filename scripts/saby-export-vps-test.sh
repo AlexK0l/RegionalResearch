@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Explicit operator-run two-company smoke from an existing isolated PR190
 # worktree. No production checkout updates, package installs or DB writes.
-# Never re-run when ANY prior ledger exists: reconcile uncertain Save first.
+# Original smoke rejects any prior ledger; pilot verifies all prior parsed
+# receipts and excludes them. Never replay a reserved/uncertain receipt.
 set -Eeuo pipefail
 umask 077
 
@@ -89,20 +90,7 @@ for entry in "${BENV[@]}"; do
 done
 echo "BROWSER_ENVIRONMENT_OK"
 
-PILOT_ARGS=()
-RUNTIME=480
-if [ "$PILOT" = 1 ]; then
-  echo "=== READ-ONLY PILOT PLAN ==="
-  PLAN="$RUNROOT/pilot-$STAMP.json"
-  sudo -u regionalresearch "$NODE" "$CODE/scripts/saby-export-pilot-plan.js" \
-    --runroot="$RUNROOT" \
-    --db="$APP/data/checkpoints.sqlite" \
-    --region="Республика Карелия" \
-    --out="$PLAN"
-  PILOT_ARGS=(--pilot-file="$PLAN")
-  RUNTIME=1800
-fi
-
+check_queue() {
 echo "=== QUEUE CHECK ==="
 "$NODE" --env-file="$APP/.env" --input-type=module <<'JS'
 const r=await fetch("http://127.0.0.1:10000/api/jobs",{
@@ -119,6 +107,25 @@ console.log("QUEUE_BUSY",busy.length);
 console.log("QUEUE_ACTIVE",d.queue.active,"QUEUE_PENDING",d.queue.pending);
 if(busy.length||d.queue.active!==0||d.queue.pending!==0)process.exit(1);
 JS
+}
+check_queue
+
+PILOT_ARGS=()
+RUNTIME=480
+if [ "$PILOT" = 1 ]; then
+  echo "=== READ-ONLY PILOT PLAN ==="
+  PLAN="$RUNROOT/pilot-$STAMP.json"
+  sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-pilot-plan.js" \
+    --runroot="$RUNROOT" \
+    --db="$APP/data/checkpoints.sqlite" \
+    --region="Республика Карелия" \
+    --out="$PLAN"
+  PILOT_ARGS=(--pilot-file="$PLAN")
+  RUNTIME=1800
+fi
+
+# Planning reads one bounded checkpoint while the service is idle.
+check_queue
 
 RESTORE=0
 cleanup() {

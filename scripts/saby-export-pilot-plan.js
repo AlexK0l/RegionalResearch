@@ -7,6 +7,7 @@ import {DatabaseSync} from "node:sqlite";
 import {createHash} from "node:crypto";
 import {buildSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
+import {sameSabyExportSelection} from "../src/sabyExportPolicy.js";
 const arg=k=>process.argv.slice(2).find(x=>x.startsWith("--"+k+"="))?.slice(k.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 function load(file){
@@ -24,8 +25,13 @@ function completedPrevious(root){
     if(!fs.existsSync(ledger))continue;
     const s=load(ledger);
     const checked=createSabyExportQueue({snapshot:s,maxPending:1,persist:async()=>{}}).snapshot();
-    const report=load(path.join(dir,"report.json"));
-    need(checked.items.length>0&&checked.items.every(t=>t.state==="parsed")&&
+    const report=load(path.join(dir,"report.json")),run=load(path.join(dir,"run.json"));
+    need(run.version===1&&report.version===1&&run.commit===report.commit&&
+      /^[a-f0-9]{40}$/.test(run.commit)&&run.max_pending===1&&report.max_pending===1&&
+      Array.isArray(run.companies)&&run.companies.length===checked.items.length&&
+      new Set(run.companies).size===run.companies.length&&
+      checked.items.every(t=>run.companies.includes(t.owner.inn))&&
+      checked.items.length>0&&checked.items.every(t=>t.state==="parsed")&&
       report.stopped===null&&Array.isArray(report.states)&&report.states.length===checked.items.length&&
       Array.isArray(report.observations)&&report.observations.length===checked.items.length&&
       Array.isArray(report.unprocessed)&&report.unprocessed.length===0&&
@@ -33,8 +39,10 @@ function completedPrevious(root){
     for(const t of checked.items){
       need(!excluded.has(t.owner.inn)&&report.states.some(x=>x.inn===t.owner.inn&&x.state==="parsed"),"PRIOR_DUPLICATE_OR_STATE");
       const summary=load(path.join(dir,"observation-"+t.id+".json"));
-      need(summary.inn===t.owner.inn&&summary.file_sha256===t.file_sha256&&
-        report.observations.some(x=>x.id===t.id&&x.inn===t.owner.inn&&x.file_sha256===t.file_sha256),"PRIOR_FILE");
+      need(summary.id===t.id&&summary.inn===t.owner.inn&&summary.file_sha256===t.file_sha256&&
+        summary.identity==="matched_export"&&sameSabyExportSelection(summary.selected_request,t.selected_request)&&
+        report.observations.some(x=>x.id===t.id&&x.inn===t.owner.inn&&x.file_sha256===t.file_sha256&&
+          x.identity==="matched_export"&&sameSabyExportSelection(x.selected_request,t.selected_request)),"PRIOR_FILE");
       excluded.add(t.owner.inn);
     }
   }
@@ -51,11 +59,15 @@ function main(){
   let row;
   try{
     db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;");
-    row=db.prepare("SELECT id,payload FROM research_checkpoints WHERE region=? AND phase='completed' AND status='completed' ORDER BY updated_at DESC LIMIT 1").get(region);
+    const meta=db.prepare("SELECT id,length(CAST(payload AS BLOB)) AS bytes FROM research_checkpoints WHERE region=? AND phase='completed' AND status='completed' ORDER BY updated_at DESC LIMIT 1").get(region);
+    need(meta?.id,"COMPLETED_CHECKPOINT_MISSING");
+    need(Number.isSafeInteger(meta.bytes)&&meta.bytes>0&&meta.bytes<=64*1024*1024,"CHECKPOINT_SIZE");
+    row=db.prepare("SELECT id,payload FROM research_checkpoints WHERE id=? AND region=? AND phase='completed' AND status='completed' AND length(CAST(payload AS BLOB))<=?").get(meta.id,region,64*1024*1024);
     need(row?.id&&row?.payload,"COMPLETED_CHECKPOINT_MISSING");
   }finally{db.close();}
   const plan=buildSabyExportPilot(JSON.parse(row.payload),{sourceId:row.id,excluded,limit:8});
   const bytes=JSON.stringify(plan,null,2)+"\n";
+  need(Buffer.byteLength(bytes)<=32*1024*1024,"PLAN_SIZE");
   const fd=fs.openSync(out,"wx",0o600);
   try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   const strata={};

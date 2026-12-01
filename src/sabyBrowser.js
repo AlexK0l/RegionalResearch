@@ -925,8 +925,10 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
   }
   const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
   if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
-    !sabyNameMatches(name,opened.identity.name)||page.url()!==url)
+    !sabyNameMatches(name,opened.identity.name)||page.url()!==url){
+    if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
     throw Error("SABY_EXPORT_OWNER_UNVERIFIED");
+  }
   const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
   // The markup verifier binds the exact own INN/name and not a related
   // company. Extract only a bounded labelled requisite pair in this root.
@@ -946,7 +948,11 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };
   const owner=await read();
-  if(!owner){
+  const priorKpps=sourceMatches?[
+    sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
+    sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
+  ].filter(k=>/^\d{9}$/.test(k||"")):[];
+  if(!owner||usedHint&&priorKpps.some(k=>k!==owner.kpp)){
     if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
     throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
   }

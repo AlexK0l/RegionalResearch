@@ -9,6 +9,7 @@ import {fileURLToPath} from "node:url";
 import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence} from "../src/sabyBrowser.js";
 import {validateSabyExportPilot,parseSabyExportPilot,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
+import {sabyInn} from "../src/sabyEnrichment.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 
@@ -63,8 +64,8 @@ async function main(){
     pilot=validateSabyExportPilot(JSON.parse(bytes.toString("utf8")));
     pilotSha=createHash("sha256").update(bytes).digest("hex");
   }
-  const samples=pilot?pilot.cohort.selected.map(e=>({inn:String(e.row["ИНН"]).trim(),name:String(e.row["Организация"]).trim()})):smokeSamples;
-  const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[String(e.row["ИНН"]).trim(),e.row]));
+  const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
+  const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
   const supplements=new Map();
   const started=performance.now(),events=[],observations=[];

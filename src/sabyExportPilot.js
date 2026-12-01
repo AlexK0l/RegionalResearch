@@ -18,8 +18,8 @@ const wholeGroups=groups=>groups.map(g=>({category:g.category,count:g.count,
   model_year_sha256:hash(JSON.stringify(g.vehicles.map(v=>JSON.stringify([str(v.model),v.year??null])).sort()))}));
 const knownInt=x=>Number.isSafeInteger(x)&&x>=0;
 function reference(row){
-  const trusted=sabyStoredSectionCoverage(row,{transport:true}).trusted;
-  const saved=trusted?row.__evidence.saby:{};
+  const coverage=sabyStoredSectionCoverage(row,{transport:true});
+  const saved=coverage.trusted?row.__evidence.saby:{};
   const fleet=sabyStoredVehicleFleet(row),partial=fleet?null:sabyStoredVehiclePartial(row);
   const gaps=sabyFinancialGaps(row);
   return {phones:distinct((Array.isArray(saved.phones)?saved.phones:[]).flatMap(v=>
@@ -27,6 +27,9 @@ function reference(row){
     emails:distinct((Array.isArray(saved.emails)?saved.emails:[]).map(str).filter(Boolean).map(hash)),
     employees:gaps.employees?null:Number(row["Численность"]),
     revenue:gaps.revenue?null:Number(row["Выручка последнего подтвержденного года"]),
+    trucks:coverage.trucks?{status:saved.trucks.count?"positive":"zero",count:saved.trucks.count,
+      ...(saved.trucks.count?wholeGroups([{category:"Грузовые",count:saved.trucks.count,vehicles:saved.trucks.vehicles}])[0]:{})}:
+      {status:"unknown",count:null},
     fleet:fleet?{status:"verified",count:fleet.count,categories:fleet.groups.map(({category,count})=>({category,count})),groups:wholeGroups(fleet.groups)}:
       partial?{status:"partial",count:partial.announced_count,categories:partial.categories,groups:wholeGroups(partial.groups)}:
         {status:"unknown",count:null,categories:[],groups:[]}};
@@ -57,6 +60,9 @@ export function validateSabyExportPilot(p){
     need(/^\d{10}$/.test(inn)&&r?.inn===inn&&Array.isArray(r.phones)&&r.phones.every(hex)&&
       Array.isArray(r.emails)&&r.emails.every(hex)&&
       (r.revenue===null||knownInt(r.revenue))&&(r.employees===null||knownInt(r.employees))&&
+      ["positive","zero","unknown"].includes(r.trucks?.status)&&
+      (r.trucks.status==="unknown"?r.trucks.count===null:r.trucks.status==="zero"?r.trucks.count===0:
+        Number.isSafeInteger(r.trucks.count)&&r.trucks.count>0&&hex(r.trucks.model_year_sha256))&&
       ["verified","partial","unknown"].includes(r.fleet?.status)&&
       Array.isArray(r.fleet.categories)&&Array.isArray(r.fleet.groups)&&
       r.fleet.groups.every(g=>hex(g.model_year_sha256)),"REFERENCE");
@@ -69,7 +75,10 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
   const same=evidence?.owner;
   need(same&&same.inn===owner.inn&&same.kpp===owner.kpp&&same.source_url===owner.source_url&&
     same.verified_at===owner.verified_at&&sabyNameMatches(same.name,owner.name)&&
-    Number.isFinite(Date.parse(evidence.observed_at))&&ticket.owner.inn===owner.inn&&
+    Number.isFinite(Date.parse(evidence.observed_at))&&Number.isFinite(Date.parse(ticket.created_at))&&
+    Date.parse(owner.verified_at)<=Date.parse(evidence.observed_at)&&
+    Date.parse(evidence.observed_at)<=Date.parse(ticket.created_at)&&
+    Date.parse(ticket.created_at)-Date.parse(evidence.observed_at)<=180000&&ticket.owner.inn===owner.inn&&
     ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
     ticket.owner.source_url===owner.source_url,"SUPPLEMENT_OWNER");
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,expectedFleetIndex:evidence.index});
@@ -93,6 +102,11 @@ export function summarizeSabyExportPilot(o,r){
     (x.count!==y.count||x.model_year_sha256!==y.model_year_sha256)));
   const total=o.live_evidence?.index?.count??null;
   const fleetCount=r.fleet.count===null?"no_reference":total===null?"unavailable":comparison(r.fleet.count,total);
+  const oldTrucks=r.trucks?.count??null;
+  const liveTrucks=total===null?null:(o.live_evidence.index.categories||[]).find(g=>g.category==="Грузовые")?.count??0;
+  const verifiedTruck=verifiedGroups.find(g=>g.category==="Грузовые");
+  const truckModels=oldTrucks===null||oldTrucks===0?"no_reference":
+    !verifiedTruck?"unavailable":verifiedTruck.model_year_sha256===r.trucks.model_year_sha256?"match":"changed";
   return {phones:phones.length,emails:emails.length,prior_saby_phones:r.phones.length,prior_saby_emails:r.emails.length,
     missing_prior_phones:r.phones.filter(x=>!phones.includes(x)).length,
     missing_prior_emails:r.emails.filter(x=>!emails.includes(x)).length,
@@ -104,5 +118,7 @@ export function summarizeSabyExportPilot(o,r){
       prior_total:r.fleet.count,prior_count_comparison:fleetCount,
       prior_verified_groups:oldGroups.length,unresolved_prior_groups:unresolved.length,
       changed_prior_groups:changed.length,verified_groups:verifiedGroups.length,
+      prior_truck_count:oldTrucks,live_truck_count:liveTrucks,
+      truck_count_comparison:comparison(oldTrucks,liveTrucks),truck_model_comparison:truckModels,
       full_inventory_verified:Boolean(o.fleet.inventory)}};
 }

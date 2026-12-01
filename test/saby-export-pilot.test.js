@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {summarizeSabyExportPilot,parseSabyExportPilot} from "../src/sabyExportPilot.js";
+import XLSX from "xlsx";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {DatabaseSync} from "node:sqlite";
+import {createSabyExportQueue} from "../src/sabyExportQueue.js";
+import {applySabyEnrichment} from "../src/sabyEnrichment.js";
+import {summarizeSabyExportPilot,parseSabyExportPilot,buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
 const h=x=>createHash("sha256").update(x).digest("hex");
 test("pilot comparison distinguishes raw export rows from a verified inventory, annual finance from rounded banner and missing prior contacts",()=>{
   const inn="7707083893";
@@ -30,9 +39,108 @@ test("pilot comparison distinguishes raw export rows from a verified inventory, 
 test("different card, KPP or observation time cannot authorize independent live index",()=>{
   const owner={inn:"7707083893",name:"ООО Альфа",kpp:"770101001",source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001",
     verified_at:"2026-12-01T10:00:00Z"};
-  const t={owner,selected_request:{format:"xlsx",sections:["О компании","Автопарк компании"]}};
+  const t={owner,created_at:"2026-12-01T10:00:02Z",selected_request:{format:"xlsx",sections:["О компании","Автопарк компании"]}};
   for(const changed of [{kpp:"770201001"},{source_url:owner.source_url+"2"},{verified_at:"2026-11-30T10:00:00Z"}]){
     assert.throws(()=>parseSabyExportPilot(Buffer.from("not xlsx"),owner,t,{owner:{...owner,...changed},
       observed_at:"2026-12-01T10:00:01Z",index:{count:1}}),/SUPPLEMENT_OWNER/);
   }
+});
+
+const sourceUrl="https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001";
+const timestamp="2026-12-01T10:00:00Z";
+const request={format:"xlsx",sections:["О компании","Автопарк компании"]};
+const company=(inn,name)=>({"ИНН":inn,"Организация":name,"Телефон":"74951234567",
+  "Выручка последнего подтвержденного года":1000000,"Численность":12,__evidence:{notes:[],source_urls:[]}});
+const source=()=>{
+  const a=company("7707083893","ООО Альфа"),b=company("7702070139","ООО Бета"),c=company("7710140679","ООО Гамма");
+  applySabyEnrichment(a,{source:"SABY",source_url:sourceUrl,
+    identity:{inn:a["ИНН"],name:a["Организация"],verified:true,kpp:"770101001"},
+    collected_at:timestamp,contacts:{status:"collected",phones:["74951234567"],emails:["sales@example.test"]},
+    trucks:{status:"verified",count:1,vehicles:[{model:"КАМАЗ 5490",year:2020}]}
+  },{transport:true});
+  return {version:1,phase:"completed",source_mode:"full",region:"Карелия",
+    final_result:{direct_buyers:[a,b,c],intermediaries:[],leasing:[],statistics:[]}};
+};
+test("pilot plan excludes completed INNs, retains prior truck controls and never mutates completed checkpoint",()=>{
+  const cp=source(),original=structuredClone(cp);
+  const plan=buildSabyExportPilot(cp,{sourceId:"test",excluded:["7702070139"],limit:8});
+  assert.equal(plan.cohort.selected.length,2);
+  assert.equal(plan.references.some(r=>r.inn==="7702070139"),false);
+  assert.equal(plan.references.find(r=>r.inn==="7707083893").trucks.count,1);
+  assert.deepEqual(cp,original);
+  assert.deepEqual(validateSabyExportPilot(plan),plan);
+  const invalid=structuredClone(plan);invalid.references[0].inn="7702070139";
+  assert.throws(()=>validateSabyExportPilot(invalid),/REFERENCE/);
+});
+test("pilot reconciles live count and exact ticket only, retains annual finance separate from banner",()=>{
+  const owner={inn:"7707083893",name:"ООО Альфа",kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+  const ticket={owner,created_at:"2026-12-01T10:00:03Z",selected_request:request};
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+    ["Наименование поля","Значение"],["Полное название","ООО Альфа"],["Краткое название","Альфа, ООО"],
+    ["ИНН",owner.inn],["КПП",owner.kpp],["Численность сотрудников","12 чел."],["Выручка: 1.0 млн ₽",""],
+    ["Телефоны","+7 (495) 123-45-67"]]),"О компании");
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+    ["Категория","Марка","Модель","Год выпуска","VIN номер","Данные опубликованы"],
+    ["Грузовые","КАМАЗ","5490","2020","","16.08.2026"]]),"Автопарк компании");
+  const bytes=Buffer.from(XLSX.write(book,{type:"buffer",bookType:"xlsx"}));
+  const evidence={owner,observed_at:"2026-12-01T10:00:02Z",
+    index:{count:1,categories:[{category:"Грузовые",count:1}]},
+    financials:{status:"collected",revenue_rub:1000012,revenue_year:2025,employees:12}};
+  const o=parseSabyExportPilot(bytes,owner,ticket,evidence);
+  assert.equal(o.fleet.inventory.count,1);
+  assert.equal(o.financials.revenue,null);
+  assert.equal(o.live_evidence.financials.revenue_rub,1000012);
+  assert.throws(()=>parseSabyExportPilot(bytes,owner,ticket,{...evidence,observed_at:"2026-12-01T10:00:04Z"}),/SUPPLEMENT_OWNER/);
+  const report=summarizeSabyExportPilot(o,buildSabyExportPilot(source(),{sourceId:"test"}).references.find(r=>r.inn===owner.inn));
+  assert.equal(report.fleet.truck_count_comparison,"match");
+  assert.equal(report.fleet.truck_model_comparison,"match");
+  assert.equal(report.revenue_comparison,"changed");
+});
+test("offline planner verifies completed previous ledger, preserves read-only DB, blocks unresolved prior exports",async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-export-pilot-"));
+  try{
+    const previous=path.join(root,"result-1");fs.mkdirSync(previous);
+    const sha="a".repeat(40);
+    const ids=["0275009544","1000002634"];
+    const put=(name,value)=>fs.writeFileSync(path.join(previous,name),JSON.stringify(value));
+    let ledger;
+    const queue=createSabyExportQueue({maxPending:1,persist:async s=>{ledger=s;},now:()=>timestamp});
+    const observations=[];
+    for(const inn of ids){
+      const o={inn,name:"ООО Тест",verified:true,kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+      const t=await queue.reserve(o,request);
+      const key=h(inn);await queue.submitted(t.id,key);await queue.ready(t.id,key);
+      const obs={identity:{status:"matched_export",inn,kpp:o.kpp,name:o.name},file_sha256:h("file"+inn)};
+      await queue.parsed(t.id,key,obs);
+      const summary={id:t.id,inn,file_sha256:obs.file_sha256,selected_request:request,identity:"matched_export"};
+      put("observation-"+t.id+".json",summary);observations.push(summary);
+    }
+    put("ledger.json",ledger);
+    put("run.json",{version:1,commit:sha,max_pending:1,companies:ids});
+    put("report.json",{version:1,commit:sha,max_pending:1,stopped:null,states:ids.map(inn=>({inn,state:"parsed"})),
+      review:[],unprocessed:[],observations});
+    const dbfile=path.join(root,"checkpoints.sqlite");
+    const db=new DatabaseSync(dbfile);
+    db.exec("CREATE TABLE research_checkpoints(id TEXT,region TEXT,phase TEXT,status TEXT,updated_at TEXT,payload TEXT)");
+    db.prepare("INSERT INTO research_checkpoints VALUES(?,?,?,?,?,?)").run("test","Карелия","completed","completed",timestamp,JSON.stringify(source()));
+    db.close();
+    const before=fs.readFileSync(dbfile);
+    const script=fileURLToPath(new URL("../scripts/saby-export-pilot-plan.js",import.meta.url));
+    const call=n=>spawnSync(process.execPath,[script,"--runroot="+root,"--db="+dbfile,"--region=Карелия",
+      "--out="+path.join(root,"pilot-"+n+".json")],{encoding:"utf8",timeout:20000,windowsHide:true});
+    const r=call(1);
+    assert.equal(r.status,0,r.stdout+r.stderr);
+    assert.match(r.stdout,/SABY_EXPORT_PILOT_PLAN/);
+    const plan=JSON.parse(fs.readFileSync(path.join(root,"pilot-1.json"),"utf8"));
+    assert.equal(plan.references.length,3);
+    assert.deepEqual(fs.readFileSync(dbfile),before);
+    const broken=structuredClone(ledger);
+    broken.items[0].state="uncertain";broken.items[0].reason="submission_uncertain";delete broken.items[0].file_sha256;
+    put("ledger.json",broken);
+    const blocked=call(2);
+    assert.notEqual(blocked.status,0);
+    assert.equal(fs.existsSync(path.join(root,"pilot-2.json")),false);
+    assert.deepEqual(fs.readFileSync(dbfile),before);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

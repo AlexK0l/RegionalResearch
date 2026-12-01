@@ -345,3 +345,12 @@ overwrite or delete them. The diagnostic runner remains serial and
 isolated; no production integration or new matched 32-company speed
 claim. The selected checkpoint cohort is NOT the old matched
 benchmark, and saved hints are not a representative cold-start sample.
+
+The planner checks the prior run manifest and exact per-ticket observation
+selection, performs queue checks before and after bounded checkpoint planning,
+and refuses payloads larger than 64 MiB. The pilot additionally compares
+previously verified truck counts/model-year multisets even when no saved
+all-category inventory existed. A known KPP conflict disallows navigation
+hint acceptance; live evidence time must fall between owner verification
+and durable reservation. Serialized workbook, read-only SQLite planning,
+prior-ledger rejection and positive reconciliation have regression tests.
