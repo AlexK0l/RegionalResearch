@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Install exactly the live-tested Stage12 candidate, not origin/main.
+The known contact-completeness exception is checked, not hidden.
+Root-only; run through systemd with an independent ExecStopPost rollback.
+No migration, dependency install, profile operation or live DB replacement.
+"""
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+os.umask(0o077)
+ROOT = Path("/opt/regionalresearch")
+DB = ROOT / "data/checkpoints.sqlite"
+BASE = Path(__file__).resolve().parent
+STATE = BASE / "deploy-state.json"
+OLD = "efc5b7c3c8ec4b429d3f014ebcbaac281d4d7ad9"
+NEW = "fcc849f05bfc4089fcdd4775ff34dd72041269e0"
+BRANCH = "release/saby-187"
+REMOTE = "refs/remotes/origin/" + BRANCH
+SERVICE = "regionalresearch.service"
+PROMO = "promoeditor.service"
+X11 = "regionalresearch-saby-xvfb.service"
+MIB = 1024 * 1024
+CHANGED = {
+    "src/sabyBrowser.js", "src/sabyContactDisclosure.js",
+    "src/sabyFinancials.js", "src/sabyFleetFooterRecovery.js",
+    "src/sabyFleetTree.js", "src/sabyNameSearchRecovery.js",
+    "src/sabyPublicIdentityFallback.js", "src/sabySearch.js",
+    "src/sabyVehicleLabels.js", "src/sabyVehicleSummary.js",
+    "test/saby-contact-disclosure.test.js", "test/saby-financials.test.js",
+    "test/saby-fleet-tree.test.js", "test/saby-integrated-recovery.test.js",
+    "test/saby-vehicle-summary.test.js"
+}
+
+def need(ok, code):
+    if not ok:
+        raise RuntimeError(code)
+
+def log(*args):
+    print(*args, flush=True)
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=kwargs.pop("timeout", 60), **kwargs)
+
+def out(*args):
+    return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+def git(*args):
+    return out("sudo", "-u", "regionalresearch", "git", "-C", str(ROOT), *args)
+
+def prop(unit, key):
+    return out("systemctl", "show", unit, "-p", key, "--value")
+
+def active(unit):
+    return prop(unit, "ActiveState") == "active"
+
+def pid(unit):
+    return int(prop(unit, "MainPID"))
+
+def current_branch():
+    p = subprocess.run(["sudo", "-u", "regionalresearch", "git", "-C", str(ROOT),
+                        "symbolic-ref", "--quiet", "--short", "HEAD"],
+                       capture_output=True, text=True, timeout=30)
+    need(p.returncode in (0, 1), "BRANCH_READ_FAILED")
+    return p.stdout.strip() if p.returncode == 0 else None
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+def config_fingerprint():
+    return {
+        "env_sha256": digest(ROOT / ".env"),
+        "unit_sha256": hashlib.sha256(out("systemctl", "cat", SERVICE).encode()).hexdigest()
+    }
+
+def atomic(path, value):
+    tmp = path.with_suffix(".partial")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def validate_report(r):
+    s = r["stats"]
+    need(r["candidate_revision"] == NEW and r["reference_revisions"] == ["180", "183", "185"],
+         "WRONG_ACCEPTANCE_REVISION")
+    expected = {
+        "companies": 32, "visited": 32, "visits": 55, "identities": 31,
+        "companies_with_any_saby_evidence": 31, "revenue": 30, "employees": 21,
+        "whole_fleets": 20, "partial_fleets": 3, "historical_missing": 1,
+        "historical_changed": 0, "manual_differences": 0, "card_changed_visits": 0,
+        "systemic_errors": 0, "browser_restarts": 0, "prior_no_fleet_changed": 0,
+        "baseline_verified_vehicles": 2854, "candidate_verified_vehicles": 2909,
+        "baseline_verified_phones": 37, "candidate_verified_phones": 69,
+        "baseline_verified_emails": 25, "candidate_verified_emails": 40,
+        "unresolved_identity_inns": ["1660248360"], "full_sweep": True,
+        "release_candidate_accepted": False, "circuit_open": False, "browser_error": None
+    }
+    need(all(s.get(k) == v for k, v in expected.items()), "UNREVIEWED_ACCEPTANCE_RESULT")
+    rows = r["rows"]
+    need(len(rows) == len({x["inn"] for x in rows}) == 32, "INVALID_ACCEPTANCE_ROWS")
+    need(len(r["visits"]) == 55, "INVALID_ACCEPTANCE_VISITS")
+    exceptions = [x for x in rows if x["comparison"]["historical_missing"]]
+    need(len(exceptions) == 1 and exceptions[0]["inn"] == "0275009544",
+         "UNREVIEWED_MISSING_DATA")
+    x = exceptions[0]
+    b, v = x["baseline"], x["observed"]
+    need(set(x["comparison"]["historical_missing"]) == {
+        "phones", "emails", "crm_phones", "crm_emails"
+    } and (b["phones"], b["emails"], v["phones"], v["emails"]) == (12, 2, 1, 1)
+        and b["trusted"] is True and v["trusted"] is True
+        and b["revenue_rub"] == v["revenue_rub"] == 37275000000
+        and b["employees"] == v["employees"] == 2922
+        and b["truck_inventory_sha256"] == v["truck_inventory_sha256"]
+        and not x["comparison"]["historical_changed"]
+        and sum(g["count"] for g in v["partial_groups"]) == 481,
+        "CONTACT_EXCEPTION_MISMATCH")
+    need(all(not x["comparison"]["historical_changed"] and
+             not x["comparison"]["manual_differences"] and
+             not x["comparison"]["prior_no_fleet_now_observed"] for x in rows),
+         "UNREVIEWED_ROW_REGRESSION")
+    log("ACCEPTANCE_REVIEW_OK", "known_contact_exception=0275009544",
+        "original_gate=false", "identity_exception=1660248360")
+
+def snapshot():
+    p = pid(SERVICE)
+    need(p > 0 and active(SERVICE), "SERVICE_NOT_ACTIVE")
+    proc = Path("/proc") / str(p)
+    env = {}
+    for item in (proc / "environ").read_bytes().split(bytes([0])):
+        if b"=" in item:
+            k, v = item.split(b"=", 1)
+            env[os.fsdecode(k)] = os.fsdecode(v)
+    # Node reads the same env-file as production. Never print token or raw
+    # responses, including on HTTP/JSON failures.
+    js = """
+import fs from 'node:fs';
+const need=(ok)=>{if(!ok)throw Error('QUEUE_OR_HEALTH_NOT_READY')};
+const get=async(url,headers={})=>{
+  const r=await fetch('http://127.0.0.1:10000'+url,{headers,signal:AbortSignal.timeout(7000)});
+  need(r.ok);return r.json();
+};
+const h=await get('/health');
+need(h.ok===true&&h.checkpoints?.backend==='sqlite'&&h.checkpoints.ready===true&&
+  !h.checkpoints.ephemeral_storage&&
+  fs.realpathSync(h.checkpoints.path)==='/opt/regionalresearch/data/checkpoints.sqlite');
+need(!!process.env.API_ACCESS_TOKEN);
+const q=await get('/api/jobs',{Authorization:'Bearer '+process.env.API_ACCESS_TOKEN});
+need(q.queue?.active===0&&q.queue?.pending===0&&Array.isArray(q.jobs)&&
+  q.jobs.every(j=>['completed','failed','cancelled','interrupted'].includes(j.state)));
+const jobs=q.jobs.map(j=>[String(j.id??j.job_id??j.jobId??''),j.state]);
+jobs.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+console.log(JSON.stringify({jobs,active:q.queue.active,pending:q.queue.pending}));
+"""
+    r = subprocess.run([os.readlink(proc / "exe"), "--env-file=" + str(ROOT / ".env"),
+                        "--max-old-space-size=128", "--input-type=module", "-e", js],
+                       cwd=ROOT, env=env, capture_output=True, text=True, timeout=25)
+    need(r.returncode == 0, "QUEUE_OR_HEALTH_NOT_READY")
+    result = json.loads(r.stdout)
+    need(pid(SERVICE) == p, "SERVICE_PID_CHANGED")
+    return result
+
+def wait_ready():
+    end = time.monotonic() + 100
+    while time.monotonic() < end:
+        try:
+            return snapshot()
+        except Exception:
+            time.sleep(2)
+    raise RuntimeError("PRODUCTION_HEALTH_OR_IDLE_QUEUE_FAILED")
+
+def assert_other_services(state):
+    need(active(PROMO) and pid(PROMO) == state["promo_pid"] and
+         active(X11) and pid(X11) == state["x11_pid"], "OTHER_SERVICE_CHANGED")
+
+def assert_no_acceptance():
+    for marker in Path("/root").glob("saby-*-unit"):
+        unit = marker.read_text().strip()
+        need(unit.startswith("regionalresearch-saby-") and all(
+            c.isascii() and (c.isalnum() or c in ".-_") for c in unit
+        ), "INVALID_ACCEPTANCE_MARKER")
+        status = prop(unit, "ActiveState")
+        need(status not in ("active", "activating", "reloading", "deactivating"),
+             "SABY_ACCEPTANCE_STILL_RUNNING")
+
+def metadata(db):
+    return {
+        "page_count": db.execute("PRAGMA page_count").fetchone()[0],
+        "page_size": db.execute("PRAGMA page_size").fetchone()[0],
+        "user_version": db.execute("PRAGMA user_version").fetchone()[0],
+        "schema_sha256": hashlib.sha256(json.dumps(db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall(), ensure_ascii=False).encode()).hexdigest(),
+        "checkpoints": db.execute("SELECT COUNT(*) FROM research_checkpoints").fetchone()[0]
+    }
+
+def make_backup(folder):
+    target = folder / "after-stop.sqlite"
+    tmp = folder / "after-stop.sqlite.partial"
+    need(not target.exists() and not tmp.exists(), "BACKUP_PATH_EXISTS")
+    until = time.monotonic() + 600
+    def bounded(status, remaining, total):
+        need(time.monotonic() < until, "BACKUP_TIMEOUT")
+    with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=10)) as src:
+        src.execute("PRAGMA query_only=ON")
+        src.execute("PRAGMA cache_size=-32768")
+        before = metadata(src)
+        need(before["checkpoints"] > 0, "EMPTY_CHECKPOINT_DATABASE")
+        need(shutil.disk_usage(folder).free >= before["page_count"] * before["page_size"] + 1536 * MIB,
+             "DISK_RESERVE_TOO_LOW_AFTER_STOP")
+        log("BACKUP_BEGIN", json.dumps(before))
+        with contextlib.closing(sqlite3.connect(tmp, timeout=10)) as dest:
+            dest.execute("PRAGMA cache_size=-32768")
+            src.backup(dest, pages=2048, progress=bounded, sleep=0.1)
+            need(dest.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() == "delete",
+                 "BACKUP_NOT_STANDALONE")
+            dest.commit()
+            need(metadata(dest) == before and metadata(src) == before, "BACKUP_METADATA_MISMATCH")
+            log("BACKUP_QUICK_CHECK_BEGIN")
+            end = time.monotonic() + 600
+            dest.set_progress_handler(lambda: int(time.monotonic() >= end), 10000)
+            need(dest.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)], "BACKUP_INTEGRITY_FAILED")
+            dest.set_progress_handler(None, 0)
+    need(not Path(str(tmp) + "-wal").exists() and not Path(str(tmp) + "-journal").exists(),
+         "BACKUP_SIDECAR_PRESENT")
+    need(tmp.stat().st_size == before["page_count"] * before["page_size"], "BACKUP_SIZE_MISMATCH")
+    with tmp.open("rb") as f:
+        os.fsync(f.fileno())
+    sha = digest(tmp)
+    os.replace(tmp, target)
+    manifest = {"old_revision": OLD, "new_revision": NEW, "database": str(DB),
+                "backup": target.name, "metadata": before, "sha256": sha,
+                "quick_check": "ok", "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    atomic(folder / "manifest.json", manifest)
+    log("BACKUP_VERIFIED", target, "sha256=" + sha)
+    return manifest
+
+def switch_original(state):
+    branch = state["original_branch"]
+    if branch and git("rev-parse", "refs/heads/" + branch) == OLD:
+        git("switch", branch)
+    else:
+        git("switch", "--detach", OLD)
+    need(git("rev-parse", "HEAD") == OLD, "ROLLBACK_WRONG_REVISION")
+
+def restore():
+    if not STATE.exists():
+        return
+    state = json.loads(STATE.read_text())
+    if state["phase"] in ("committed", "restored"):
+        return
+    need(state["phase"] == "armed", "INVALID_DEPLOY_STATE")
+    head = git("rev-parse", "HEAD")
+    need(head in (OLD, NEW), "UNEXPECTED_REVISION_MANUAL_RECOVERY_REQUIRED")
+    if head == NEW:
+        run("systemctl", "stop", SERVICE, timeout=180)
+        need(prop(SERVICE, "ActiveState") == "inactive", "ROLLBACK_STOP_FAILED")
+        switch_original(state)
+    elif current_branch() != state["original_branch"]:
+        switch_original(state)
+    if not active(SERVICE):
+        run("systemctl", "start", SERVICE, timeout=120)
+    wait_ready()
+    state["phase"] = "restored"
+    atomic(STATE, state)
+    log("ROLLBACK_RESTORED", OLD, "PID=" + str(pid(SERVICE)))
+    assert_other_services(state)
+
+def main():
+    need(os.geteuid() == 0 and not STATE.exists(), "ROOT_OR_NEW_RUN_REQUIRED")
+    need(git("rev-parse", "HEAD") == OLD, "PRODUCTION_NOT_180")
+    need(git("rev-parse", REMOTE) == NEW, "RELEASE_REF_MISMATCH")
+    need(set(git("diff", "--name-only", OLD, NEW).splitlines()) == CHANGED,
+         "UNEXPECTED_RELEASE_CHANGES")
+    git("merge-base", "--is-ancestor", OLD, NEW)
+    git("diff", "--quiet", "HEAD", "--")
+    need(active(SERVICE) and active(PROMO) and active(X11), "REQUIRED_SERVICE_INACTIVE")
+    assert_no_acceptance()
+    report_dir = Path("/root/saby-187-directory").read_text().strip()
+    folder = Path(report_dir)
+    need(folder.parent == Path("/root") and folder.name.startswith("saby-187-integrated-") and
+         folder.resolve() == folder, "INVALID_REPORT_DIRECTORY")
+    report_file = folder / "report.json"
+    need(report_file.is_file() and not report_file.is_symlink(), "MISSING_ACCEPTANCE_REPORT")
+    validate_report(json.loads(report_file.read_text()))
+    launch = json.loads((folder / "launcher-state.json").read_text())
+    need(launch.get("restored") is True, "ACCEPTANCE_NOT_RESTORED")
+    queue = snapshot()
+    log("QUEUE_IDLE", "jobs=" + str(len(queue["jobs"])))
+    need(DB.is_file() and DB.resolve() == DB and not DB.is_symlink(), "UNEXPECTED_DATABASE_PATH")
+    backup_root = Path("/var/backups/regionalresearch")
+    need(backup_root.is_dir() and backup_root.resolve() == backup_root, "UNEXPECTED_BACKUP_ROOT")
+    with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        size = db.execute("PRAGMA page_size").fetchone()[0]
+    need(shutil.disk_usage(backup_root).free >= pages * size + 1536 * MIB, "DISK_RESERVE_TOO_LOW")
+    backup = backup_root / ("release-187-" + time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid()))
+    backup.mkdir(mode=0o700)
+    original_branch = current_branch()
+    existing = subprocess.run(["sudo", "-u", "regionalresearch", "git", "-C", str(ROOT),
+                               "show-ref", "--verify", "--quiet", "refs/heads/" + BRANCH],
+                              timeout=30).returncode
+    need(existing in (0, 1), "LOCAL_RELEASE_REF_CHECK_FAILED")
+    if existing == 0:
+        need(git("rev-parse", "refs/heads/" + BRANCH) == NEW, "LOCAL_RELEASE_BRANCH_CONFLICT")
+    state = {"phase": "armed", "original_branch": original_branch, "backup": str(backup),
+             "promo_pid": pid(PROMO), "x11_pid": pid(X11), "config": config_fingerprint(),
+             "acceptance_report_sha256": digest(report_file), "queue_before": queue}
+    # Recheck queue and exclusive Saby use immediately before arming.
+    need(snapshot() == queue, "QUEUE_CHANGED_BEFORE_STOP")
+    assert_no_acceptance()
+    assert_other_services(state)
+    atomic(STATE, state)
+    try:
+        log("STOP_PRODUCTION_FOR_BACKUP")
+        run("systemctl", "stop", SERVICE, timeout=180)
+        need(prop(SERVICE, "ActiveState") == "inactive", "PRODUCTION_NOT_STOPPED")
+        assert_other_services(state)
+        manifest = make_backup(backup)
+        need(git("rev-parse", "HEAD") == OLD, "PRODUCTION_REVISION_CHANGED")
+        git("diff", "--quiet", "HEAD", "--")
+        if existing == 0:
+            git("switch", BRANCH)
+        else:
+            git("switch", "-c", BRANCH, "--track", "origin/" + BRANCH)
+        need(git("rev-parse", "HEAD") == NEW and current_branch() == BRANCH,
+             "RELEASE_CHECKOUT_MISMATCH")
+        git("diff", "--quiet", "HEAD", "--")
+        need(config_fingerprint() == state["config"], "PRODUCTION_CONFIG_CHANGED")
+        log("START_RELEASE", NEW)
+        run("systemctl", "start", SERVICE, timeout=120)
+        queue_after = wait_ready()
+        need(queue_after == queue, "QUEUE_CHANGED_AFTER_START")
+        live_pid = pid(SERVICE)
+        restarts = prop(SERVICE, "NRestarts")
+        time.sleep(5)
+        need(snapshot() == queue and pid(SERVICE) == live_pid and
+             prop(SERVICE, "NRestarts") == restarts, "RELEASE_NOT_STABLE")
+        assert_other_services(state)
+        need(config_fingerprint() == state["config"] and git("rev-parse", "HEAD") == NEW,
+             "POST_START_CONFIG_OR_REVISION_CHANGED")
+        state["phase"] = "committed"
+        state["backup_sha256"] = manifest["sha256"]
+        state["new_pid"] = live_pid
+        atomic(STATE, state)
+        log("UPDATE_COMPLETE", NEW, "branch=" + BRANCH, "PID=" + str(live_pid), "backup=" + str(backup))
+        log("PROMOEDITOR_UNCHANGED", "XVFB_UNCHANGED", "QUEUE_UNCHANGED")
+    finally:
+        restore()
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--restore"]:
+            restore()
+        elif sys.argv[1:] == ["--check-report"]:
+            validate_report(json.loads((Path("/root/saby-187-directory").read_text().strip()
+                                       and Path(Path("/root/saby-187-directory").read_text().strip()) /
+                                       "report.json").read_text()))
+        else:
+            need(not sys.argv[1:], "BAD_ARGUMENTS")
+            main()
+    except Exception as error:
+        code = str(error)
+        log("UPDATE_ERROR", code if code.isascii() and code.replace("_", "").isalnum()
+            and code.upper() == code else type(error).__name__)
+        sys.exit(1)
