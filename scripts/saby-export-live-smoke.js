@@ -6,7 +6,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
-import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence} from "../src/sabyBrowser.js";
+import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,SabyReview} from "../src/sabyBrowser.js";
+import {SABY_EXPORT_DEFERRED_REASON} from "../src/sabyExportDeferred.js";
 import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
 import {sabyInn} from "../src/sabyEnrichment.js";
@@ -181,6 +182,16 @@ async function main(){
       excludedReceiptKeys:resume?resume.ledger.items.map(t=>t.receipt_key).filter(Boolean):[],
       openVerifiedCard:openCard,onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+      // Do not classify arbitrary message text. Only the production
+      // typed company-local legal-name review from openCompany qualifies.
+      ...(pilot?{
+        priorDeferred:resume?.deferred||[],
+        classifyCardError:error=>error instanceof SabyReview&&error.scope==="company"&&
+          error.code===SABY_EXPORT_DEFERRED_REASON?SABY_EXPORT_DEFERRED_REASON:null,
+        persistDeferred:async review=>atomicJson(dest,"review-"+review.inn+".json",{
+          version:1,pilot_sha256:pilotSha,review,new_save:false
+        },{exclusive:true})
+      }:{}),
       ...(resume?{snapshot:resume.ledger,recoverDownload:resume.mode==="recover_download"&&!manual}:{}),
       ...(manual?{operatorRecovery:{...operatorRecovery,prepare:async t=>{
         const c=await openCard({inn:t.owner.inn,name:t.owner.name},{recoveryTicket:t});

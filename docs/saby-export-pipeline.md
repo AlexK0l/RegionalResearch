@@ -637,3 +637,34 @@ extra passive fleet summary read after successful finance may see a
 newly mounted widget, without additional scrolling. No independent
 index was observed for the two processed companies; completeness of
 positive fleets remains a quality gate, not established by download.
+
+## Three consecutive automated reports; isolate a company-local name review
+
+The c965034 VPS run passed 73/73 targeted tests and all prior
+receipts/observations were restored. Three more companies exported
+without a repeat Save (1000001542, 1000012304, 1000007329).
+Save-to-ready took 6.101, 7.117 and 6.517 s; download 1.171,
+1.107 and 0.713 s, respectively, all successful. The two positive
+fleet files have 2 and 3 rows. Across the five parsed companies,
+five exact annual revenue reads, four known staff values, one
+phone, six emails, eight fleet rows, seven model rows were obtained.
+No prior Saby contacts were lost. One annual revenue differs from
+the previous reference. No independent live fleet index yet; none
+of the positive inventories is classified complete. Two unavailable
+fleet selections remain unknown rather than asserted zero.
+
+1000012456 stopped before reservation because the private card had
+scoped INN but unverified legal name and independent alias proof
+failed. Do not equate exact INN alone with the required legal
+identity. Retry through the normal guarded path. If and only if
+the actual typed SabyReview is company-local and
+card_legal_name_unverified, durably write the per-company review
+before continuing to the next original planned company. All other
+open failures still stop; unknown/systemic failures, selection,
+receipt and download guards unchanged. Resume validates each
+deferred review against the original plan SHA, private review
+artifact, order, and disjointness from ledger receipts. It refuses
+an orphan review or conflicting evidence. Prior deferred reviews
+remain separate from successful exports and cannot silently turn
+an incomplete pilot into a completed quality acceptance. No
+production update; no second export of five parsed companies.

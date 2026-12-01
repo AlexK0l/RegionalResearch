@@ -8,6 +8,7 @@ import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
 import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {setTimeout as sleep} from "node:timers/promises";
+import {validSabyExportDeferredReview,SABY_EXPORT_DEFERRED_REASON} from "./sabyExportDeferred.js";
 
 const terminalReasons=new Set(["export_failed","download_failed","file_mismatch","parse_failed","service_limit"]);
 const active=new Set(["reserved","submitted","ready","uncertain"]);
@@ -16,6 +17,7 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
+  priorDeferred=[],classifyCardError=null,persistDeferred=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -38,7 +40,13 @@ export async function runSabyExportPipeline({
     /^[a-f0-9]{64}$/.test(operatorRecovery.expected_sha256||"")&&
     /^[a-f0-9]{64}$/.test(operatorRecovery.receipt_key||"")&&
     typeof operatorRecovery.prepare==="function"),"OPERATOR_RECOVERY_CONFIG");
-  const excluded=new Set(queue.snapshot().items.map(t=>t.owner.inn)),review=[];
+  const excluded=new Set(queue.snapshot().items.map(t=>t.owner.inn));
+  need(Array.isArray(priorDeferred)&&priorDeferred.every(r=>validSabyExportDeferredReview(r)&&
+    plan.some(p=>p.inn===r.inn)&&!excluded.has(r.inn))&&
+    new Set(priorDeferred.map(r=>r.inn)).size===priorDeferred.length,"DEFERRED_PLAN");
+  need((classifyCardError===null&&persistDeferred===null&&priorDeferred.length===0)||
+    (maxPending===1&&typeof classifyCardError==="function"&&typeof persistDeferred==="function"),"DEFERRED_CONFIG");
+  const review=structuredClone(priorDeferred);
   let idle=0,stopped=null;
   const summary=()=>({
     stopped,ledger:queue.snapshot(),review,
@@ -160,7 +168,22 @@ export async function runSabyExportPipeline({
       if(!row)break;
       let owner;
       try{owner=await adapter.openVerified(row);}
-      catch{review.push({inn:row.inn,reason:"card_unavailable"});stopped="card_open_error";break;}
+      catch(error){
+        // Only the explicit pilot classifier can defer the precise
+        // company-local legal-name failure. Never skip auth, history,
+        // service, owner changes, ambiguous Save, or unknown errors.
+        if(classifyCardError&&queue.pending()===0&&
+          classifyCardError(error)===SABY_EXPORT_DEFERRED_REASON){
+          const record={inn:row.inn,reason:SABY_EXPORT_DEFERRED_REASON};
+          // Durable review before any further company navigation. On a
+          // failed write, throw and fail closed (no next export).
+          await persistDeferred(record);
+          review.push(record);progress=true;
+          onDiagnostic({stage:"export_company_deferred",...record,new_save:false});
+          continue;
+        }
+        review.push({inn:row.inn,reason:"card_unavailable"});stopped="card_open_error";break;
+      }
       if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)||
          !/^\d{9}$/.test(owner.kpp||"")){
         review.push({inn:row.inn,reason:"identity_unverified"});progress=true;continue;

@@ -324,3 +324,41 @@ test("continuing a parsed prefix after card_open_error submits only the original
     assert.equal(h.calls.filter(c=>c==="download:"+company.inn).length,1);
   }
 });
+
+test("pilot defers only classified company-local pre-submit error and proceeds without its Save",async()=>{
+  const h=harness(),open=h.opts.adapter.openVerified,records=[];
+  const opts={...h.opts,maxPending:1,adapter:{...h.opts.adapter,
+    openVerified:async row=>{
+      if(row.inn===companies[1].inn)throw Error("company-only");
+      return open(row);
+    }
+  },classifyCardError:e=>e.message==="company-only"?"card_legal_name_unverified":null,
+    persistDeferred:async r=>records.push(r)};
+  const result=await runSabyExportPipeline(opts);
+  assert.equal(result.stopped,null);
+  assert.deepEqual(result.unprocessed,[]);
+  assert.deepEqual(result.review,[{inn:companies[1].inn,reason:"card_legal_name_unverified"}]);
+  assert.deepEqual(records,result.review);
+  assert.deepEqual(result.ledger.items.map(t=>t.owner.inn),[companies[0].inn,companies[2].inn]);
+  assert.ok(!h.calls.includes("submit:"+companies[1].inn));
+  assert.ok(h.calls.includes("download:"+companies[2].inn));
+  const before=h.calls.length;
+  const again=await runSabyExportPipeline({...opts,snapshot:result.ledger,priorDeferred:records});
+  assert.equal(again.stopped,null);assert.deepEqual(again.review,records);assert.equal(h.calls.length,before);
+});
+test("failed durable deferral and unknown/systemic open errors stop before any next Save",async()=>{
+  for(const writeFails of [false,true]){
+    const h=harness(),open=h.opts.adapter.openVerified;
+    const opts={...h.opts,maxPending:1,adapter:{...h.opts.adapter,
+      openVerified:async row=>{
+        if(row.inn===companies[1].inn)throw Error("failure");
+        return open(row);
+      }
+    },classifyCardError:()=>writeFails?"card_legal_name_unverified":null,
+      persistDeferred:async()=>{throw Error("disk");}};
+    if(writeFails)await assert.rejects(runSabyExportPipeline(opts),/disk/);
+    else assert.equal((await runSabyExportPipeline(opts)).stopped,"card_open_error");
+    assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,1);
+    assert.ok(!h.calls.includes("open:"+companies[2].inn));
+  }
+});

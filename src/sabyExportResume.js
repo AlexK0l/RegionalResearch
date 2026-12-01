@@ -8,6 +8,7 @@ import {createSabyExportQueue} from "./sabyExportQueue.js";
 import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {sameSabyExportSelection} from "./sabyExportPolicy.js";
+import {validSabyExportDeferredReview,SABY_EXPORT_DEFERRED_REASON} from "./sabyExportDeferred.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_RESUME_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const sha=x=>createHash("sha256").update(x).digest("hex");
@@ -45,24 +46,41 @@ export function loadSabyExportResume(dir,pilotPath){
     Array.isArray(report.observations)&&Array.isArray(report.unprocessed),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
   const active=ledger.items.filter(x=>!["parsed","fallback"].includes(x.state));
+  const deferred=report.review.filter(r=>r?.reason===SABY_EXPORT_DEFERRED_REASON);
+  const transient=report.review.filter(r=>r?.reason!==SABY_EXPORT_DEFERRED_REASON);
+  const deferredIds=new Set(deferred.map(r=>r.inn));
+  need(deferredIds.size===deferred.length&&deferred.every(r=>validSabyExportDeferredReview(r)&&
+    ids.includes(r.inn)&&!ledger.items.some(t=>t.owner.inn===r.inn)),"DEFERRED_REVIEW");
+  for(const r of deferred){
+    const d=readSabyResumeFile(path.join(dir,"review-"+r.inn+".json")).value;
+    need(d.version===1&&d.pilot_sha256===plan.sha&&sameJson(d.review,r)&&d.new_save===false,"DEFERRED_EVIDENCE");
+  }
+  for(const name of fs.readdirSync(dir)){
+    const m=name.match(/^review-(\d{10})\.json$/);
+    if(m)need(deferredIds.has(m[1]),"ORPHAN_REVIEW");
+  }
+  const attemptIds=ids.filter(inn=>!deferredIds.has(inn));
   const continuing=preSubmitStops.has(report.stopped);
   const ticket=continuing?null:active[0];
   if(continuing){
     // No browser click can have been authorized for the reviewed company
     // because reserve is persisted first. Never reinterpret an uncertain,
     // submitted, ready, or fallback ticket as an unsubmitted company.
-    need(active.length===0&&ledger.items.length>0&&ledger.items.length<ids.length&&ledger.items.every(t=>t.state==="parsed")&&
-      sameJson(ledger.items.map(t=>t.owner.inn),ids.slice(0,ledger.items.length))&&
-      report.review.length===1&&report.review[0]?.reason===preSubmitStops.get(report.stopped)&&
-      report.review[0]?.inn===ids[ledger.items.length],"PRE_SUBMIT_CONTINUATION");
+    need(active.length===0&&ledger.items.length>0&&ledger.items.length<attemptIds.length&&ledger.items.every(t=>t.state==="parsed")&&
+      sameJson(ledger.items.map(t=>t.owner.inn),attemptIds.slice(0,ledger.items.length))&&
+      transient.length===1&&transient[0]?.reason===preSubmitStops.get(report.stopped)&&
+      transient[0]?.inn===attemptIds[ledger.items.length]&&
+      ids.indexOf(transient[0].inn)===ledger.items.length+deferred.length,"PRE_SUBMIT_CONTINUATION");
   }else{
-    need(report.review.length===0&&active.length===1&&ticket.state==="uncertain"&&ticket.reason==="download_failed"&&hex(ticket.receipt_key),"NO_ACKNOWLEDGED_DOWNLOAD");
+    need(transient.length===0&&active.length===1&&ticket.state==="uncertain"&&ticket.reason==="download_failed"&&hex(ticket.receipt_key),"NO_ACKNOWLEDGED_DOWNLOAD");
+    if(deferred.length)need(sameJson(ledger.items.map(t=>t.owner.inn),attemptIds.slice(0,ledger.items.length))&&
+      ticket.owner.inn===ids[ledger.items.length+deferred.length-1],"DEFERRED_RECEIPT_ORDER");
   }
   need(ledger.items.every(t=>samples.some(s=>s.inn===t.owner.inn&&sabyNameMatches(s.name,t.owner.name)))&&
     report.states.length===ledger.items.length&&ledger.items.every(t=>report.states.some(s=>s.inn===t.owner.inn&&
       s.state===t.state&&(s.reason??null)===(t.reason??null)&&
       (s.file_source??null)===(t.file_source??null))),"LEDGER_REPORT");
-  const remaining=ids.filter(inn=>!ledger.items.some(t=>t.owner.inn===inn));
+  const remaining=attemptIds.filter(inn=>!ledger.items.some(t=>t.owner.inn===inn));
   const unprocessed=remaining.filter(inn=>!report.review.some(r=>r.inn===inn));
   need(sameJson(report.unprocessed,unprocessed),"REMAINING_PLAN");
   const parsed=ledger.items.filter(t=>t.state==="parsed");
@@ -92,6 +110,6 @@ export function loadSabyExportResume(dir,pilotPath){
   const supplementFile=ticket?path.join(dir,"supplement-"+ticket.id+".json"):null;
   const priorSupplement=supplementFile&&fs.existsSync(supplementFile)?readSabyResumeFile(supplementFile).value:null;
   return {pilot,pilotSha:plan.sha,samples,ledger,ticket,run,report,priorSupplement,
-    mode:continuing?"continue_unsubmitted":"recover_download",remaining,
+    mode:continuing?"continue_unsubmitted":"recover_download",remaining,deferred,
     originalHashes:{manifest:manifest.sha,report:old.sha,ledger:saved.sha}};
 }

@@ -252,5 +252,19 @@ test("continue only unsubmitted companies after a pre-reservation stop, retain c
     fs.unlinkSync(path.join(dir,orphan));
     put("vehicle-evidence-"+t.id+".json",{id:t.id,inn:owner.inn,file_sha256:h("different"),file_source:"operator_supplied"});
     assert.throws(()=>loadSabyExportResume(dir,pilotPath),/VEHICLE_EVIDENCE/);
+    put("vehicle-evidence-"+t.id+".json",{id:t.id,inn:owner.inn,file_sha256:sha,file_source:"operator_supplied"});
+    if(ids.length>=3){
+      const deferred={inn:ids[1],reason:"card_legal_name_unverified"};
+      const continued={...report,review:[deferred,{inn:ids[2],reason:"card_unavailable"}],unprocessed:ids.slice(3)};
+      put("report.json",continued);
+      put("review-"+ids[1]+".json",{version:1,pilot_sha256:planSha,review:deferred,new_save:false});
+      const c=loadSabyExportResume(dir,pilotPath);
+      assert.deepEqual(c.deferred,[deferred]);assert.deepEqual(c.remaining,ids.slice(2));
+      put("review-"+ids[1]+".json",{version:1,pilot_sha256:planSha,review:deferred,new_save:true});
+      assert.throws(()=>loadSabyExportResume(dir,pilotPath),/DEFERRED_EVIDENCE/);
+      put("review-"+ids[1]+".json",{version:1,pilot_sha256:planSha,review:deferred,new_save:false});
+      put("report.json",report);
+      assert.throws(()=>loadSabyExportResume(dir,pilotPath),/ORPHAN_REVIEW/);
+    }
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
