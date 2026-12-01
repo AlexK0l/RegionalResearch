@@ -7,9 +7,9 @@ import {randomUUID} from "node:crypto";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 
-import {SABY_EXPORT_REQUEST,matchesSabyExportRequest} from "./sabyExportPolicy.js";
+import {SABY_EXPORT_REQUEST,matchesSabyExportRequest,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
 
-const VERSION=2,MAX_PENDING=2;
+const VERSION=3,MAX_PENDING=2;
 const active=new Set(["reserved","submitted","ready","uncertain"]);
 const states=new Set([...active,"parsed","fallback"]);
 const reasons=new Set(["submission_uncertain","service_limit","export_failed",
@@ -28,7 +28,9 @@ function ownerOf(raw){
 }
 function itemOf(raw){
   need(uuid(raw?.id)&&states.has(raw.state)&&date(raw.created_at)&&date(raw.updated_at),"ITEM");
-  const owner=ownerOf(raw.owner),item={id:raw.id,state:raw.state,owner,created_at:raw.created_at,updated_at:raw.updated_at};
+  const owner=ownerOf(raw.owner),selected_request=normalizeSabyExportSelection(raw.selected_request);
+  need(selected_request,"SELECTION_REQUIRED");
+  const item={id:raw.id,state:raw.state,owner,selected_request,created_at:raw.created_at,updated_at:raw.updated_at};
   if(raw.receipt_key!==undefined){need(hex(raw.receipt_key),"RECEIPT");item.receipt_key=raw.receipt_key;}
   if(raw.file_sha256!==undefined){need(hex(raw.file_sha256),"FILE_HASH");item.file_sha256=raw.file_sha256;}
   if(raw.reason!==undefined){need(reasons.has(raw.reason),"REASON");item.reason=raw.reason;}
@@ -43,8 +45,8 @@ function itemOf(raw){
 
 function restore(raw,maxPending){
   if(raw==null)return {version:VERSION,max_pending:maxPending,export_request:structuredClone(SABY_EXPORT_REQUEST),items:[]};
-  // Experimental v1 four-section cursors cannot resume under the new
-  // selection policy. Never reinterpret an outstanding legacy export.
+  // Experimental v1/v2 cursors lack per-ticket selection evidence.
+  // Never reinterpret or replay an outstanding legacy export.
   need(raw.version===VERSION&&raw.max_pending===maxPending&&matchesSabyExportRequest(raw.export_request)&&
     Array.isArray(raw.items)&&raw.items.length<=10000,"CURSOR");
   const items=raw.items.map(itemOf);
@@ -94,13 +96,15 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
     // Any unresolved intent after a process restart may already have
     // caused a server export. Never replay a reserved click blindly.
     recoveryRequired:()=>state.items.some(x=>["reserved","uncertain"].includes(x.state)),
-    reserve(owner){return transact(s=>{
+    reserve(owner,selection){return transact(s=>{
       need(!s.items.some(x=>["reserved","uncertain"].includes(x.state)),"RECONCILE_FIRST");
       need(s.items.filter(x=>active.has(x.state)).length<maxPending,"CAPACITY");
       need(owner?.verified===true,"FRESH_OWNER_REQUIRED");
       const verified=ownerOf(owner);
       need(!s.items.some(x=>x.owner.inn===verified.inn),"DUPLICATE_OWNER");
-      const at=now(),item=itemOf({id:idFactory(),state:"reserved",owner:verified,created_at:at,updated_at:at});
+      const selected_request=normalizeSabyExportSelection(selection);
+      need(selected_request,"SELECTION_REQUIRED");
+      const at=now(),item=itemOf({id:idFactory(),state:"reserved",owner:verified,selected_request,created_at:at,updated_at:at});
       s.items.push(item);return item;
     });},
     // Adapter must provide a stable observed notification identifier

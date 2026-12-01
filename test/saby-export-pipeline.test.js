@@ -15,21 +15,21 @@ const observation=(bytes,o)=>({identity:{status:"matched_export",inn:o.inn,kpp:o
 test("ledger persists intent before submit, rejects duplicate receipt, caps pending exports and blocks replay",async()=>{
   let saved=null;
   const q=createSabyExportQueue({persist:async s=>{saved=s;}});
-  await assert.rejects(q.reserve({...owner(companies[0]),verified:false}),/FRESH_OWNER_REQUIRED/);
-  const a=await q.reserve(owner(companies[0]));
+  await assert.rejects(q.reserve({...owner(companies[0]),verified:false},SABY_EXPORT_REQUEST),/FRESH_OWNER_REQUIRED/);
+  const a=await q.reserve(owner(companies[0]),SABY_EXPORT_REQUEST);
   assert.equal(saved.items[0].state,"reserved");
-  await assert.rejects(q.reserve(owner(companies[1])),/RECONCILE_FIRST/);
+  await assert.rejects(q.reserve(owner(companies[1]),SABY_EXPORT_REQUEST),/RECONCILE_FIRST/);
   await q.submitted(a.id,hash("a"));
-  const b=await q.reserve(owner(companies[1]));
+  const b=await q.reserve(owner(companies[1]),SABY_EXPORT_REQUEST);
   await assert.rejects(q.submitted(b.id,hash("a")),/SUBMISSION/);
   await q.submitted(b.id,hash("b"));
-  await assert.rejects(q.reserve(owner(companies[2])),/CAPACITY/);
+  await assert.rejects(q.reserve(owner(companies[2]),SABY_EXPORT_REQUEST),/CAPACITY/);
   await assert.rejects(q.ready(b.id,hash("a")),/READY_RECEIPT/);
   await q.ready(b.id,hash("b"));
   await assert.rejects(q.parsed(b.id,hash("b"),observation(Buffer.from("a"),a.owner)),/FILE_OWNER/);
   await q.parsed(b.id,hash("b"),observation(Buffer.from("b"),b.owner));
   assert.equal(q.pending(),1);
-  const c=await q.reserve(owner(companies[2]));
+  const c=await q.reserve(owner(companies[2]),SABY_EXPORT_REQUEST);
   const resumed=createSabyExportQueue({snapshot:saved,persist:async()=>{}});
   assert.equal(resumed.recoveryRequired(),true);
   assert.equal(c.state,"reserved");
@@ -38,7 +38,7 @@ test("ledger persists intent before submit, rejects duplicate receipt, caps pend
 
 test("failed checkpoint persistence never authorizes next UI action",async()=>{
   const q=createSabyExportQueue({persist:async()=>{throw Error("disk");}});
-  await assert.rejects(q.reserve(owner(companies[0])),/disk/);
+  await assert.rejects(q.reserve(owner(companies[0]),SABY_EXPORT_REQUEST),/disk/);
   assert.deepEqual(q.snapshot().items,[]);
 });
 
@@ -156,9 +156,47 @@ test("unattested selection after a submit is uncertain and cannot be replayed",a
 });
 test("ledger version and fixed request prevent reinterpreting a legacy four-section cursor",()=>{
   const q=createSabyExportQueue({persist:async()=>{}});
-  assert.equal(q.snapshot().version,2);
+  assert.equal(q.snapshot().version,3);
   assert.deepEqual(q.snapshot().export_request,SABY_EXPORT_REQUEST);
-  assert.throws(()=>createSabyExportQueue({snapshot:{...q.snapshot(),version:1},persist:async()=>{}}),/CURSOR/);
+  for(const version of [1,2])assert.throws(()=>createSabyExportQueue({snapshot:{...q.snapshot(),version},persist:async()=>{}}),/CURSOR/);
   assert.throws(()=>createSabyExportQueue({snapshot:{...q.snapshot(),export_request:{format:"xlsx",
     sections:[...SABY_EXPORT_REQUEST.sections,"Реквизиты"]}},persist:async()=>{}}),/CURSOR/);
+});
+
+test("disabled fleet selection is durable per ticket, and cannot change after submission",async()=>{
+  const onlyAbout={format:"xlsx",sections:["О компании"],fleet_unavailable:true};
+  const h=harness();
+  const originalSubmit=h.opts.adapter.submit;
+  h.opts.adapter.prepareExport=async o=>o.inn===companies[2].inn?onlyAbout:structuredClone(SABY_EXPORT_REQUEST);
+  h.opts.adapter.submit=async(t,r)=>{
+    if(t.owner.inn!==companies[2].inn)return originalSubmit(t,r);
+    assert.deepEqual(t.selected_request,onlyAbout);
+    assert.deepEqual(h.saved.items.find(i=>i.id===t.id).selected_request,onlyAbout);
+    return {status:"submitted",receipt_key:hash(t.owner.inn),selected_request:SABY_EXPORT_REQUEST};
+  };
+  const out=await runSabyExportPipeline(h.opts);
+  assert.equal(out.stopped,"submission_uncertain");
+  assert.deepEqual(out.ledger.items.find(i=>i.owner.inn===companies[2].inn).selected_request,onlyAbout);
+  const q=createSabyExportQueue({persist:async()=>{}});
+  await assert.rejects(q.reserve(owner(companies[0]),{format:"xlsx",sections:["О компании"]}),/SELECTION_REQUIRED/);
+  const t=await q.reserve(owner(companies[0]),onlyAbout);
+  assert.deepEqual(t.selected_request,onlyAbout);
+  const restored=createSabyExportQueue({snapshot:q.snapshot(),persist:async()=>{}});
+  assert.deepEqual(restored.snapshot().items[0].selected_request,onlyAbout);
+  assert.equal(restored.recoveryRequired(),true);
+});
+test("about-only export completes and does not block the rest of the plan",async()=>{
+  const onlyAbout={format:"xlsx",sections:["О компании"],fleet_unavailable:true};
+  const h=harness();
+  const opts={...h.opts,companies:[companies[2]],adapter:{
+    ...h.opts.adapter,prepareExport:async()=>onlyAbout,
+    submit:async(t,r)=>{assert.deepEqual(r,onlyAbout);return {status:"submitted",receipt_key:hash("about"),selected_request:r};},
+    poll:async t=>({status:"ready",receipt_key:t.receipt_key}),
+    download:async t=>({receipt_key:t.receipt_key,bytes:Buffer.from(t.owner.inn)})
+  }};
+  const out=await runSabyExportPipeline(opts);
+  assert.equal(out.stopped,null);
+  assert.equal(out.ledger.items[0].state,"parsed");
+  assert.deepEqual(out.ledger.items[0].selected_request,onlyAbout);
+  assert.equal(h.parsed.length,1);
 });

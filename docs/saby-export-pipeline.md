@@ -21,9 +21,10 @@ A hidden header-only fleet is a valid export outcome. Persist the own
 contacts and financial candidates independently, record fleet sheet_status
 and unknown inventory, and do not resubmit solely because the sheet is
 hidden. A hidden sheet alone never proves zero for arbitrary companies.
-The two-section selection contract remains fixed until observed UI evidence
-establishes how Saby represents an unavailable Fleet checkbox. The parser
-does not require Fleet to be visible. The v2 operator probe now establishes the export dialog and history controls; see the UI evidence below.
+V3 proves that Fleet is explicitly disabled on the no-fleet sample. The
+desired scope remains two sections, but actual selection is About-only
+when the visible Fleet checkbox is positively disabled and unchecked.
+This is evidence of section unavailability, not proof of zero inventory.
 
 The earlier full-card exports showed stale template dimensions (A1:K2
 for 546 fleet rows), 481 records dated August 2026 and 65 dated March 2024,
@@ -37,7 +38,9 @@ server, database, dependency, production pipeline or checkpoint changes.
 
 ## Implementation and safety
 
-- Fixed request policy: XLSX, exactly the two section names. Adapter
+- Fixed desired request policy: XLSX, exactly the two allowed section names;
+  actual selection may omit Fleet only with observed disabled evidence.
+  Adapter
   prepareExport(owner, request) configures the ordinary UI without
   submitting and returns the complete observed format/selection. If
   unverified, stop before reserving or submitting. The adapter must
@@ -58,9 +61,9 @@ server, database, dependency, production pipeline or checkpoint changes.
   input and inflation, reject formulas in the requested sheets and
   ambiguous identity. Keep dated vehicle rows, unknown labels/years
   and independent live category index reconciliation. No VIN persistence.
-- Durable two-slot ledger, version 2 bound to fixed export_request.
-  Experimental version 1 cursors are not interpreted as two-section
-  exports. One UI action at a time; at most two pending ordinary exports.
+- Durable two-slot ledger, version 3 bound to fixed export_request and
+  the exact observed per-ticket selected_request. Experimental v1/v2
+  cursors lack this evidence and are rejected, not replayed. One UI action at a time; at most two pending ordinary exports.
   Intent is persisted before submit; receipt/file hash and owner proof
   remain required. No replay of ambiguous submits.
 - Offline workbook audit: node scripts/saby-export-audit.mjs --file PATH
@@ -119,3 +122,40 @@ exports are not yet evidence of any speedup. Do not merge/deploy.
 - LongOperations/notifier:View and longOperations_notifier__popup;
   LongOperations/history:InStack and longOperations_history__popup;
   [data-qa=row][item-key], LongOperations-history__actionButton (Скачать).
+
+## V3 evidence and implementation (2026-12-01)
+
+Full operator probe: 24 events, not truncated. On the no-fleet sample,
+the two groups contain 16+19 controls and the Fleet wrapper has
+controls-Checkbox__disabled with marker state-false. About is enabled.
+On the large-fleet sample both targets are enabled. Selecting About
+(and later Fleet) changes the master marker to state-null (mixed).
+Unrelated duplicate captions exist; they do not justify rejecting a
+fully observed unchecked control. The SVG data-qa corroborates each
+marker state. The visible Save button appears after selecting a section.
+Exact observed group sizes are an intentional experimental guard:
+layout changes must fail closed instead of exporting additional sections.
+
+Single large-fleet save observed at 161525 ms; new incomplete history row
+at 165758 ms; same row ready with a download action and sample owner
+at 166840 ms (5.315 s save-to-observed-ready). Initial history contained
+23 old rows; post-submit visible history varied between 20 and 24 rows,
+so visibility is not an exhaustive baseline. No before_download event
+was captured by V3. V2 previously observed two download clicks.
+
+The new UI module decodes custom marker state, plans and executes ordinary
+selection clicks under owner guard, waits for hydration, and re-attests
+exact selection before returning. It DOES NOT click Save or Download.
+History diff identifies a candidate only, never submission/owner proof.
+No raw diagnostic file or identifiers are committed. Per-ticket selection
+must be durable and unchanged in receipt attestation. No-fleet company
+exports About only and must preserve contacts/finance candidates.
+
+No further manual probe is required for this stage. Remaining blockers:
+live integration with existing verified-card resolver, ordinary history
+opener and receipt reconciliation including virtualized history,
+download/file identity, real durable sink and Stage12 integration.
+Start live acceptance with one outstanding export and an isolated
+session; do not enable parallel submissions until fresh receipt
+correlation and two outstanding exports are demonstrated. Measure full
+wall time, not just report generation. Keep production 187 unchanged.

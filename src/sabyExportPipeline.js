@@ -4,7 +4,7 @@
 // independently observed receipt identities. No guessed private endpoints.
 import {createSabyExportQueue} from "./sabyExportQueue.js";
 import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
-import {SABY_EXPORT_REQUEST,matchesSabyExportRequest} from "./sabyExportPolicy.js";
+import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {setTimeout as sleep} from "node:timers/promises";
 
@@ -105,19 +105,20 @@ export async function runSabyExportPipeline({
       let selected;
       try{selected=await adapter.prepareExport(owner,structuredClone(SABY_EXPORT_REQUEST));}
       catch{review.push({inn:row.inn,reason:"selection_unverified"});stopped="selection_unverified";break;}
-      if(!matchesSabyExportRequest(selected)){
+      selected=normalizeSabyExportSelection(selected);
+      if(!selected){
         review.push({inn:row.inn,reason:"selection_unverified"});stopped="selection_unverified";break;
       }
-      const ticket=await queue.reserve(owner);
+      const ticket=await queue.reserve(owner,selected);
       excluded.add(row.inn);
       let receipt;
       // Adapter must recheck the same owner AND exact selected set
       // immediately before its one submission click. After the click an
       // unproven selection/receipt is ambiguous, not a reason to retry.
-      try{receipt=await adapter.submit(ticket,structuredClone(SABY_EXPORT_REQUEST));}
+      try{receipt=await adapter.submit(ticket,structuredClone(ticket.selected_request));}
       catch{await uncertain(ticket,"submission_uncertain");break;}
       if(receipt?.status==="submitted"){
-        if(!matchesSabyExportRequest(receipt.selected_request)){
+        if(!sameSabyExportSelection(ticket.selected_request,receipt.selected_request)){
           await uncertain(ticket,"submission_uncertain");break;
         }
         try{await queue.submitted(ticket.id,receipt.receipt_key);}
