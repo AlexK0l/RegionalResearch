@@ -409,6 +409,10 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
         {kpp:String(existingSaby.kpp)}:{})),
     verified_at: String(record.collected_at || new Date().toISOString()),
     phones, phone_details:phoneDetails, emails,
+    // Preserve a same-card failed disclosure separately from verified
+    // base contacts. Never infer expanded contacts from a phone+email.
+    ...(freshContacts&&["pending","expanded"].includes(record.contact_disclosure)?
+      {contact_disclosure:record.contact_disclosure}:{}),
     collection,
     ...(fleet ? {trucks: {...fleet, status:"verified",category:"Грузовые", source:"SABY"}} : {}),
     ...(financials ? {financials} : {}),
