@@ -557,7 +557,16 @@ export async function collectSabyVehicleInventory(page,{
         completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
       });
       if(selectiveRetry){
-        if(!await collect(unknown)||!same())return missing;
+        const failures=new Map();
+        const collectUnknown=groups=>collectSabyPendingVehicleGroups(page,groups,{
+          originalUrl,readTree,collectTree,wait,now,deadline,
+          completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles)),
+          onDiagnostic:diagnostic=>{
+            if(diagnostic.reason==="category_collection")failures.set(diagnostic.category,diagnostic);
+            notify(onDiagnostic,diagnostic);
+          }
+        });
+        if(!await collectUnknown(unknown)||!same())return missing;
         // A new contradiction in a formerly complete summary group
         // disables postponement. Without all missing groups the result
         // cannot become a fresh whole fleet even after rereading the old
@@ -565,14 +574,30 @@ export async function collectSabyVehicleInventory(page,{
         const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
         const contradiction=s.groups.some(g=>Array.isArray(g.vehicles)&&
           oldGroups.some(old=>old.category===g.category&&multiset(old)!==multiset(g)));
-        if(unknown.some(g=>!g.vehicles)&&!contradiction){
+        const unresolved=unknown.filter(g=>!g.vehicles);
+        // Missing footer, lazy mounting and shared-window failures can
+        // still be repaired by collecting/releasing a previously known
+        // group. Only the complete-sized, invalid-model case rules out
+        // a fresh whole inventory in this observation without guessing.
+        const terminal=unresolved.length>0&&unresolved.every(g=>{
+          const failure=failures.get(g.category);
+          return failure?.tree_reason==="invalid_model"&&failure.rows===g.count;
+        });
+        if(terminal&&!contradiction){
           notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:delayed.length,
             vehicles:delayed.reduce((n,g)=>n+g.count,0)});
           return outcome();
         }
         // Full fresh verification remains attainable if missing groups
         // were recovered. Share the original one-card deadline.
-        return await collect(delayed)?outcome():missing;
+        // Re-run the still unresolved groups alongside postponed ones
+        // only if there was a potentially recoverable window/mount issue.
+        // Do not re-paginate a deterministically invalid full-sized group.
+        const remaining=[...unresolved.filter(g=>{
+          const f=failures.get(g.category);
+          return !(f?.tree_reason==="invalid_model"&&f.rows===g.count);
+        }),...delayed];
+        return await collect(remaining)?outcome():missing;
       }
       return await collect(pending)?outcome():missing;
     }
