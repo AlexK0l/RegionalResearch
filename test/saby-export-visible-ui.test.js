@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeSabyExportCheckbox,attestSabyExportDialog,nextSabyExportSelectionAction,
   summarizeSabyExportHistory,freshSabyExportReceiptCandidate,SABY_EXPORT_UI,openSabyExportDialog,
-  summarizeSabyExportSelectionState,safeSabyExportError} from "../src/sabyExportVisibleUi.js";
+  summarizeSabyExportSelectionState,safeSabyExportError,resolveSabyExportToolbar,
+  canonicalSabyExportDetailRoute} from "../src/sabyExportVisibleUi.js";
 
 const evidence=(state,disabled=false)=>({visible:true,native_states:[],explicit_disabled:false,
   markers:[{visible:true,classes:["controls-CheckboxMarker","controls-CheckboxMarker__state-"+state],
@@ -92,22 +93,98 @@ test("selection diagnostic exposes only bounded states, not unknown labels",()=>
   assert.equal(safeSabyExportError(Error("password=private-string")),"REDACTED_FAILURE");
   assert.equal(safeSabyExportError({name:"TimeoutError",message:"private-string"}),"PLAYWRIGHT_TIMEOUT");
 });
-test("missing scoped toolbar button produces specific diagnostic before any click",async()=>{
-  let clicks=0;
-  const events=[];
+// Reproduce the actual VPS topology: the unique toolbar is a sibling of
+// the strictly verified card content. Exercise the real locator resolution
+// and full open-dialog click sequence (no Save action).
+const detailUrl="https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001";
+function toolbarFixture({scoped=false,wrappers=1,exact=1,buttons=1,cards=1,changeBeforeClick=false}={}){
+  const clicks=[],events=[];
+  let menu=false,expanded=false,dialog=false,route=detailUrl,reads=0;
+  const counts=()=>({
+    page:1,card:cards,global:wrappers,exact,
+    "exact-button":buttons,"scoped":scoped?1:0,"scoped-button":scoped?buttons:0,
+    menu:menu?1:0,expander:menu&&!expanded?1:0,item:menu&&expanded?1:0,
+    caption:menu&&expanded?1:0,dialog:dialog?1:0,missing:0
+  });
   class Locator{
-    constructor(count=0){this.n=count;}
+    constructor(key){this.key=key;}
     filter(){return this;}
     first(){return this;}
-    async count(){return this.n;}
-    locator(selector){return new Locator(selector===SABY_EXPORT_UI.additional?0:0);}
-    async waitFor(){if(this.n===0){const e=Error("private-url");e.name="TimeoutError";throw e;}}
-    async click(){clicks++;}
+    async count(){
+      if(this.key==="global"&&changeBeforeClick&&++reads>1)return 2;
+      return counts()[this.key]||0;
+    }
+    locator(selector){
+      const U=SABY_EXPORT_UI;
+      const map={
+        page:{[U.additional]:"global",[U.additionalToolbar]:"exact",[U.menu]:"menu",[U.dialog]:"dialog"},
+        card:{[U.additional]:"scoped"},
+        global:{[U.additionalButton]:"exact-button"},
+        exact:{[U.additionalButton]:"exact-button"},
+        scoped:{[U.additionalButton]:"scoped-button"},
+        menu:{[U.menuItem]:"item",[U.expand]:"expander"},
+        item:{[U.menuCaption]:"caption"}
+      };
+      return new Locator(map[this.key]?.[selector]||"missing");
+    }
+    async waitFor(){
+      if(!await this.count()){const e=Error("private-url");e.name="TimeoutError";throw e;}
+    }
+    async click(){
+      clicks.push(this.key);
+      if(this.key==="exact-button")menu=true;
+      else if(this.key==="expander")expanded=true;
+      else if(this.key==="caption"){dialog=true;menu=false;}
+      else throw Error("unexpected click");
+    }
   }
-  const page={locator(selector){return new Locator(selector===SABY_EXPORT_UI.additional?1:0);}};
-  await assert.rejects(openSabyExportDialog({page,card:new Locator(1),verifyOwner:async()=>true,
-    onDiagnostic:e=>events.push(e)}),/ADDITIONAL_BUTTON_WAIT_TIMEOUT/);
-  assert.equal(clicks,0);
-  assert.deepEqual(events.find(e=>e.stage==="ui_toolbar"),{stage:"ui_toolbar",page_wrappers:1,scoped_wrappers:0,scoped_buttons:0});
-  assert.ok(!JSON.stringify(events).includes("private-url"));
+  const page=new Locator("page");
+  page.url=()=>route;
+  const card=new Locator("card");
+  return {page,card,clicks,events,onDiagnostic:e=>events.push(e),
+    setRoute:v=>{route=v;}};
+}
+test("canonical detail route must be first-party, exact and unversioned",()=>{
+  assert.equal(canonicalSabyExportDetailRoute(detailUrl),detailUrl);
+  for(const url of [
+    detailUrl+"&v=1",detailUrl+"&id=second",detailUrl.replace("profile.saby.ru","other.example"),
+    detailUrl.replace("contractor-info","company-list-prof"),"https://profile.saby.ru/page/contractor-info"
+  ])assert.equal(canonicalSabyExportDetailRoute(url),null);
+});
+test("VPS sibling toolbar opens export dialog using exact observed ancestry and repeated owner guard",async()=>{
+  for(const scoped of [false,true]){
+    const f=toolbarFixture({scoped});
+    let checks=0;
+    const dialog=await openSabyExportDialog({...f,verifyOwner:async()=>{checks++;return true;},timeout:150});
+    assert.equal(dialog.key,"dialog");
+    assert.deepEqual(f.clicks,["exact-button","expander","caption"]);
+    assert.equal(checks,5);
+    assert.deepEqual(f.events.find(e=>e.stage==="ui_toolbar"),{
+      stage:"ui_toolbar",page_wrappers:1,toolbar_wrappers:1,toolbar_buttons:1,
+      scoped_wrappers:scoped?1:0,scoped_buttons:scoped?1:0,cards:1
+    });
+    assert.equal(f.events.find(e=>e.stage==="ui_click_additional").scope,scoped?"card":"verified_detail_toolbar");
+  }
+});
+test("unknown toolbar, multiple page actions, multiple card roots or changed action never authorize clicks",async()=>{
+  for(const config of [{wrappers:2},{exact:0},{buttons:2},{cards:2},{changeBeforeClick:true}]){
+    const f=toolbarFixture(config);
+    await assert.rejects(openSabyExportDialog({...f,verifyOwner:async()=>true,timeout:100}),
+      /TOOLBAR_(?:CARD_AMBIGUOUS|SCOPE_UNVERIFIED|CHANGED)|ADDITIONAL_BUTTON_UNVERIFIED/);
+    assert.deepEqual(f.clicks,[]);
+    assert.ok(!JSON.stringify(f.events).includes("private-url"));
+  }
+});
+test("changed verified card or canonical route blocks the sibling toolbar before click",async()=>{
+  const f=toolbarFixture();
+  let checks=0;
+  await assert.rejects(openSabyExportDialog({...f,verifyOwner:async()=>++checks===1,timeout:100}),/OWNER_CHANGED/);
+  assert.deepEqual(f.clicks,[]);
+  const g=toolbarFixture();
+  checks=0;
+  await assert.rejects(openSabyExportDialog({...g,verifyOwner:async()=>{
+    if(++checks===2)g.setRoute(detailUrl.replace(/000000000001$/,"000000000002"));
+    return true;
+  },timeout:100}),/TOOLBAR_ROUTE_CHANGED/);
+  assert.deepEqual(g.clicks,[]);
 });

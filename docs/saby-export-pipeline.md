@@ -277,3 +277,31 @@ trap. It never fetches/updates production, installs packages, deletes
 test artifacts or automatically resubmits. The script has a Bash syntax
 and nonmutating help regression test on Linux. Only run it when the
 operator has closed other Saby sessions and will not submit new jobs.
+
+## Verified detail toolbar is a sibling surface
+
+The a9fec52 live acceptance positively reconciled 12 existing ready
+export rows, closed history and the old notification, then failed
+before Save with page_wrappers=1, scoped_wrappers=0, scoped_buttons=0
+(46.300 s total). The card/INN/KPP was verified. The previously assumed
+content-root scope is demonstrably wrong on this VPS. The original V2
+events 16 and 52 show the exact clickable BaseButton within the
+AdditionalAction toolbar item, with matching data-qa/data-name,
+immediate controls-Toolbar_content-vertical and controls-Toolbar
+ancestors. Neither recorded click is inside the card content root.
+Reinspection of V3 events 3, 5, 9, 11, 13 and 15 confirms 35 decoded
+checkboxes (16+19), the expected marker/icon/wrapper states and XLS
+format state. The no-fleet sample has 12 enabled and 23 disabled
+controls; the positive sample has 28 enabled and 7 disabled controls.
+
+Resolve the exact observed vertical toolbar on the verified canonical
+detail route, even when it is a sibling of the card content. Require
+exactly one visible AdditionalAction across the page, exactly one
+matching observed toolbar item and clickable descendant, exactly one
+verified content root, and unchanged route and full owner proof before
+clicking. Recheck counts immediately before action. No broad page-wide
+first-match fallback. Test both sibling and nested layouts, unknown
+structure, duplicates, route/owner changes and the complete menu-opening
+sequence without Save. The actual live checkbox interaction and receipt
+path still need acceptance. No new export, no production data writes,
+all services restored and production revision unchanged.

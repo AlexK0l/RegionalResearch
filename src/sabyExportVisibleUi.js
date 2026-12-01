@@ -5,6 +5,9 @@ import {SABY_EXPORT_SHEETS,normalizeSabyExportSelection,sameSabyExportSelection}
 import {setTimeout as sleep} from "node:timers/promises";
 export const SABY_EXPORT_UI=Object.freeze({
   additional:'[data-qa="AdditionalAction"]',
+  // V2 events 16/52: the vertical toolbar is mounted outside the
+  // contractorCard-dialog-Stack content in the live VPS layout.
+  additionalToolbar:'.controls-Toolbar > .controls-Toolbar_content.controls-Toolbar_content-vertical > [data-qa="AdditionalAction"][data-name="AdditionalAction"].controls-Toolbar__item',
   additionalButton:".controls-BaseButton.controls-Button_clickable",
   menuCaption:'.controls-Menu__content[title="Сохранить в файл"]',
   menu:'[templateforlog="ContractorCard/_toolbarActions/Actions/AdditionalAction/Menu"]',
@@ -137,29 +140,84 @@ async function unique(locator,code,timeout=4000){
   return found;
 }
 
+// An active verified card may have its toolbar rendered in a separate
+// sibling surface. This is not a generic page-wide button fallback.
+// Require the exact observed toolbar ancestry, a single visible action
+// across the page, the same canonical detail route, and a unique verified
+// card. Recheck before the click; never use first()/nth() for the action.
+export async function resolveSabyExportToolbar({page,card,timeout=4000,onDiagnostic=()=>{}}={}){
+  const wrappers=visible(page.locator(SABY_EXPORT_UI.additional));
+  const exact=visible(page.locator(SABY_EXPORT_UI.additionalToolbar));
+  const exactButtons=visible(exact.locator(SABY_EXPORT_UI.additionalButton));
+  const scoped=visible(card.locator(SABY_EXPORT_UI.additional));
+  const diagnose=async()=>({
+    page_wrappers:await wrappers.count(),
+    toolbar_wrappers:await exact.count(),
+    toolbar_buttons:await exactButtons.count(),
+    scoped_wrappers:await scoped.count(),
+    scoped_buttons:await visible(scoped.locator(SABY_EXPORT_UI.additionalButton)).count(),
+    cards:await card.count()
+  });
+  const until=Date.now()+timeout;
+  let d=await diagnose();
+  // Allow the toolbar to hydrate, but never choose a first candidate
+  // among duplicates or accept an unexpected toolbar structure.
+  while((d.page_wrappers===0||d.toolbar_wrappers===0||d.toolbar_buttons===0)&&
+    d.page_wrappers<=1&&d.toolbar_wrappers<=1&&d.toolbar_buttons<=1&&
+    d.cards===1&&Date.now()<until){
+    await sleep(100);d=await diagnose();
+  }
+  onDiagnostic({stage:"ui_toolbar",...d});
+  need(d.cards===1,"TOOLBAR_CARD_AMBIGUOUS");
+  need(d.page_wrappers===1&&d.toolbar_wrappers===1,"TOOLBAR_SCOPE_UNVERIFIED");
+  need(d.toolbar_buttons===1,"ADDITIONAL_BUTTON_UNVERIFIED");
+  need(d.scoped_wrappers<=1&&d.scoped_buttons<=1,"TOOLBAR_SCOPE_AMBIGUOUS");
+  return {button:exactButtons,scope:d.scoped_wrappers===1?"card":"verified_detail_toolbar",
+    assertUnique:async()=>{
+      const next=await diagnose();
+      need(next.cards===1&&next.page_wrappers===1&&next.toolbar_wrappers===1&&next.toolbar_buttons===1&&
+        next.scoped_wrappers===d.scoped_wrappers&&next.scoped_buttons===d.scoped_buttons,
+        "TOOLBAR_CHANGED");
+    }};
+}
+export function canonicalSabyExportDetailRoute(url){
+  try{
+    const u=new URL(String(url||""));
+    return u.origin==="https://profile.saby.ru"&&!u.username&&!u.password&&
+      u.pathname==="/page/contractor-info"&&!u.searchParams.has("v")&&
+      u.searchParams.getAll("id").length===1&&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(u.searchParams.get("id"))?
+      u.href:null;
+  }catch{return null;}
+}
+
 // Card scope and verifyOwner are supplied by the existing strict card
 // resolver. No search/navigation, no click on Save, no notification writes.
 // Fail closed on ambiguous actions or a changed card.
 export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,onDiagnostic=()=>{}}={}){
   need(page&&card&&typeof verifyOwner==="function"&&typeof onDiagnostic==="function","CONFIG");
+  // verifyOwner still performs the existing full INN/name/KPP check.
+  // Route continuity is additional to it, never a substitute.
   const owner=async phase=>{
     const verified=await verifyOwner()===true;
     onDiagnostic({stage:"ui_owner",phase,verified});
     need(verified,"OWNER_CHANGED");
   };
   await owner("before_menu");
+  const route=canonicalSabyExportDetailRoute(page.url());
+  need(route,"TOOLBAR_ROUTE");
+  const sameRoute=()=>need(canonicalSabyExportDetailRoute(page.url())===route,"TOOLBAR_ROUTE_CHANGED");
+  sameRoute();
   need(await visible(page.locator(SABY_EXPORT_UI.dialog)).count()===0,"DIALOG_ALREADY_OPEN");
   need(await visible(page.locator(SABY_EXPORT_UI.menu)).count()===0,"MENU_ALREADY_OPEN");
-  // The actual v2 operator click was on the visible BaseButton inside
-  // AdditionalAction, not the toolbar item's bounding-box center.
-  const wrapper=card.locator(SABY_EXPORT_UI.additional);
-  const buttons=wrapper.locator(SABY_EXPORT_UI.additionalButton);
-  onDiagnostic({stage:"ui_toolbar",page_wrappers:await visible(page.locator(SABY_EXPORT_UI.additional)).count(),
-    scoped_wrappers:await visible(wrapper).count(),scoped_buttons:await visible(buttons).count()});
-  const additional=await unique(buttons,"ADDITIONAL_BUTTON",timeout);
+  const toolbar=await resolveSabyExportToolbar({page,card,timeout,onDiagnostic});
   await owner("before_additional_click");
-  onDiagnostic({stage:"ui_click_additional"});
-  await additional.click({timeout});
+  sameRoute();
+  await toolbar.assertUnique();
+  sameRoute();
+  onDiagnostic({stage:"ui_click_additional",scope:toolbar.scope});
+  await toolbar.button.click({timeout});
+  sameRoute();
   const menu=await unique(page.locator(SABY_EXPORT_UI.menu),"MENU",timeout);
   onDiagnostic({stage:"ui_menu_open"});
   const items=()=>visible(menu.locator(SABY_EXPORT_UI.menuItem).filter({hasText:/^\s*Сохранить в файл\s*$/u}));
@@ -173,17 +231,20 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   if(itemCount===0){
     const expand=await unique(expanders(),"EXPAND",timeout);
     await owner("before_expand_click");
+    sameRoute();
     onDiagnostic({stage:"ui_click_expand"});
     await expand.click({timeout});
   }
   const item=await unique(items(),"MENU_ITEM",timeout);
   const caption=await unique(item.locator(SABY_EXPORT_UI.menuCaption),"MENU_CAPTION",timeout);
   await owner("before_menu_item_click");
+  sameRoute();
   onDiagnostic({stage:"ui_click_export_item"});
   await caption.click({timeout});
   const dialog=await unique(page.locator(SABY_EXPORT_UI.dialog),"DIALOG",timeout);
   onDiagnostic({stage:"ui_dialog_open"});
   await owner("after_dialog_open");
+  sameRoute();
   return dialog;
 }
 
