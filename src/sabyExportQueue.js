@@ -92,6 +92,7 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
     reserve(owner){return transact(s=>{
       need(!s.items.some(x=>["reserved","uncertain"].includes(x.state)),"RECONCILE_FIRST");
       need(s.items.filter(x=>active.has(x.state)).length<maxPending,"CAPACITY");
+      need(owner?.verified===true,"FRESH_OWNER_REQUIRED");
       const verified=ownerOf(owner);
       need(!s.items.some(x=>x.owner.inn===verified.inn),"DUPLICATE_OWNER");
       const at=now(),item=itemOf({id:idFactory(),state:"reserved",owner:verified,created_at:at,updated_at:at});
