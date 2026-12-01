@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import XLSX from "xlsx";
 import {parseSabyExportWorkbook,parseSabyExportXlsx,checkSabyExportZip,SABY_EXPORT_SHEETS} from "../src/sabyExportWorkbook.js";
+import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+import {createHash} from "node:crypto";
 
 const owner={inn:"7707083893",name:"ООО Альфа",kpp:"770101001",ogrn:"1027700132195"};
 const fleetHeader=["Категория","Марка","Модель","Год выпуска","VIN номер","Регион ГРЗ",
@@ -179,4 +181,54 @@ test("serialized XLSX with the real stale XML template dimension still reads all
   assert.equal(r.fleet.exported_rows,546);assert.equal(r.fleet.model_rows,481);
   assert.equal(r.fleet.year_rows,544);
   assert.deepEqual(r.fleet.publication_dates,{"2026-08-16":481,"2024-03-02":65});
+});
+
+test("reduced Saby workbook retains 35 template sheets; hidden header-only fleet does not block contacts or trigger a new export",async()=>{
+  // Actual selected-section files have 35 sheets, with either two
+  // visible sheets or just About when no fleet is exposed. Use entirely
+  // synthetic content, including nonempty ignored hidden sheets.
+  const b=fixture({hiddenFleet:true,emptyFleet:true,legacyExtras:true});
+  for(const entry of b.Workbook.Sheets)if(entry.name!=="О компании")entry.Hidden=1;
+  for(let i=b.SheetNames.length;i<35;i++){
+    const name="Шаблон "+i;
+    XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Поле"],["ignored"]]),name);
+    b.Workbook.Sheets.push({name,Hidden:1});
+  }
+  b.Sheets["Реквизиты"].B3.v="7702070139";
+  b.Sheets["Положение на рынке"].J3.v="999";
+  const bytes=XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
+  const read=XLSX.read(bytes,{type:"buffer",bookSheets:true});
+  assert.equal(read.SheetNames.length,35);
+  const observation=parseSabyExportXlsx(bytes,owner);
+  assert.equal(observation.identity.status,"matched_export");
+  assert.equal(observation.fleet.status,"unknown");
+  assert.equal(observation.fleet.sheet_status,"hidden");
+  assert.equal(observation.fleet.exported_rows,0);
+  assert.equal(observation.fleet.inventory,null);
+  assert.deepEqual(observation.contacts.phones,["74951234567","74951234568"]);
+  assert.equal(observation.financials.employees,12);
+  assert.equal(observation.financials.revenue,null);
+  const receipt=createHash("sha256").update("synthetic-no-fleet").digest("hex");
+  let submissions=0,persisted=[];
+  const result=await runSabyExportPipeline({
+    companies:[{inn:owner.inn,name:owner.name}],
+    adapter:{
+      openVerified:async()=>({...owner,verified:true,verified_at:"2026-12-01T10:00:00Z",
+        source_url:"https://profile.saby.ru/page/contractor-info?id=12345678-1234-1234-1234-123456789012"}),
+      prepareExport:async(_owner,request)=>request,
+      submit:async(_ticket,request)=>{submissions++;return {status:"submitted",receipt_key:receipt,selected_request:request};},
+      poll:async()=>({status:"ready",receipt_key:receipt}),
+      download:async()=>({receipt_key:receipt,bytes})
+    },
+    persistLedger:async()=>{},
+    persistObservation:async(_ticket,o)=>persisted.push(o),
+    wait:async()=>{}
+  });
+  assert.equal(result.stopped,null);
+  assert.equal(submissions,1);
+  assert.equal(persisted.length,1);
+  assert.equal(persisted[0].fleet.sheet_status,"hidden");
+  assert.equal(persisted[0].contacts.phones.length,2);
+  assert.equal(result.ledger.items[0].state,"parsed");
+  assert.deepEqual(result.unprocessed,[]);
 });

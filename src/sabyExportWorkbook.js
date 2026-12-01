@@ -165,7 +165,10 @@ function modelLabel(brand,model){
   return isSabyTruckVehicleLabel(label)?label:null;
 }
 function readFleet(sheet,expectedIndex,nowYear){
-  const out={status:"unknown",exported_rows:0,model_rows:0,year_rows:0,groups:[],
+  // Saby's reduced export keeps all template sheets in the XLSX package.
+  // Distinguish a hidden header-only template from an absent/empty sheet
+  // for diagnostics, without treating any of them as verified zero.
+  const out={status:"unknown",sheet_status:sheet.status,exported_rows:0,model_rows:0,year_rows:0,groups:[],
     publication_dates:{},invalid_dates:0,duplicate_vin_rows:0,inventory:null,partial:null};
   if(sheet.status!=="visible"){
     // Hidden templates may contain headers, not a proof of absence.

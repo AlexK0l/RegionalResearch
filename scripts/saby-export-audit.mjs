@@ -22,7 +22,7 @@ try{
     identity_status:r.identity.status,inn:r.identity.inn,kpp:r.identity.kpp,ogrn:r.identity.ogrn,
     contacts:{phone_rows:r.contacts.phone_rows,phones:r.contacts.phones.length,
       email_rows:r.contacts.email_rows,emails:r.contacts.emails.length},
-    financials:r.financials,fleet:{status:r.fleet.status,exported_rows:r.fleet.exported_rows,
+    financials:r.financials,fleet:{status:r.fleet.status,sheet_status:r.fleet.sheet_status,exported_rows:r.fleet.exported_rows,
       model_rows:r.fleet.model_rows,year_rows:r.fleet.year_rows,publication_dates:r.fleet.publication_dates,
       invalid_dates:r.fleet.invalid_dates,duplicate_vin_rows:r.fleet.duplicate_vin_rows,
       groups:r.fleet.groups.map(({category,count,model_rows,year_rows})=>({category,count,model_rows,year_rows}))},

@@ -6,9 +6,24 @@ The operator confirmed the licensed Profile Maximum UI can form two
 contractor workbooks independently, and explicitly limited new exports
 to ONLY **О компании** and **Автопарк компании**, in Excel/XLSX format.
 Do not select all sections, Реквизиты, Положение на рынке or Контракты.
-Only the two requested sheets are read, even if an old full-card file
-contains other sheets. The actual two-section file structure and live UI
-controls have not yet been observed and must be validated before rollout.
+Only the two requested sheets are read, even if a workbook contains other
+sheets. Two actual reduced exports were supplied and inspected independently
+with a read-only XLSX reader on 2026-12-01. Both contain 35 template sheets.
+The large-fleet example has visible About and Fleet sheets, 13 phone rows,
+10 email rows, 2922 employees, a rounded 37.3 billion RUB revenue banner and
+546 fleet rows. The no-fleet example has only About visible, one phone row,
+one email row, 9 employees, a rounded 25.1 million RUB banner, and a hidden
+Fleet sheet with only its headers. The operator confirms the latter has no
+fleet. The files retain stale template dimensions. No actual workbook,
+personal contact values or raw VINs are committed.
+
+A hidden header-only fleet is a valid export outcome. Persist the own
+contacts and financial candidates independently, record fleet sheet_status
+and unknown inventory, and do not resubmit solely because the sheet is
+hidden. A hidden sheet alone never proves zero for arbitrary companies.
+The two-section selection contract remains fixed until observed UI evidence
+establishes how Saby represents an unavailable Fleet checkbox. The parser
+does not require Fleet to be visible. Live UI controls remain unobserved.
 
 The earlier full-card exports showed stale template dimensions (A1:K2
 for 546 fleet rows), 481 records dated August 2026 and 65 dated March 2024,
@@ -60,14 +75,18 @@ server, database, dependency, production pipeline or checkpoint changes.
 
 ## Remaining live evidence and acceptance
 
-Obtain two original XLSX files made with precisely the requested two
-sections (one known large fleet and one without visible fleet), structural
-probe report, and approximate submit-to-ready/download timings. Verify the
-selected-only workbook still has the expected About owner fields and fleet
-headers, and that notifications expose stable new receipt identifiers.
-Do not assume the previous full-card shape is identical. If the reduced
-workbook omits critical evidence, stop or fall back to existing scoped
-collector rather than auto-selecting extra sections.
+The two original reduced XLSX files have now been received and structurally
+inspected: they retain the expected About fields and fleet headers. The
+synthetic regression covers the real 35-sheet, one-visible-sheet layout.
+The original files have not yet been run through the Node parser in this
+environment; acceptance requires that check as well.
+
+Still required: read-only structural probe report of the live export
+dialog (including availability/checked state of Fleet on the no-fleet
+card), notification receipt controls, and approximate submit-to-ready and
+download timings. Do not request the same workbook samples again. If the
+reduced workbook omits critical evidence, stop or fall back to the
+existing scoped collector rather than auto-selecting extra sections.
 
 A concrete visible UI adapter, real durable observation sink, Stage12
 integration, licensed limits confirmation and matched quality/time
