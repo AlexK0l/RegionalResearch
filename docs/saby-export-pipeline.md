@@ -159,3 +159,46 @@ Start live acceptance with one outstanding export and an isolated
 session; do not enable parallel submissions until fresh receipt
 correlation and two outstanding exports are demonstrated. Measure full
 wall time, not just report generation. Keep production 187 unchanged.
+
+## Isolated serial live adapter
+
+The exact V2 history opener was the visible notification header
+`controls-Header__caption` with title "Выгрузка: Экспорт сведений по
+контрагенту", within the ordinary notification popup (V2 events 67, 70).
+The V3 baseline and pending transition were independently re-read from
+the original diagnostic files. The history row may have zero geometry
+while its cells are visible. This implementation clicks the observed
+notification header, not a guessed toolbar/history control or URL.
+
+New `createSabySerialExportAdapter` uses the existing verified card
+resolver via the opt-in `openSabyExportCard` entry point. Production
+withSabyBrowser still defaults to acceptDownloads:false. Only the
+explicit smoke enables downloads. Require scoped owner and KPP, exact
+persisted selection, no existing matching notification, one Save click,
+a new incomplete row in the exclusive session, the SAME key becoming
+ready with an explicit report INN/legal name, and a single row-local
+Download action. Match the downloaded XLSX filename and then independently
+validate the workbook owner (INN/KPP/name) in the existing parser. No
+direct URL/private requests, raw files in the repo or replay of uncertain
+clicks. Exact ready-message owner format is intentionally strict and
+still needs live verification; the v3 probe only exposed owner aliases.
+
+The first run can lack the history baseline because the history control
+disappears. This is allowed only with an explicit smoke flag, one exclusive
+session and observation of an incomplete-to-ready row. This is experimental
+correlation, not production proof; no production data is written. Later
+requests use the remembered ready baseline. The adapter returns a receipt
+only after observing ready, so it is serialized, not a speed claim for
+parallel exports. The scheduler refuses maxPending>1 with this adapter.
+An interrupted live receipt cannot be resumed by this in-memory adapter:
+the ledger prevents replay and requires reconciliation.
+
+`scripts/saby-export-live-smoke.js` is an explicit Linux-only acceptance
+runner for the two already agreed sample companies. It requires the
+service to be stopped, operator confirmation of exclusive account use,
+a clean separate git checkout at the exact supplied commit, existing
+absolute profile dir, headed browser and a new private output directory.
+Ledger is atomically persisted before Save; count-only observations and
+a report are stored separately. No production SQLite, OpenAI or CRM
+writes. Do not retry an uncertain run or enable two pending exports.
+No live run has yet been performed. Existing source and tests require CI.

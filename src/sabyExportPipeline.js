@@ -21,6 +21,9 @@ export async function runSabyExportPipeline({
     Number.isInteger(maxIdlePolls)&&maxIdlePolls>=1&&maxIdlePolls<=600&&
     Number.isInteger(pollMs)&&pollMs>=250&&pollMs<=10000&&
     ["openVerified","prepareExport","submit","poll","download"].every(k=>typeof adapter?.[k]==="function"),"CONFIG");
+  // Concrete serial adapter is intentionally capped independently of
+  // the generic experimental two-slot scheduler.
+  need(adapter.maxPending===undefined||(Number.isInteger(adapter.maxPending)&&maxPending<=adapter.maxPending),"ADAPTER_CAPACITY");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
   need(plan.every(r=>r.inn.length===10&&r.name)&&
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");

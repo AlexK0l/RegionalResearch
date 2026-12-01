@@ -27,7 +27,7 @@ import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
 import {selectSabyInnCandidate,verifySabyPublicNameFallback,
-  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
+  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
   consolidateSabyResultRows} from "./sabySearchRows.js";
 import {auditSearchName} from "./sabyIdentityAudit.js";
@@ -165,7 +165,7 @@ export function sabyBrowserSettings(env = process.env) {
 let sessionQueue = Promise.resolve();
 // A persistent Chrome/Chromium user data directory cannot be opened by two
 // processes at once. This serializes overlapping regional studies in Node.
-export async function withSabyBrowser(task, {env = process.env, autoLogin = true} = {}) {
+export async function withSabyBrowser(task, {env = process.env, autoLogin = true, acceptDownloads = false} = {}) {
   let release;
   const predecessor = sessionQueue;
   sessionQueue = new Promise(resolve => { release = resolve; });
@@ -178,7 +178,7 @@ export async function withSabyBrowser(task, {env = process.env, autoLogin = true
       ...(process.env.REGIONALRESEARCH_MANAGED_SHUTDOWN==="true"?{handleSIGTERM:false,handleSIGINT:false}:{}),
       ...(settings.channel ? {channel:settings.channel} : {}),
       headless:settings.headless, viewport:{width:1440,height:920},
-      acceptDownloads:false,
+      acceptDownloads:acceptDownloads===true,
       timeout:30000
     });
     const page = context.pages()[0] || await context.newPage();
@@ -903,6 +903,44 @@ async function openCompany(page, row, settings, timing=null) {
 
 // Same bounded ancestor rule as the legacy locator loop, but one
 // synchronous DOM read instead of up to six Playwright round trips.
+// Explicitly experimental entry point, unused by collectSabyCompany and
+// Stage12. Reuse the production resolver rather than a new search path.
+// The export requires a stronger, independently observed KPP as well.
+export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()){
+  const inn=sabyInn(row?.inn),name=String(row?.name||"").trim();
+  if(inn.length!==10||!name)throw Error("SABY_EXPORT_OWNER_INPUT");
+  const opened=await openCompany(page,{"ИНН":inn,"Организация":name},settings);
+  const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
+  if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
+    !sabyNameMatches(name,opened.identity.name)||page.url()!==url)
+    throw Error("SABY_EXPORT_OWNER_UNVERIFIED");
+  const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
+  // The markup verifier binds the exact own INN/name and not a related
+  // company. Extract only a bounded labelled requisite pair in this root.
+  const read=async()=>{
+    if(page.url()!==url||await root.count()!==1)return null;
+    const assessment=await verifySabyCard(page,inn,name,{markupFirst:true});
+    if(!assessment.ok||assessment.proof!=="scoped_markup"||page.url()!==url)return null;
+    const text=await root.innerText({timeout:3000});
+    if(text.length>135000)return null;
+    const pair=recoverSabyDetailRequisitePair(text,inn);
+    // When the existing registered-identity path independently verified
+    // KPP, allow it only if the current scoped markup still matches and
+    // the local pair extractor did not report contradictory evidence.
+    const accepted=String(opened.identity.kpp||"");
+    const kpp=pair.kpp||(["no_scoped_inn_kpp","audit_section_ambiguous"].includes(pair.reason)&&/^\d{9}$/.test(accepted)?accepted:"");
+    if(!/^\d{9}$/.test(kpp)||accepted&&kpp!==accepted||page.url()!==url)return null;
+    return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
+  };
+  const owner=await read();
+  if(!owner)throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
+  return {owner,root,verifyOwner:async()=>{
+    const current=await read().catch(()=>null);
+    return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
+      current.source_url===owner.source_url&&sabyNameMatches(owner.name,current.name));
+  }};
+}
+
 export function readSabyContactAncestorText(heading){
   let node=heading,text="";
   for(let i=0;i<6;i++){
