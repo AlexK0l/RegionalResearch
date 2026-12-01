@@ -319,7 +319,7 @@ export async function collectSabyFleetTree(page,{
   expected,originalUrl,wait=ms=>new Promise(r=>setTimeout(r,ms)),
   now=()=>Date.now(),maxClicks=20,maxMs=175000,
   maxPolls=14,pollMs=300,read=readSabyFleetTree,initialSnapshot=null,category="Грузовые",
-  revealFooter=revealSabyFleetFooter
+  revealFooter=revealSabyFleetFooter,reuseGrowthSnapshot=false
 }={}){
   let samples=0,clicks=0,scrollMoves=0,rows=[],groupKey=null,status="incomplete",
     reason="invalid_setup",footerState,rowIssue,rowIndex,observedRows;
@@ -356,13 +356,25 @@ export async function collectSabyFleetTree(page,{
   const limit=Math.min(MAX_FLEET_TREE_CLICKS,Math.max(1,
     Number.isFinite(maxClicks)?Math.floor(maxClicks):20));
   const polls=Math.min(25,Math.max(1,Math.floor(maxPolls)));
+  // A validated post-click growth sample is also the current
+  // pre-action observation for the immediately following iteration.
+  // Never reuse a seed, a failed/empty sample, a passive footer result
+  // or a final full-sized sample. The live exact footer locator and
+  // route guard are still mandatory before every click.
+  let growthSnapshot=null;
   for(let round=0;round<=limit;round++){
     if(!sameCompany()){reason="wrong_company";break;}
     if(now()>=deadline){reason="time_limit";break;}
-    const raw=await read(page,{expected,category});samples++;
-    const verified=validateSabyFleetTreeSnapshot(raw,{
-      expected,previousRows:rows,previousGroupKey:groupKey,category
-    });
+    let raw,verified;
+    if(growthSnapshot){
+      ({raw,verified}=growthSnapshot);
+      growthSnapshot=null;
+    }else{
+      raw=await read(page,{expected,category});samples++;
+      verified=validateSabyFleetTreeSnapshot(raw,{
+        expected,previousRows:rows,previousGroupKey:groupKey,category
+      });
+    }
     if(!sameCompany()){reason="wrong_company";break;}
     if(verified.status!=="valid"){noteInvalid(verified,raw);break;}
     rows=verified.rows;groupKey=verified.groupKey;footerState=verified.footerState;
@@ -428,6 +440,10 @@ export async function collectSabyFleetTree(page,{
       footerState=checked.footerState;
       if(checked.rows.length>rows.length||(passiveFooter&&checked.hasMore)){
         rows=checked.rows;
+        if(reuseGrowthSnapshot&&!passiveFooter&&checked.hasMore&&
+           checked.rows.length<expected&&checked.footerKey===sabyFleetTreeFooterKey(groupKey)){
+          growthSnapshot={raw:update,verified:checked};
+        }
         grown=true;break;
       }
     }
