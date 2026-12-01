@@ -1820,7 +1820,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
       needsRevenue:!optimized||sabyFinancialGaps(row).revenue,
-      needsEmployees:!optimized||sabyFinancialGaps(row).employees
+      needsEmployees:!optimized||sabyFinancialGaps(row).employees,
+      employeeOnlyRetry:fullCard&&sections.evidenceRetry===true&&
+        sections.employeeOnlyRetry===true&&compareSabyVerifiedFleetDetail(
+          row?.__evidence?.saby?.source_url,verifiedRoute).ok&&
+        !(row?.__evidence?.saby?.kpp&&identity.kpp&&row.__evidence.saby.kpp!==identity.kpp)
     });
   });
   // New production contact visits read contacts FIRST, then only visible
@@ -1953,6 +1957,12 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
           retryPriorPartial:sections?.retryPass===true?priorPartial:null,
+          retryCurrentPartial:sections?.evidenceRetry===true&&sections.retryPass===true&&
+            typeof sections.partialRetryObservedAt==="string"&&
+            priorPartial?.groups.length>0&&
+            priorPartial.groups.every(g=>g.observed_at===sections.partialRetryObservedAt)&&
+            !(row?.__evidence?.saby?.kpp&&identity.kpp&&row.__evidence.saby.kpp!==identity.kpp),
+          reuseGrowthSnapshot:fullCard&&sections?.evidenceRetry===true,
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
