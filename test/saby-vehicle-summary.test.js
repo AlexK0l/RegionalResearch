@@ -644,6 +644,10 @@ test("exact same-index retry never exports historical rows as fresh; recoverable
     }else if(mode==="changed_index"){
       assert.deepEqual(visited,["Автобусы","Грузовые"]);
       assert.equal(r.fleet,null);assert.equal(r.partial.groups[0].count,4);
+    }else if(mode==="window"){
+      assert.deepEqual(visited,["Автобусы","Грузовые"]);
+      assert.equal(r.fleet,null);assert.equal(r.partial.groups[0].count,3);
+      assert.equal(diag.some(d=>d.reason==="retry_prior_groups_preserved"),false);
     }else{
       assert.ok(visited.includes("Грузовые"));assert.equal(r.fleet.count,5);
     }
