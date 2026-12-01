@@ -64,14 +64,17 @@ async function visibleCandidates(page, selector) {
   const result=[];
   for(let i=0;i<count;i++) {
     const field=locator.nth(i);
-    if(!await field.isVisible().catch(()=>false))continue;
-    if(typeof field.isEnabled==="function" &&
-       !await field.isEnabled().catch(()=>false))continue;
-    // A visible, enabled but readonly Wasaby input is not actionable.
-    if(typeof field.isEditable==="function" &&
-       !await field.isEditable().catch(()=>false))continue;
-    const meta=await detailsOf(field);
-    if(meta.safe)result.push({field,meta});
+    // These are independent read-only checks on the same locator.
+    // Avoid serial browser round trips; retain all four original
+    // requirements and the mandatory fresh lookup before fill/Enter.
+    // No batching of user actions and no weakening of field selection.
+    const [visible,enabled,editable,meta]=await Promise.all([
+      field.isVisible().catch(()=>false),
+      typeof field.isEnabled==="function"?field.isEnabled().catch(()=>false):true,
+      typeof field.isEditable==="function"?field.isEditable().catch(()=>false):true,
+      detailsOf(field)
+    ]);
+    if(visible&&enabled&&editable&&meta.safe)result.push({field,meta});
   }
   return result;
 }
