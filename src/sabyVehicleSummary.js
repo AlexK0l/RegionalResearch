@@ -143,13 +143,13 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   originalUrl,readTree=readSabyFleetTree,collectTree=collectSabyFleetTree,
   wait=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now(),
   deadline=now()+175000,onDiagnostic,
-  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[]
+  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[],deferPriorGroup=null
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
-  const footerRecovery=new Set();
+  const footerRecovery=new Set(),finalReports=new Map();
   const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
@@ -167,6 +167,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     "truck_count_mismatch","invalid_group_key","footer_ambiguous","invalid_setup"]);
   const report=(g,reason,tree=null)=>{
     const safe=safeSabyFleetTreeReport(tree||{reason,expected:g.count,same_company:same()});
+    finalReports.set(g,safe);
     notify(onDiagnostic,{reason:"category_collection",category:g.category,
       expected:g.count,seed_polls:polls.get(g),
       work_ms:Math.max(0,Math.round(spent.get(g))),
@@ -208,6 +209,11 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     let active=false;
     for(const g of [...todo]){
       if(!same()||now()>=deadline)break;
+      if(deferPriorGroup?.(g,todo,finalReports)===true){
+        todo.delete(g);active=true;
+        notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:1,vehicles:g.count});
+        continue;
+      }
       polls.set(g,polls.get(g)+1);
       let x;
       const readStarted=now();
@@ -553,54 +559,25 @@ export async function collectSabyVehicleInventory(page,{
       // No category polls against a drawer that never appeared. Keep
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();
-      const collect=groups=>collectSabyPendingVehicleGroups(page,groups,{
-        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
+      const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
+      const deferPriorGroup=selectiveRetry?(g,todo,reports)=>{
+        if(!delayed.includes(g)||unknown.some(x=>todo.has(x)))return false;
+        const unresolved=unknown.filter(x=>!x.vehicles);
+        // The original shared-window order/recovery remains unchanged.
+        // Never skip when an unresolved category may still mount or
+        // gain rows after another group is released.
+        if(!unresolved.length||!unresolved.every(x=>{
+          const f=reports.get(x);
+          return f?.reason==="invalid_model"&&f.observed_rows===x.count&&f.same_company===true;
+        }))return false;
+        return !s.groups.some(x=>Array.isArray(x.vehicles)&&oldGroups.some(old=>
+          old.category===x.category&&multiset(old)!==multiset(x)));
+      }:null;
+      const safe=await collectSabyPendingVehicleGroups(page,pending,{
+        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,deferPriorGroup,
         completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
       });
-      if(selectiveRetry){
-        const failures=new Map();
-        const collectUnknown=groups=>collectSabyPendingVehicleGroups(page,groups,{
-          originalUrl,readTree,collectTree,wait,now,deadline,
-          completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles)),
-          onDiagnostic:diagnostic=>{
-            if(diagnostic.reason==="category_collection")failures.set(diagnostic.category,diagnostic);
-            notify(onDiagnostic,diagnostic);
-          }
-        });
-        if(!await collectUnknown(unknown)||!same())return missing;
-        // A new contradiction in a formerly complete summary group
-        // disables postponement. Without all missing groups the result
-        // cannot become a fresh whole fleet even after rereading the old
-        // categories. Keep old evidence dated via the normal merge.
-        const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
-        const contradiction=s.groups.some(g=>Array.isArray(g.vehicles)&&
-          oldGroups.some(old=>old.category===g.category&&multiset(old)!==multiset(g)));
-        const unresolved=unknown.filter(g=>!g.vehicles);
-        // Missing footer, lazy mounting and shared-window failures can
-        // still be repaired by collecting/releasing a previously known
-        // group. Only the complete-sized, invalid-model case rules out
-        // a fresh whole inventory in this observation without guessing.
-        const terminal=unresolved.length>0&&unresolved.every(g=>{
-          const failure=failures.get(g.category);
-          return failure?.tree_reason==="invalid_model"&&failure.observed_rows===g.count;
-        });
-        if(terminal&&!contradiction){
-          notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:delayed.length,
-            vehicles:delayed.reduce((n,g)=>n+g.count,0)});
-          return outcome();
-        }
-        // Full fresh verification remains attainable if missing groups
-        // were recovered. Share the original one-card deadline.
-        // Re-run the still unresolved groups alongside postponed ones
-        // only if there was a potentially recoverable window/mount issue.
-        // Do not re-paginate a deterministically invalid full-sized group.
-        const remaining=[...unresolved.filter(g=>{
-          const f=failures.get(g.category);
-          return !(f?.tree_reason==="invalid_model"&&f.observed_rows===g.count);
-        }),...delayed];
-        return await collect(remaining)?outcome():missing;
-      }
-      return await collect(pending)?outcome():missing;
+      return safe?outcome():missing;
     }
     const caption=page.locator('.controls-StackTemplate-content .controls-StackTemplate__caption [title="Автопарк"]');
     const n=await caption.count();
