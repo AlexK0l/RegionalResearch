@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
-  selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
+  selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
+  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
 const title="Выгрузка: Экспорт сведений по контрагенту";
@@ -44,4 +45,56 @@ test("exclusive session and serial capacity are mandatory before any browser act
   assert.equal(adapter.maxPending,1);
   await assert.rejects(runSabyExportPipeline({companies:[owner],adapter,persistLedger:async()=>{},persistObservation:async()=>{}}),/ADAPTER_CAPACITY/);
   assert.equal(opened,0);
+});
+
+test("old notification state is classified from the actual V2 success/secondary classes and ready message",()=>{
+  assert.equal(classifySabyExportNotice({header_count:1,success:true,secondary:false,ready_message:true}),"ready");
+  assert.equal(classifySabyExportNotice({header_count:1,success:false,secondary:true,ready_message:false}),"pending");
+  for(const e of [
+    {header_count:0,success:true,secondary:false,ready_message:true},
+    {header_count:2,success:true,secondary:false,ready_message:true},
+    {header_count:1,success:true,secondary:true,ready_message:true},
+    {header_count:1,success:true,secondary:false,ready_message:false},
+    {header_count:1,success:false,secondary:true,ready_message:true}
+  ])assert.equal(classifySabyExportNotice(e),"unknown");
+});
+test("virtualized preexisting pending receipt cannot disappear into a clean baseline",()=>{
+  const base=projectSabySerialHistory([old,pending],owner);
+  const clipped=projectSabySerialHistory([old],owner);
+  const known=mergeSabySerialBaseline(base,clipped);
+  assert.equal(known.length,2);
+  assert.equal(readySabySerialBaseline(known,clipped),false);
+  const done=projectSabySerialHistory([ready,old],owner);
+  const all=mergeSabySerialBaseline(known,done);
+  assert.equal(readySabySerialBaseline(all,done),true);
+  assert.equal(selectSabySerialPending(all,base),null);
+  assert.throws(()=>mergeSabySerialBaseline(all,base),/BASELINE_REGRESSION/);
+  assert.throws(()=>mergeSabySerialBaseline(clipped,projectSabySerialHistory([{...old,key:"other"}],owner)),/BASELINE_DISCONTINUITY/);
+});
+test("preexisting history waits for stable positive ready state without any export operations",async()=>{
+  const snapshots=[
+    [],
+    projectSabySerialHistory([old,pending],owner),
+    projectSabySerialHistory([old],owner),
+    projectSabySerialHistory([old,ready],owner),
+    projectSabySerialHistory([old],owner)
+  ];
+  const events=[];
+  let reads=0;
+  const baseline=await collectSabySerialBaseline({
+    read:async()=>snapshots[Math.min(reads++,snapshots.length-1)],
+    timeout:10000,wait:async()=>{},onDiagnostic:e=>events.push(e)
+  });
+  assert.equal(reads,5);
+  assert.equal(baseline.length,2);
+  assert.equal(baseline.every(r=>r.ready),true);
+  assert.equal(events.at(-1).stable,true);
+  assert.equal(events[2].pending,1);
+  assert.ok(!JSON.stringify(events).includes("receipt_key"));
+  let count=0;
+  await assert.rejects(collectSabySerialBaseline({
+    read:async()=>{count++;return projectSabySerialHistory([old,pending],owner);},
+    timeout:10000,wait:async()=>{}
+  }),/BASELINE_UNRESOLVED/);
+  assert.ok(count<=120);
 });

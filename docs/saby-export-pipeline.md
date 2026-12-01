@@ -236,3 +236,31 @@ are unchanged. Errors from all adapter operations are reported as
 allowlisted machine codes or generic timeout/redacted failure, not raw
 Playwright logs. The exact live cause remains unconfirmed until the
 next instrumented run. No automatic replay.
+
+## Reconcile a preexisting notification before the first export
+
+The ff9cc55 live VPS run verified the exact company and KPP in 22.220 s,
+then failed with SABY_EXPORT_SERIAL_PREEXISTING_NOTIFICATION before any
+toolbar click, reservation or Save. No export was sent; production 187
+and all three services were restored. This is a persistent UI notification,
+not evidence of a failed checkbox.
+
+The original V2 trace events 53, 65 and 68 show the success notification,
+its ready message, exact header and `controls-stack-Button__close`
+with title "Закрыть"; events 68–75 show the history's distinct close
+button within `controls-StackTemplate__rightPanel`. V3's initial history
+shows 11 ready export rows and other unrelated operations. Use the existing
+notification as an ordinary entry point to capture an OLD history baseline,
+not as the new request. Require a recognized success/pending visual state,
+capture two consecutive ready snapshots, retain all observed old keys
+including any temporarily virtualized incomplete row, and close history
+through its observed scoped Close control. A pending notification is never
+closed. A remaining positively completed notification can be dismissed
+through its own observed Close button only after the history has settled.
+Require a quiet zero-notification state before selection and before Save.
+Do not reuse any known old receipt. No new export is sent by reconciliation.
+If old pending rows never become positively ready or the UI changes,
+stop safely. Added bounded state/timing diagnostics for the actual Save
+and receipt transition as well. This is still experimental serial
+acceptance, not proof of an exhaustive server-side history or parallel
+export safety.

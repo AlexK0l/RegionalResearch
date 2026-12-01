@@ -11,6 +11,9 @@ import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPoli
 import {checkSabyExportZip} from "./sabyExportWorkbook.js";
 
 const TITLE="Выгрузка: Экспорт сведений по контрагенту";
+const HEADER='.controls-Header__caption[title="Выгрузка: Экспорт сведений по контрагенту"]';
+const CLOSE='[data-qa="controls-stack-Button__close"][title="Закрыть"]';
+const HISTORY_CLOSE='[data-qa="controls-StackTemplate__rightPanel"] '+CLOSE;
 const MAX_FILE=32*1024*1024;
 const hash=value=>createHash("sha256").update("saby-export-history-v1\0"+value).digest("hex");
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SERIAL_"+code);};
@@ -80,10 +83,72 @@ export function inspectSabySerialReady(rows,key){
   return r.pending&&!r.ready?"pending":r.ready&&r.owner_matched===true?"ready":"ambiguous";
 }
 
+// Keep every observed old receipt across virtualized history snapshots.
+// An incomplete old row cannot become "cleared" merely by disappearing
+// from the viewport. Only a positive READY observation clears that key.
+// The optional previous completed baseline is also retained.
+export function mergeSabySerialBaseline(previous,current){
+  need(Array.isArray(previous)&&Array.isArray(current)&&previous.length<=1000&&current.length<=250,"BASELINE_SIZE");
+  const valid=r=>/^[a-f0-9]{64}$/.test(r?.receipt_key||"")&&
+    ((r.ready===true&&r.pending===false)||(r.ready===false&&r.pending===true));
+  need(previous.every(valid)&&current.every(valid),"BASELINE_STATUS");
+  const map=new Map(previous.map(r=>[r.receipt_key,r]));
+  need(map.size===previous.length&&new Set(current.map(r=>r.receipt_key)).size===current.length,"BASELINE_DUPLICATE");
+  if(previous.length&&current.length)
+    need(current.some(r=>map.has(r.receipt_key)),"BASELINE_DISCONTINUITY");
+  for(const row of current){
+    const old=map.get(row.receipt_key);
+    need(!(old?.ready===true&&row.pending===true),"BASELINE_REGRESSION");
+    map.set(row.receipt_key,{...row,owner_matched:false});
+  }
+  need(map.size<=1000,"BASELINE_SIZE");
+  return [...map.values()];
+}
+export function readySabySerialBaseline(entries,current){
+  return Array.isArray(entries)&&entries.length>0&&Array.isArray(current)&&current.length>0&&
+    entries.every(r=>r.ready===true&&r.pending===false)&&current.every(r=>r.ready===true&&r.pending===false)&&
+    current.every(r=>entries.some(x=>x.receipt_key===r.receipt_key));
+}
+export function classifySabyExportNotice(evidence){
+  if(evidence?.header_count!==1||evidence?.success===evidence?.secondary||
+    typeof evidence?.ready_message!=="boolean")return "unknown";
+  if(evidence.success===true&&evidence.ready_message===true)return "ready";
+  if(evidence.secondary===true&&evidence.ready_message===false)return "pending";
+  return "unknown";
+}
+
+// The reconciler is independently testable with a read-only history
+// driver. No Save/Download operation is exposed to it. Require two
+// consecutive nonempty ready snapshots and never forget an old pending
+// key when the virtualized viewport changes.
+export async function collectSabySerialBaseline({read,previous=[],timeout=12000,wait=sleep,onDiagnostic=()=>{}}={}){
+  need(typeof read==="function"&&typeof wait==="function"&&typeof onDiagnostic==="function"&&
+    Number.isInteger(timeout)&&timeout>=100&&timeout<=90000,"BASELINE_CONFIG");
+  let known=previous,streak=0,reads=0;
+  const until=Date.now()+timeout;
+  do{
+    const rows=await read();
+    known=mergeSabySerialBaseline(known,rows);
+    const ready=readySabySerialBaseline(known,rows);
+    streak=ready?streak+1:0;
+    onDiagnostic({stage:"baseline_state",visible_exports:rows.length,
+      known_exports:known.length,pending:known.filter(r=>r.pending).length,
+      ready:known.filter(r=>r.ready).length,stable:streak>=2});
+    if(streak>=2)return known;
+    if(++reads>=120||Date.now()>=until)break;
+    await wait(250);
+  }while(Date.now()<until);
+  throw Error("SABY_EXPORT_SERIAL_BASELINE_UNRESOLVED");
+}
+
 async function one(locator,code,timeout){
   const matches=visible(locator);
-  await matches.first().waitFor({state:"visible",timeout});
-  need(await matches.count()===1,code);
+  try{await matches.first().waitFor({state:"visible",timeout});}
+  catch(error){
+    if(error?.name==="TimeoutError")throw Error("SABY_EXPORT_SERIAL_"+code+"_WAIT_TIMEOUT");
+    throw error;
+  }
+  need(await matches.count()===1,code+"_AMBIGUOUS");
   return matches;
 }
 
@@ -159,30 +224,92 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
   const origin=()=>need(isSabyProfileUrl(page.url()),"ORIGIN");
-  const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(".controls-Header__caption").filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
+  const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(HEADER).filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
+  const histories=()=>visible(page.locator(UI.history));
+  const noticeEvidence=async()=>{
+    return toasts().evaluateAll((els,header)=>{
+      const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+        return r.width>0&&r.height>0&&s.display!=="none"&&!["hidden","collapse"].includes(s.visibility)&&s.opacity!=="0";};
+      const text=e=>String(e?.textContent||"").replace(/\s+/gu," ").trim();
+      return els.map(el=>({
+        header_count:[...el.querySelectorAll(header)].filter(e=>show(e)&&text(e)==="Выгрузка: Экспорт сведений по контрагенту").length,
+        success:el.classList.contains("controls-Notification__success"),
+        secondary:el.classList.contains("controls-Notification__secondary"),
+        ready_message:[...el.querySelectorAll("span,div")].some(e=>show(e)&&/^Сформирована печатная форма /u.test(text(e))&&/Сведения по контрагенту/u.test(text(e)))
+      }));
+    },HEADER);
+  };
+  const captureAndCloseHistory=async(owner,onDiagnostic)=>{
+    origin();
+    const history=await one(page.locator(UI.history),"BASELINE_HISTORY",uiTimeout);
+    lastHistory=await collectSabySerialBaseline({
+      previous:lastHistory||[],timeout:Math.min(receiptTimeout,20000),onDiagnostic,
+      read:async()=>{origin();return (await readHistory(page,owner,uiTimeout)).entries;}
+    });
+    const close=await one(history.locator(HISTORY_CLOSE),"HISTORY_CLOSE",uiTimeout);
+    origin();await close.click({timeout:uiTimeout});
+    await histories().waitFor({state:"hidden",timeout:uiTimeout});
+    origin();need(await histories().count()===0,"HISTORY_NOT_CLOSED");
+    onDiagnostic({stage:"baseline_history_closed",known_exports:lastHistory.length});
+  };
+  // PREEXISTING_NOTIFICATION is not a new export. Use its observed header
+  // to establish the old history BEFORE Save. Do not treat it as a new
+  // receipt or close a still-running job. Only dismiss a positively
+  // completed notification using the exact observed local Close control.
+  const reconcileOldNotifications=async(owner,onDiagnostic)=>{
+    origin();
+    const hcount=await histories().count();
+    need(hcount<=1,"HISTORY_AMBIGUOUS");
+    if(hcount===1)await captureAndCloseHistory(owner,onDiagnostic);
+    const initial=await noticeEvidence();
+    onDiagnostic({stage:"old_notifications",count:initial.length,
+      states:initial.slice(0,8).map(classifySabyExportNotice),baseline_known:lastHistory!==null});
+    if(initial.length===0)return;
+    need(initial.length===1,"OLD_NOTIFICATION_AMBIGUOUS");
+    need(classifySabyExportNotice(initial[0])!=="unknown","OLD_NOTIFICATION_STATE_UNKNOWN");
+    const toast=await one(toasts(),"OLD_NOTIFICATION",uiTimeout);
+    const header=await one(toast.locator(HEADER),"OLD_NOTIFICATION_HEADER",uiTimeout);
+    origin();await header.click({timeout:uiTimeout});
+    await captureAndCloseHistory(owner,onDiagnostic);
+    // Opening history usually removes the toast naturally. If it stays,
+    // a pending/unknown toast must not be closed. Re-read state and wait
+    // for a completed state within a bounded quiet window.
+    const until=Date.now()+Math.min(receiptTimeout,15000);
+    let zero=0,closed=false;
+    do{
+      origin();
+      const notices=await noticeEvidence();
+      const states=notices.slice(0,8).map(classifySabyExportNotice);
+      need(notices.length<=1,"OLD_NOTIFICATION_AMBIGUOUS");
+      if(notices.length===0){
+        if(++zero>=2){onDiagnostic({stage:"old_notifications_cleared",known_exports:lastHistory.length});return;}
+      }else{
+        zero=0;
+        need(states[0]!=="unknown","OLD_NOTIFICATION_STATE_UNKNOWN");
+        if(states[0]==="ready"&&!closed){
+          const complete=toasts().and(page.locator(UI.toast+".controls-Notification__success"));
+          const button=await one(complete.locator(CLOSE),"OLD_NOTIFICATION_CLOSE",uiTimeout);
+          const again=await noticeEvidence();
+          need(again.length===1&&classifySabyExportNotice(again[0])==="ready","OLD_NOTIFICATION_CHANGED");
+          origin();await button.click({timeout:uiTimeout});closed=true;
+          onDiagnostic({stage:"old_notification_closed"});
+        }
+      }
+      await sleep(250);
+    }while(Date.now()<until);
+    throw Error("SABY_EXPORT_SERIAL_OLD_NOTIFICATION_NOT_CLEARED");
+  };
   const guard=async()=>{origin();need(card&&await card.verifyOwner()===true,"OWNER_CHANGED");};
   const expectTicket=t=>need(active&&active.id===t?.id&&active.key===t.receipt_key&&sameOwner(active.owner,t.owner),"TICKET");
   const adapter={
     maxPending:1,
     async openVerified(row){
       need(!poisoned&&!active,"ACTIVE_OR_UNCERTAIN");
-      // Capture the current ordinary history if open, then explicitly
-      // dismiss it before searching another company. A history popup
-      // that does not respond to Escape blocks rather than intercepting
-      // a subsequent card/search click. No guessed close selector.
-      origin();
-      const histories=visible(page.locator(UI.history));
-      const openCount=await histories.count();
-      need(openCount<=1,"HISTORY_AMBIGUOUS");
-      if(openCount===1){
-        const {entries}=await readHistory(page,row,uiTimeout);
-        need(entries.length>0&&entries.every(x=>x.ready),"BASELINE_PENDING");
-        lastHistory=entries;
-        await page.keyboard.press("Escape");
-        await histories.waitFor({state:"hidden",timeout:uiTimeout});
-        origin();
-        need(await histories.count()===0,"HISTORY_NOT_CLOSED");
-      }
+      // Reconcile visible old history before navigation. The same check
+      // runs again after verified-card hydration, since Saby can restore
+      // a persistent notification only after the card opens.
+      const prior=performance.now();
+      await reconcileOldNotifications(row,e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-prior)}));
       const started=performance.now();card=await openVerifiedCard(row);prepared=null;
       const o=card?.owner;
       need(o?.verified===true&&sabyInn(o.inn)===row.inn&&sabyNameMatches(row.name,o.name)&&
@@ -191,13 +318,18 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     },
     async prepareExport(owner,request){
       need(!active&&!poisoned&&card&&sameOwner(owner,card.owner)&&matchesSabyExportRequest(request),"PREPARE");
-      need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
       await guard();
-      need(await toasts().count()===0,"PREEXISTING_NOTIFICATION");
       const started=performance.now();
       const onDiagnostic=e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-started)});
+      await reconcileOldNotifications(owner,onDiagnostic);
+      need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
+      await guard();
+      need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
       const dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
       const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
+      // A late notification may have been restored during dialog
+      // hydration. Stop before reservation, not after Save.
+      need(await toasts().count()===0&&await histories().count()===0,"LATE_PREEXISTING_NOTIFICATION");
       prepared={dialog,selection};emit("prepare",started);return structuredClone(selection);
     },
     async submit(ticket,request){
@@ -208,21 +340,35 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // Set poisoned before the click: any uncertain result forbids replay.
       await guard();
       const save=await one(dialog.locator(UI.save).filter({hasText:/^\s*Сохранить\s*$/u}),"SAVE",uiTimeout);
-      need(await toasts().count()===0,"PREEXISTING_NOTIFICATION");
+      need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
       need(sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(dialog)),request),"SELECTION_CHANGED");
-      await guard();poisoned=true;prepared=null;
+      await guard();
+      need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
+      poisoned=true;prepared=null;
       const started=performance.now();
+      const diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
+      diag("save_click_start");
       await save.click({timeout:uiTimeout});
+      diag("save_click_returned");
       const toast=await one(toasts(),"NEW_NOTIFICATION",uiTimeout);
-      const header=await one(toast.locator('.controls-Header__caption[title="Выгрузка: Экспорт сведений по контрагенту"]'),"NOTIFICATION_HEADER",uiTimeout);
+      const header=await one(toast.locator(HEADER),"NOTIFICATION_HEADER",uiTimeout);
+      diag("new_notification_seen");
       origin();await header.click({timeout:uiTimeout});
+      diag("new_history_open_requested");
       const until=Date.now()+receiptTimeout;
-      let key=null;
+      let key=null,lastState="";
       while(Date.now()<until){
         origin();
         const {entries}=await readHistory(page,ticket.owner,uiTimeout);
+        const info={visible_exports:entries.length,pending:entries.filter(r=>r.pending).length,
+          ready:entries.filter(r=>r.ready).length,owner_ready:entries.filter(r=>r.owner_matched).length,
+          baseline_overlap:lastHistory===null?null:entries.filter(r=>lastHistory.some(x=>x.receipt_key===r.receipt_key)).length,
+          candidate_seen:key!==null,candidate_visible:key!==null&&entries.some(r=>r.receipt_key===key)};
+        const state=JSON.stringify(info);
+        if(state!==lastState){diag("receipt_history_state",info);lastState=state;}
         if(!key){
           key=selectSabySerialPending(lastHistory,entries,{allowNoBaseline:first&&allowFirstUnbaselinedSmoke});
+          if(key)diag("new_pending_receipt_seen");
           // An already-ready unknown row is never accepted as a fresh receipt.
           // Wait for grid hydration only; do not send another Save.
         }else{
@@ -230,7 +376,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           need(state!=="ambiguous","RECEIPT_OR_OWNER_AMBIGUOUS");
           if(state==="ready"){
             active={id:ticket.id,key,owner:structuredClone(ticket.owner)};
-            lastHistory=entries;first=false;poisoned=false;
+            lastHistory=mergeSabySerialBaseline(lastHistory||[],entries);first=false;poisoned=false;
             emit("save_to_ready",started);
             return {status:"submitted",receipt_key:key,selected_request:structuredClone(request)};
           }
