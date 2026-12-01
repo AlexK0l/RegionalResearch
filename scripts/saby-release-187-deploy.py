@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -28,6 +29,11 @@ SERVICE = "regionalresearch.service"
 PROMO = "promoeditor.service"
 X11 = "regionalresearch-saby-xvfb.service"
 MIB = 1024 * 1024
+# This is the independently verified backup created by the previous
+# rolled-back installation attempt. Reuse it only after matching the
+# recorded SHA and the entire current logical checkpoint/queue state.
+PRIOR_BACKUP = Path("/var/backups/regionalresearch/release-187-20261201-081421-199273")
+PRIOR_SHA = "937a4c6c31fcb7a840aa88c84b616e8868028060bd6d95fd8a5b9929989c4936"
 CHANGED = {
     "src/sabyBrowser.js", "src/sabyContactDisclosure.js",
     "src/sabyFinancials.js", "src/sabyFleetFooterRecovery.js",
@@ -165,7 +171,9 @@ need(q.queue?.active===0&&q.queue?.pending===0&&Array.isArray(q.jobs)&&
   q.jobs.every(j=>['completed','failed','cancelled','interrupted'].includes(j.state)));
 const jobs=q.jobs.map(j=>[String(j.id??j.job_id??j.jobId??''),j.state]);
 jobs.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-console.log(JSON.stringify({jobs,active:q.queue.active,pending:q.queue.pending}));
+const pipeline_version=Math.max(1,Number(process.env.PIPELINE_VERSION||1));
+need(Number.isSafeInteger(pipeline_version));
+console.log(JSON.stringify({jobs,active:q.queue.active,pending:q.queue.pending,pipeline_version}));
 """
     r = subprocess.run([os.readlink(proc / "exe"), "--env-file=" + str(ROOT / ".env"),
                         "--max-old-space-size=128", "--input-type=module", "-e", js],
@@ -213,6 +221,118 @@ def metadata(db):
         ).fetchall(), ensure_ascii=False).encode()).hexdigest(),
         "checkpoints": db.execute("SELECT COUNT(*) FROM research_checkpoints").fetchone()[0]
     }
+
+def durable_state(path, pipeline_version):
+    """Read-only consistent snapshot. Hash large TEXT payloads in 1 MiB
+    chunks, not through a JSON or all-rows materialization. SQLite journal
+    mode, free pages and WAL checkpointing are physical, not data changes.
+    """
+    h = hashlib.sha256()
+    def add(value):
+        data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        h.update(len(data).to_bytes(8, "big"))
+        h.update(data)
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA cache_size=-32768")
+        db.execute("BEGIN")
+        meta = metadata(db)
+        need(meta["checkpoints"] > 0, "EMPTY_CHECKPOINT_DATABASE")
+        add({k: v for k, v in meta.items() if k != "page_count"})
+        # The HTTP queue can be idle even if a durable marker was missed.
+        # Neither an old-version marker nor a paused intent is safe to
+        # replay during an installation. Fail before stopping.
+        for table in ("queued_research_jobs", "memory_paused_jobs"):
+            need(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] == 0,
+                 "DURABLE_QUEUE_NOT_EMPTY")
+            add(table)
+        add("research_checkpoints")
+        for row in db.execute("""
+            SELECT rowid,id,region,mode,pipeline_version,status,phase,
+              completed_stage,completed_final_batches,created_at,updated_at
+            FROM research_checkpoints ORDER BY id
+        """):
+            add(row[1:])
+            with db.blobopen("research_checkpoints", "payload", row[0], readonly=True) as blob:
+                h.update(len(blob).to_bytes(8, "big"))
+                while chunk := blob.read(MIB):
+                    h.update(chunk)
+        for table, order in (("research_job_lifecycle", "id"), ("runtime_maintenance", "name")):
+            add(table)
+            for row in db.execute("SELECT * FROM " + table + " ORDER BY " + order):
+                add(row)
+        # Match the durable-history restore in checkpointStore.js. This
+        # mapping is a whitelist for newly visible terminal history only;
+        # it is NOT used to start or resume jobs.
+        history = {}
+        for ident, mode, state, summary, result, phase, status in db.execute("""
+            SELECT j.id,j.mode,j.state,j.summary,j.result_summary,c.phase,c.status
+            FROM research_job_lifecycle j
+            LEFT JOIN research_checkpoints c ON c.id=j.id AND c.region=j.region
+              AND c.pipeline_version=j.pipeline_version
+            WHERE j.pipeline_version=?
+        """, (pipeline_version,)):
+            if (mode not in ("full", "resume", "saby_only") or
+                    not re.fullmatch(r"[a-fA-F0-9-]{36}", ident) or
+                    status == "superseded" or
+                    state not in ("active", "waiting", "interrupted", "completed", "cancelled", "failed")):
+                continue
+            try:
+                json.loads(summary)
+                value = json.loads(result)
+            except (TypeError, ValueError):
+                continue
+            if value is None:
+                continue
+            completed = (state == "completed" and bool(phase) and
+                         isinstance(value, dict) and value.get("resultStored") is True and
+                         (status == "completed" or mode == "saby_only" and phase == "saby"))
+            history[ident] = ("completed" if completed else
+                              state if state in ("cancelled", "failed") else "interrupted")
+        db.rollback()
+    return {"fingerprint": h.hexdigest(), "history": history, "checkpoints": meta["checkpoints"]}
+
+def verify_idle_transition(before, after, durable):
+    for snapshot_value in (before, after):
+        need(snapshot_value["active"] == snapshot_value["pending"] == 0,
+             "QUEUE_NOT_IDLE_AFTER_START")
+        jobs = snapshot_value["jobs"]
+        need(all(isinstance(ident, str) and ident and state in
+                 ("completed", "failed", "cancelled", "interrupted") for ident, state in jobs)
+             and len(dict(jobs)) == len(jobs), "INVALID_RUNTIME_JOB_HISTORY")
+    need(before["pipeline_version"] == after["pipeline_version"], "PIPELINE_VERSION_CHANGED")
+    old, new = dict(before["jobs"]), dict(after["jobs"])
+    need(all(new.get(ident) == state for ident, state in old.items()),
+         "RUNTIME_HISTORY_LOST_OR_CHANGED")
+    restored = {ident: state for ident, state in new.items() if ident not in old}
+    need(all(durable["history"].get(ident) == state for ident, state in restored.items()),
+         "UNEXPLAINED_RUNTIME_HISTORY")
+    return len(restored)
+
+def reusable_backup(durable, pipeline_version):
+    target = PRIOR_BACKUP / "after-stop.sqlite"
+    manifest_file = PRIOR_BACKUP / "manifest.json"
+    try:
+        need(PRIOR_BACKUP.resolve() == PRIOR_BACKUP and
+             target.is_file() and target.resolve() == target and
+             manifest_file.is_file() and manifest_file.resolve() == manifest_file,
+             "PRIOR_BACKUP_UNAVAILABLE")
+        manifest = json.loads(manifest_file.read_text())
+        need(manifest["old_revision"] == OLD and manifest["new_revision"] == NEW and
+             manifest["database"] == str(DB) and manifest["backup"] == target.name and
+             manifest["quick_check"] == "ok" and manifest["sha256"] == PRIOR_SHA and
+             target.stat().st_size == manifest["metadata"]["page_count"] * manifest["metadata"]["page_size"] and
+             not Path(str(target) + "-wal").exists() and
+             not Path(str(target) + "-journal").exists(),
+             "PRIOR_BACKUP_MANIFEST_MISMATCH")
+        need(digest(target) == PRIOR_SHA, "PRIOR_BACKUP_DIGEST_MISMATCH")
+        need(durable_state(target, pipeline_version) == durable, "PRIOR_BACKUP_STATE_CHANGED")
+        log("BACKUP_REUSE_VERIFIED", target, "sha256=" + PRIOR_SHA)
+        return manifest
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error):
+        # No deletion and no acceptance of a stale/invalid backup.
+        log("BACKUP_REUSE_UNAVAILABLE", "new_backup_required")
+        return None
 
 def make_backup(folder):
     target = folder / "after-stop.sqlite"
@@ -316,15 +436,25 @@ def main():
     report_file = reviewed_report()
     queue = snapshot()
     log("QUEUE_IDLE", "jobs=" + str(len(queue["jobs"])))
+    pipeline_version = queue["pipeline_version"]
     need(DB.is_file() and DB.resolve() == DB and not DB.is_symlink(), "UNEXPECTED_DATABASE_PATH")
     backup_root = Path("/var/backups/regionalresearch")
     need(backup_root.is_dir() and backup_root.resolve() == backup_root, "UNEXPECTED_BACKUP_ROOT")
     with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         pages = db.execute("PRAGMA page_count").fetchone()[0]
         size = db.execute("PRAGMA page_size").fetchone()[0]
-    need(shutil.disk_usage(backup_root).free >= pages * size + 1536 * MIB, "DISK_RESERVE_TOO_LOW")
-    backup = backup_root / ("release-187-" + time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid()))
-    backup.mkdir(mode=0o700)
+    log("DURABLE_STATE_CHECK_BEGIN")
+    durable = durable_state(DB, pipeline_version)
+    log("DURABLE_STATE_CHECK_OK", "checkpoints=" + str(durable["checkpoints"]),
+        "persisted_history=" + str(len(durable["history"])))
+    retained = reusable_backup(durable, pipeline_version)
+    required = 1536 * MIB + (0 if retained else pages * size)
+    need(shutil.disk_usage(backup_root).free >= required, "DISK_RESERVE_TOO_LOW")
+    if retained:
+        backup = PRIOR_BACKUP
+    else:
+        backup = backup_root / ("release-187-" + time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid()))
+        backup.mkdir(mode=0o700)
     original_branch = current_branch()
     existing = subprocess.run(["sudo", "-u", "regionalresearch", "git", "-C", str(ROOT),
                                "show-ref", "--verify", "--quiet", "refs/heads/" + BRANCH],
@@ -345,7 +475,16 @@ def main():
         run("systemctl", "stop", SERVICE, timeout=180)
         need(prop(SERVICE, "ActiveState") == "inactive", "PRODUCTION_NOT_STOPPED")
         assert_other_services(state)
-        manifest = make_backup(backup)
+        need(durable_state(DB, pipeline_version) == durable, "DURABLE_STATE_CHANGED_BEFORE_SWITCH")
+        if retained:
+            need(digest(backup / "after-stop.sqlite") == retained["sha256"],
+                 "RETAINED_BACKUP_CHANGED")
+            manifest = retained
+            log("BACKUP_VERIFIED", backup / "after-stop.sqlite", "sha256=" + manifest["sha256"])
+        else:
+            manifest = make_backup(backup)
+            need(durable_state(backup / "after-stop.sqlite", pipeline_version) == durable,
+                 "NEW_BACKUP_LOGICAL_STATE_MISMATCH")
         need(git("rev-parse", "HEAD") == OLD, "PRODUCTION_REVISION_CHANGED")
         git("diff", "--quiet", "HEAD", "--")
         if existing == 0:
@@ -359,11 +498,14 @@ def main():
         log("START_RELEASE", NEW)
         run("systemctl", "start", SERVICE, timeout=120)
         queue_after = wait_ready()
-        need(queue_after == queue, "QUEUE_CHANGED_AFTER_START")
+        restored_history = verify_idle_transition(queue, queue_after, durable)
+        need(durable_state(DB, pipeline_version) == durable, "DURABLE_STATE_CHANGED_AFTER_START")
+        log("DURABLE_STATE_UNCHANGED", "restored_history=" + str(restored_history),
+            "checkpoints=" + str(durable["checkpoints"]))
         live_pid = pid(SERVICE)
         restarts = prop(SERVICE, "NRestarts")
         time.sleep(5)
-        need(snapshot() == queue and pid(SERVICE) == live_pid and
+        need(snapshot() == queue_after and pid(SERVICE) == live_pid and
              prop(SERVICE, "NRestarts") == restarts, "RELEASE_NOT_STABLE")
         assert_other_services(state)
         need(config_fingerprint() == state["config"] and git("rev-parse", "HEAD") == NEW,
