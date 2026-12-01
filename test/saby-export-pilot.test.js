@@ -10,7 +10,8 @@ import {fileURLToPath} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {applySabyEnrichment} from "../src/sabyEnrichment.js";
-import {summarizeSabyExportPilot,parseSabyExportPilot,buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
+import {loadSabyExportResume} from "../src/sabyExportResume.js";
+import {summarizeSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
 const h=x=>createHash("sha256").update(x).digest("hex");
 test("pilot comparison distinguishes raw export rows from a verified inventory, annual finance from rounded banner and missing prior contacts",()=>{
   const inn="7707083893";
@@ -96,6 +97,18 @@ test("pilot reconciles live count and exact ticket only, retains annual finance 
   assert.equal(report.fleet.truck_count_comparison,"match");
   assert.equal(report.fleet.truck_model_comparison,"match");
   assert.equal(report.revenue_comparison,"changed");
+  // A fresh reading after an older failed submission is retained as a
+  // separate observation and cannot reconcile the historical workbook.
+  const recovered={...evidence,owner:{...owner,verified_at:"2026-12-01T10:01:00Z"},
+    observed_at:"2026-12-01T10:01:03Z"};
+  const restored=parseSabyExportRecovered(bytes,owner,ticket,recovered);
+  assert.equal(restored.fleet.status,"exported");
+  assert.equal(restored.fleet.inventory,null);
+  assert.equal(restored.live_evidence.financials.revenue_rub,1000012);
+  assert.equal(restored.live_evidence.phase,"after_original_submission");
+  assert.equal(summarizeSabyExportPilot(restored,buildSabyExportPilot(source(),{sourceId:"test"}).references.find(r=>r.inn===owner.inn)).supplement_phase,"after_original_submission");
+  assert.throws(()=>parseSabyExportRecovered(bytes,owner,ticket,evidence),/RECOVERED_SUPPLEMENT_OWNER/);
+  assert.throws(()=>parseSabyExportRecovered(bytes,owner,ticket,{...recovered,owner:{...recovered.owner,kpp:"770201001"}}),/RECOVERED_SUPPLEMENT_OWNER/);
 });
 test("offline planner verifies completed previous ledger, preserves read-only DB, blocks unresolved prior exports",async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-export-pilot-"));
@@ -143,4 +156,57 @@ test("offline planner verifies completed previous ledger, preserves read-only DB
     assert.equal(fs.existsSync(path.join(root,"pilot-2.json")),false);
     assert.deepEqual(fs.readFileSync(dbfile),before);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test("resume validates original plan, manifest, acknowledged receipt and remaining companies without changing any input",async()=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-export-resume-"));
+  const root=fs.realpathSync(temp);
+  try{
+    const stamp="1796126715",dir=path.join(root,"result-"+stamp),pilotPath=path.join(root,"pilot-"+stamp+".json");
+    fs.mkdirSync(dir);
+    const plan=buildSabyExportPilot(source(),{sourceId:"test"}),bytes=JSON.stringify(plan,null,2)+"\n";
+    fs.writeFileSync(pilotPath,bytes);
+    const planSha=h(bytes),ids=plan.references.map(x=>x.inn),first=plan.cohort.selected[0].row;
+    const owner={inn:first["ИНН"],name:first["Организация"],verified:true,kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+    let saved;
+    const q=createSabyExportQueue({maxPending:1,persist:async s=>{saved=s;},now:()=>timestamp});
+    const ticket=await q.reserve(owner,request),key=h("ready-receipt");
+    await q.submitted(ticket.id,key);await q.ready(ticket.id,key);await q.uncertain(ticket.id,"download_failed");
+    const put=(name,data)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(data,null,2)+"\n");
+    const commit="a".repeat(40);
+    const manifest={version:1,commit,max_pending:1,companies:ids,pilot_sha256:planSha};
+    const report={version:1,commit,max_pending:1,pilot_sha256:planSha,wall_ms:1000,stopped:"download_failed",
+      states:[{inn:owner.inn,state:"uncertain",reason:"download_failed"}],review:[],
+      observations:[],unprocessed:ids.slice(1),production_sqlite_writes:0,openai_requests:0};
+    put("run.json",manifest);put("report.json",report);put("ledger.json",saved);
+    const original=fs.readFileSync(path.join(dir,"ledger.json"));
+    const checked=loadSabyExportResume(dir,pilotPath);
+    assert.equal(checked.ticket.id,ticket.id);
+    assert.equal(checked.ticket.receipt_key,key);
+    assert.equal(checked.priorSupplement,null);
+    assert.deepEqual(checked.report.unprocessed,ids.slice(1));
+    assert.deepEqual(fs.readFileSync(path.join(dir,"ledger.json")),original);
+    // Altering the original plan bytes, even without changing semantics,
+    // or substituting a different report/remaining set must fail closed.
+    fs.writeFileSync(pilotPath,bytes+" ");
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/MANIFEST/);
+    fs.writeFileSync(pilotPath,bytes);
+    put("report.json",{...report,unprocessed:[...report.unprocessed].reverse()});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/REMAINING_PLAN/);
+    put("report.json",report);
+    const bad=structuredClone(saved);bad.items[0].reason="submission_uncertain";
+    put("ledger.json",bad);
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/NO_ACKNOWLEDGED_DOWNLOAD/);
+    put("ledger.json",saved);
+    put("observation-"+ticket.id+".json",{id:ticket.id});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/OBSERVATION_ALREADY_EXISTS/);
+    fs.unlinkSync(path.join(dir,"observation-"+ticket.id+".json"));
+    const evidence={owner,observed_at:timestamp,index:null,financials:null};
+    put("supplement-"+ticket.id+".json",evidence);
+    assert.deepEqual(loadSabyExportResume(dir,pilotPath).priorSupplement,evidence);
+    // The canonical original manifest remains the source of plan identity
+    // when an attempted recovery itself safely stopped.
+    put("report.json",{...report,commit:"b".repeat(40),origin_commit:commit,stopped:"reconciliation_required",resume_count:1,cumulative_wall_ms:2000});
+    assert.equal(loadSabyExportResume(dir,pilotPath).report.resume_count,1);
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });

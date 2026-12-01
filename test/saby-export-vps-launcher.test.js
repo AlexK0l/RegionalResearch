@@ -10,4 +10,5 @@ test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   const help=spawnSync("bash",[script,"--help"],{encoding:"utf8",timeout:10000});
   assert.equal(help.status,0,help.stderr);
   assert.match(help.stdout,/exact tested git SHA/);
+  assert.match(help.stdout,/--resume-pilot=RUN_STAMP/);
 });

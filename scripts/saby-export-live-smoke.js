@@ -43,7 +43,7 @@ async function atomicJson(dir,name,value,{exclusive=false}={}){
   }finally{await h?.close().catch(()=>{});await fs.unlink(temp).catch(()=>{});}
 }
 async function main(){
-  if(has("help")){console.log("Live isolated smoke only: --live-confirmed --idle-confirmed --exclusive-session-confirmed --expected-sha=<SHA> --out=/private/new-directory [--first-unbaselined-smoke]");return;}
+  if(has("help")){console.log("Live isolated smoke: --live-confirmed --idle-confirmed --exclusive-session-confirmed --expected-sha=<SHA> --out=/private/result-directory [--first-unbaselined-smoke|--pilot-file=/private/pilot.json [--resume-existing --resume-stamp=<timestamp>]]");return;}
   guard();
   const out=arg("out");
   need(path.isAbsolute(out||""),"OUTPUT");
@@ -84,7 +84,15 @@ async function main(){
     const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
       allowFirstUnbaselinedSmoke:!resume&&has("first-unbaselined-smoke"),
       openVerifiedCard:async(r,{recoveryTicket=null}={})=>{
-        const card=await openSabyExportCard(page,r,settings,pilot?{sourceRow:sourceRows.get(r.inn),onEvent:log}:{});
+        // The persisted verified ticket's exact route is the navigation
+        // hint for recovery, not an older hint from the checkpoint.
+        const sourceRow=recoveryTicket?{
+          "ИНН":r.inn,"Организация":r.name,__evidence:{saby_navigation_hint:{
+            inn:r.inn,name:r.name,source_url:recoveryTicket.owner.source_url,
+            kpp:recoveryTicket.owner.kpp,verified_at:recoveryTicket.owner.verified_at
+          }}
+        }:sourceRows.get(r.inn);
+        const card=await openSabyExportCard(page,r,settings,pilot?{sourceRow,onEvent:log}:{});
         if(pilot){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});

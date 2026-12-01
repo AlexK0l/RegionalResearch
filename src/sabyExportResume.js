@@ -35,6 +35,10 @@ export function loadSabyExportResume(dir,pilotPath){
     /^[a-f0-9]{40}$/.test(run.commit||"")&&/^[a-f0-9]{40}$/.test(report.commit||"")&&
     run.commit===(report.origin_commit??report.commit)&&
     run.pilot_sha256===plan.sha&&report.pilot_sha256===plan.sha&&sameJson(run.companies,ids)&&
+    Number.isSafeInteger(report.wall_ms)&&report.wall_ms>0&&
+    (report.cumulative_wall_ms===undefined||Number.isSafeInteger(report.cumulative_wall_ms)&&report.cumulative_wall_ms>=report.wall_ms)&&
+    (report.resume_count===undefined||Number.isSafeInteger(report.resume_count)&&report.resume_count>=1)&&
+    report.production_sqlite_writes===0&&report.openai_requests===0&&
     ["download_failed","reconciliation_required"].includes(report.stopped)&&
     Array.isArray(report.review)&&report.review.length===0&&Array.isArray(report.states)&&
     Array.isArray(report.observations)&&Array.isArray(report.unprocessed),"MANIFEST");

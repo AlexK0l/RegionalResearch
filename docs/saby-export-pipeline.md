@@ -391,3 +391,9 @@ read after an older failed submission is separately dated and cannot
 reconcile the previously exported fleet as a fresh whole. A failed
 receipt or inconsistent previous report remains blocked. Saved-card
 fleet-index failure reasons are now logged without raw DOM or names.
+
+The recovery route hint comes from the original durable verified owner,
+not an older checkpoint route. A different freshly read KPP/route is
+rejected before accepting history. Offline tests cover original plan byte
+hash, remaining companies, no uncertain-Save recovery, preexisting sink
+writes, same-ticket transfer retry and post-submission evidence separation.
