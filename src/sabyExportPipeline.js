@@ -1,0 +1,120 @@
+// Isolated export scheduler. It deliberately has no production Stage12
+// integration and no concrete network/UI implementation. The adapter must
+// operate on the authorized visible UI, one action at a time, and return
+// independently observed receipt identities. No guessed private endpoints.
+import {createSabyExportQueue} from "./sabyExportQueue.js";
+import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
+import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
+import {setTimeout as sleep} from "node:timers/promises";
+
+const terminalReasons=new Set(["export_failed","download_failed","file_mismatch","parse_failed","service_limit"]);
+const active=new Set(["reserved","submitted","ready","uncertain"]);
+const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
+
+export async function runSabyExportPipeline({
+  companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
+  maxIdlePolls=60,pollMs=1000,wait=sleep,parse=parseSabyExportXlsx
+}={}){
+  need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
+    typeof parse==="function"&&typeof wait==="function"&&
+    Number.isInteger(maxIdlePolls)&&maxIdlePolls>=1&&maxIdlePolls<=600&&
+    Number.isInteger(pollMs)&&pollMs>=250&&pollMs<=10000&&
+    ["openVerified","submit","poll","download"].every(k=>typeof adapter?.[k]==="function"),"CONFIG");
+  const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
+  need(plan.every(r=>r.inn.length===10&&r.name)&&
+    new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
+  const queue=createSabyExportQueue({snapshot,maxPending,persist:persistLedger});
+  need(queue.snapshot().items.every(t=>plan.some(r=>r.inn===t.owner.inn&&sabyNameMatches(r.name,t.owner.name))),"RESUME_PLAN");
+  const excluded=new Set(queue.snapshot().items.map(t=>t.owner.inn)),review=[];
+  let idle=0,stopped=null;
+  const summary=()=>({
+    stopped,ledger:queue.snapshot(),review,
+    unprocessed:plan.filter(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn)).map(r=>r.inn)
+  });
+  const uncertain=async(t,reason)=>{await queue.uncertain(t.id,reason);stopped=reason;};
+  // A reserved or uncertain intent on resume may already have reached
+  // Saby. Stop before any new submission or navigation. A known receipt
+  // in submitted/ready may be polled/downloaded, never submitted again.
+  if(queue.recoveryRequired()){stopped="reconciliation_required";return summary();}
+  const finishReady=async(t)=>{
+    let bytes,observation;
+    try{bytes=await adapter.download(t);}
+    catch{await uncertain(t,"download_failed");return;}
+    if(!Buffer.isBuffer(bytes)){await uncertain(t,"download_failed");return;}
+    try{observation=await parse(bytes,t.owner);}
+    catch{
+      // The completed source notification is already known, but its file
+      // is invalid. No second export for this company; old collector can
+      // be scheduled later on this terminal result.
+      await queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});return;
+    }
+    const identity=observation?.identity;
+    if(identity?.status!=="matched_export"||identity.inn!==t.owner.inn||
+       identity.kpp!==t.owner.kpp||!sabyNameMatches(t.owner.name,identity.name)){
+      await queue.fallback(t.id,"file_mismatch",{confirmedTerminal:true});return;
+    }
+    // Must be durable/idempotent by ticket id and file SHA. If process
+    // dies before ledger.parsed, resume downloads this same receipt, not
+    // another export; no raw workbook contents enter the ledger.
+    await persistObservation(t,observation);
+    await queue.parsed(t.id,t.receipt_key,observation);
+  };
+  while(!stopped){
+    let progress=false;
+    // Poll each known receipt, then consume completed files. UI adapter
+    // calls never overlap. Server-side report generation may overlap.
+    for(const t of queue.snapshot().items.filter(t=>active.has(t.state))){
+      if(t.state==="ready"){await finishReady(t);progress=true;if(stopped)break;continue;}
+      if(t.state!=="submitted"){stopped="reconciliation_required";break;}
+      let status;
+      try{status=await adapter.poll(t);}
+      catch{await uncertain(t,"manual_review");break;}
+      if(status?.receipt_key!==t.receipt_key){await uncertain(t,"manual_review");break;}
+      if(status.status==="ready"){
+        const ready=await queue.ready(t.id,t.receipt_key);
+        await finishReady(ready);progress=true;
+      }else if(status.status==="failed"&&status.confirmed_terminal===true&&terminalReasons.has(status.reason)){
+        await queue.fallback(t.id,status.reason,{confirmedTerminal:true});progress=true;
+        if(status.reason==="service_limit")stopped="service_limit";
+      }else if(status.status!=="pending")await uncertain(t,"manual_review");
+      if(stopped)break;
+    }
+    if(stopped)break;
+    // Fill the bounded export window without waiting for older files.
+    // The verified owner is obtained immediately before reserving, and
+    // the adapter rechecks the same live card before its export action.
+    while(queue.pending()<maxPending&&!stopped){
+      const row=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
+      if(!row)break;
+      let owner;
+      try{owner=await adapter.openVerified(row);}
+      catch{review.push({inn:row.inn,reason:"card_unavailable"});stopped="card_open_error";break;}
+      if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)){
+        review.push({inn:row.inn,reason:"identity_unverified"});progress=true;continue;
+      }
+      const ticket=await queue.reserve(owner);
+      excluded.add(row.inn);
+      let receipt;
+      try{receipt=await adapter.submit(ticket);}
+      catch{await uncertain(ticket,"submission_uncertain");break;}
+      if(receipt?.status==="submitted"){
+        try{await queue.submitted(ticket.id,receipt.receipt_key);}
+        catch(error){
+          // A duplicate or missing receipt is ambiguous. A failed
+          // durable write also leaves a reserved intent for recovery.
+          await uncertain(ticket,"submission_uncertain");break;
+        }
+      }else if(receipt?.status==="failed"&&receipt.confirmed_terminal===true&&terminalReasons.has(receipt.reason)){
+        await queue.fallback(ticket.id,receipt.reason,{confirmedTerminal:true});
+        if(receipt.reason==="service_limit")stopped="service_limit";
+      }else{await uncertain(ticket,"submission_uncertain");break;}
+      progress=true;
+    }
+    if(stopped)break;
+    if(queue.pending()===0&&plan.every(r=>excluded.has(r.inn)||review.some(x=>x.inn===r.inn)))break;
+    if(progress)idle=0;
+    else if(++idle>=maxIdlePolls){stopped="poll_budget_exhausted";break;}
+    if(!progress)await wait(pollMs);
+  }
+  return summary();
+}
