@@ -650,3 +650,28 @@ test("empty footer scroll targets only its typed drawer, exact group and observe
     assert.equal(x.scroller.scrollTop,mode==="ok"?95:0,mode);
   }
 });
+
+
+test("append snapshot reuse avoids redundant full reads, retains final fresh proof and detects changed prefix",async()=>{
+  const old=fakeBrowser({counts:[8,16,24,32,40],expected:40});
+  const fresh=fakeBrowser({counts:[8,16,24,32,40],expected:40});
+  const run=(x,reuse)=>collectSabyFleetTree(x.page,{expected:40,originalUrl:firstParty,
+    read:x.read,wait:async()=>{},reuseGrowthSnapshot:reuse});
+  const a=await run(old,false),b=await run(fresh,true);
+  assert.equal(b.status,"complete");assert.deepEqual(a.vehicles,b.vehicles);
+  assert.equal(fresh.clicks,4);assert.equal(old.reads-fresh.reads,3);
+  assert.equal(fresh.reads,6); // initial + four growth reads + independent final read
+  const changed=fakeBrowser({counts:[8,16,24,32,40],expected:40,changeRouteAfter:2});
+  const fail=await run(changed,true);
+  assert.equal(fail.reason,"wrong_company");assert.equal(fail.vehicles,null);
+  const x=fakeBrowser({counts:[8,16,24,32,40],expected:40});
+  let completeReads=0;
+  const r=await collectSabyFleetTree(x.page,{expected:40,originalUrl:firstParty,
+    wait:async()=>{},reuseGrowthSnapshot:true,read:async(...args)=>{
+      const sample=await x.read(...args);
+      if(sample.rows.length===40&&++completeReads===2)sample.rows[0].key="changed-final";
+      return sample;
+    }});
+  assert.equal(completeReads,2);
+  assert.equal(r.reason,"row_prefix_changed");assert.equal(r.vehicles,null);
+});
