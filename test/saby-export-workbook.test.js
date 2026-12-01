@@ -114,3 +114,33 @@ test("duplicate VIN, hidden populated fleet and unknown category do not become v
   const c=fixture();c.Sheets["Автопарк компании"].A2.v="Непонятная категория";
   assert.throws(()=>parseSabyExportWorkbook(c,owner),/FLEET_CATEGORY/);
 });
+
+
+test("serialized XLSX with the real stale XML template dimension still reads all physical rows",()=>{
+  // Reproduce the supplied workbook defect in an entirely synthetic
+  // archive. No operator workbook or company contact data is committed.
+  const b=fixture(),vehicles=[fleetHeader];
+  for(let i=0;i<546;i++){
+    const category=i<481?"Грузовые":"Автобусы";
+    vehicles.push([category,i<481?"КАМАЗ":null,i<481?"5490":String(1000+i),
+      i<544?"2020":null,null,null,null,null,null,null,i<481?"16.08.2026":"02.03.2024"]);
+  }
+  b.Sheets["Автопарк компании"]=XLSX.utils.aoa_to_sheet(vehicles);
+  const original=XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
+  const archive=XLSX.CFB.read(original,{type:"buffer"});
+  for(const [sheetNumber,range] of [[1,"A1:B5"],[3,"A1:J2"],[4,"A1:K2"]]){
+    const i=archive.FullPaths.findIndex(s=>s.endsWith("/xl/worksheets/sheet"+sheetNumber+".xml"));
+    assert.ok(i>=0);
+    const member=archive.FileIndex[i],xml=Buffer.from(member.content).toString("utf8");
+    const changed=xml.replace(/<dimension ref="[^"]+"\s*\/>/,'<dimension ref="'+range+'"/>');
+    assert.notEqual(changed,xml);
+    member.content=Buffer.from(changed,"utf8");member.size=member.content.length;
+  }
+  const bytes=XLSX.CFB.write(archive,{type:"buffer",fileType:"zip",compression:true});
+  const r=parseSabyExportXlsx(Buffer.from(bytes),owner,{nowYear:2026});
+  assert.equal(r.contacts.phones.length,2);
+  assert.equal(r.financials.revenue.rub,25137000);
+  assert.equal(r.fleet.exported_rows,546);assert.equal(r.fleet.model_rows,481);
+  assert.equal(r.fleet.year_rows,544);
+  assert.deepEqual(r.fleet.publication_dates,{"2026-08-16":481,"2024-03-02":65});
+});
