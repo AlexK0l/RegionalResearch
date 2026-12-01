@@ -421,7 +421,8 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
+  retryPriorPartial=null
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -483,6 +484,19 @@ export async function collectSabyVehicleInventory(page,{
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
   const pending=s.groups.filter(g=>!g.vehicles);
+  // History is a scheduling hint, not fresh inventory. Only a strictly
+  // validated prior partial with an EXACT reconciled category index
+  // may postpone known groups. A changed index disables the shortcut.
+  const prior=sharedCategoryHydration?verifiedSabyVehiclePartial(retryPriorPartial):null;
+  const sameIndex=prior&&prior.announced_count===s.count&&
+    categorySignature({groups:prior.categories})===categorySignature(s);
+  const oldGroups=sameIndex?prior.groups:[];
+  const delayed=pending.filter(g=>oldGroups.some(old=>old.category===g.category&&old.count===g.count));
+  const unknown=pending.filter(g=>!delayed.includes(g));
+  const selectiveRetry=delayed.length>0&&unknown.length>0;
+  // Only for the already-owned, exact-index retry. Never inject old
+  // vehicles into s.groups, even if the historical count agrees.
+
   // A retry can have several large independently verified categories
   // already persisted. Re-read all categories for any fresh complete
   // fleet, but spend the bounded window on the unresolved ones FIRST.
@@ -538,11 +552,29 @@ export async function collectSabyVehicleInventory(page,{
       // No category polls against a drawer that never appeared. Keep
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();
-      const safe=await collectSabyPendingVehicleGroups(page,pending,{
+      const collect=groups=>collectSabyPendingVehicleGroups(page,groups,{
         originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
         completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
       });
-      return safe?outcome():missing;
+      if(selectiveRetry){
+        if(!await collect(unknown)||!same())return missing;
+        // A new contradiction in a formerly complete summary group
+        // disables postponement. Without all missing groups the result
+        // cannot become a fresh whole fleet even after rereading the old
+        // categories. Keep old evidence dated via the normal merge.
+        const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
+        const contradiction=s.groups.some(g=>Array.isArray(g.vehicles)&&
+          oldGroups.some(old=>old.category===g.category&&multiset(old)!==multiset(g)));
+        if(unknown.some(g=>!g.vehicles)&&!contradiction){
+          notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:delayed.length,
+            vehicles:delayed.reduce((n,g)=>n+g.count,0)});
+          return outcome();
+        }
+        // Full fresh verification remains attainable if missing groups
+        // were recovered. Share the original one-card deadline.
+        return await collect(delayed)?outcome():missing;
+      }
+      return await collect(pending)?outcome():missing;
     }
     const caption=page.locator('.controls-StackTemplate-content .controls-StackTemplate__caption [title="Автопарк"]');
     const n=await caption.count();
