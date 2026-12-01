@@ -8,7 +8,7 @@ import {acceptedLegalStatusProof} from "./qualificationSafety.js";
 import {contactPhoneCoverage} from "./publicContactEnrichment.js";
 import {applySabyEnrichment,sabyEligibleRows,sabyInn,
   sabyWorkGaps,sabyHasWork,sabyFleetCoverage,reconcileStoredSabyPhones,
-  sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
+  sabyNameMatches,isSabyProfileUrl,sabyStoredSectionCoverage} from "./sabyEnrichment.js";
 import {collectSabySections,withSabyBrowser,SabyReview} from "./sabyBrowser.js";
 import {lostAllRequestedSabySections} from "./sabyInitialDetailGate.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
@@ -172,6 +172,15 @@ export async function runSabyContactFirst({
     const sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
       sectionNeeds(gaps.get(entry),phase,optimized,combineRetry,
         state.combined_detail_attempts[id]||{});
+    // Add a failed own-contact disclosure to an ALREADY scheduled
+    // retry, never create a new company visit merely for more contacts.
+    // The durable section ledger still permits at most two attempts.
+    if(fullCard&&phase==="retry"&&any(sections)){
+      const coverage=sabyStoredSectionCoverage(entry.row);
+      const pending=coverage.trusted&&entry.row.__evidence?.saby?.contact_disclosure==="pending";
+      if(pending&&fullCounts.get(id).contacts<2)sections.contacts=true;
+      sections.retryPass=true;
+    }
     return allVehicleCategories&&sections.trucks?{...sections,allVehicleCategories:true}:sections;
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
