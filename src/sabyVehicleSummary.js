@@ -143,13 +143,13 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   originalUrl,readTree=readSabyFleetTree,collectTree=collectSabyFleetTree,
   wait=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now(),
   deadline=now()+175000,onDiagnostic,
-  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[]
+  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[],deferPriorGroup=null
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
-  const footerRecovery=new Set();
+  const footerRecovery=new Set(),finalReports=new Map();
   const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
@@ -167,6 +167,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     "truck_count_mismatch","invalid_group_key","footer_ambiguous","invalid_setup"]);
   const report=(g,reason,tree=null)=>{
     const safe=safeSabyFleetTreeReport(tree||{reason,expected:g.count,same_company:same()});
+    finalReports.set(g,safe);
     notify(onDiagnostic,{reason:"category_collection",category:g.category,
       expected:g.count,seed_polls:polls.get(g),
       work_ms:Math.max(0,Math.round(spent.get(g))),
@@ -179,6 +180,7 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
       ...(safe.footer_state?{footer_state:safe.footer_state}:{}),
       ...(safe.scroll_moves?{scroll_moves:safe.scroll_moves}:{}),
       ...(safe.row_issue?{row_issue:safe.row_issue,row_index:safe.row_index}:{}),
+      ...(Number.isSafeInteger(safe.observed_rows)?{observed_rows:safe.observed_rows}:{}),
       click_budget:sabyFleetExpansionBudget(g.count).maxClicks,
       footer_recovery_attempted:footerRecovery.has(g)});
   };
@@ -207,6 +209,11 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
     let active=false;
     for(const g of [...todo]){
       if(!same()||now()>=deadline)break;
+      if(deferPriorGroup?.(g,todo,finalReports)===true){
+        todo.delete(g);active=true;
+        notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:1,vehicles:g.count});
+        continue;
+      }
       polls.set(g,polls.get(g)+1);
       let x;
       const readStarted=now();
@@ -421,7 +428,8 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
+  retryPriorPartial=null
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -483,6 +491,19 @@ export async function collectSabyVehicleInventory(page,{
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
   const pending=s.groups.filter(g=>!g.vehicles);
+  // History is a scheduling hint, not fresh inventory. Only a strictly
+  // validated prior partial with an EXACT reconciled category index
+  // may postpone known groups. A changed index disables the shortcut.
+  const prior=sharedCategoryHydration?verifiedSabyVehiclePartial(retryPriorPartial):null;
+  const sameIndex=prior&&prior.announced_count===s.count&&
+    categorySignature({groups:prior.categories})===categorySignature(s);
+  const oldGroups=sameIndex?prior.groups:[];
+  const delayed=pending.filter(g=>oldGroups.some(old=>old.category===g.category&&old.count===g.count));
+  const unknown=pending.filter(g=>!delayed.includes(g));
+  const selectiveRetry=delayed.length>0&&unknown.length>0;
+  // Only for the already-owned, exact-index retry. Never inject old
+  // vehicles into s.groups, even if the historical count agrees.
+
   // A retry can have several large independently verified categories
   // already persisted. Re-read all categories for any fresh complete
   // fleet, but spend the bounded window on the unresolved ones FIRST.
@@ -538,8 +559,22 @@ export async function collectSabyVehicleInventory(page,{
       // No category polls against a drawer that never appeared. Keep
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();
+      const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
+      const deferPriorGroup=selectiveRetry?(g,todo,reports)=>{
+        if(!delayed.includes(g)||unknown.some(x=>todo.has(x)))return false;
+        const unresolved=unknown.filter(x=>!x.vehicles);
+        // The original shared-window order/recovery remains unchanged.
+        // Never skip when an unresolved category may still mount or
+        // gain rows after another group is released.
+        if(!unresolved.length||!unresolved.every(x=>{
+          const f=reports.get(x);
+          return f?.reason==="invalid_model"&&f.observed_rows===x.count&&f.same_company===true;
+        }))return false;
+        return !s.groups.some(x=>Array.isArray(x.vehicles)&&oldGroups.some(old=>
+          old.category===x.category&&multiset(old)!==multiset(x)));
+      }:null;
       const safe=await collectSabyPendingVehicleGroups(page,pending,{
-        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
+        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,deferPriorGroup,
         completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
       });
       return safe?outcome():missing;

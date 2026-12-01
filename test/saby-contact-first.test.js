@@ -774,3 +774,33 @@ test("a verified partial visit retains useful data and does not trip total-loss 
   assert.equal(out.stats.circuitOpen,false);
   assert.equal(out.stats.systemicErrors,0);
 });
+
+
+test("failed additional-contact disclosure joins an existing retry without a standalone extra visit",async()=>{
+  for(const otherGap of [false,true]){
+    const db=result([row(innA,"Альфа")]),calls=[];
+    const out=await runSabyContactFirst({result:db,env:{...env,SABY_FULL_CARD_PASS_ENABLED:"true"},
+      sessionRunner,collectSections:async(_p,r,_s,sections)=>{
+        calls.push({...sections});
+        const data=record(r,sections);
+        if(calls.length===1){
+          data.contact_disclosure="pending";
+          if(otherGap)data.trucks={status:"missing"};
+        }else{
+          data.contact_disclosure="expanded";
+          data.contacts.phones.push("74951234569");
+        }
+        return data;
+      }});
+    assert.equal(calls.length,otherGap?2:1);
+    assert.equal(out.stats.fullSweepCompleted,true);
+    assert.equal(db.direct_buyers[0].__evidence.saby.contact_disclosure,otherGap?"expanded":"pending");
+    if(otherGap){
+      assert.equal(calls[1].contacts,true);
+      assert.equal(calls[1].trucks,true);
+      assert.equal(calls[1].retryPass,true);
+      assert.equal(db.direct_buyers[0].__evidence.saby.phones.length,2);
+      assert.equal(out.passState.full_card_attempts["retry:"+innA].contacts,true);
+    }
+  }
+});

@@ -8553,6 +8553,7 @@ ${JSON.stringify(gaps)}
   });
 
   finishStep(statuses[9]);
+  const stage10DurationMs=Math.max(0,statuses[9].completedAt-stage10StartedAt);
   statuses[9].detail =
     `выполнен · ${rowCount(finalResult)} организаций · identity-кластеров: ${identityResolution.clusters} · точечных поисков: ${targetedSearches}` +
     (statisticsState?` · статистика: ${statisticsState.numeric??statisticsState.accepted}/8 числовых · н/д: ${8-(statisticsState.numeric??statisticsState.accepted)}`:"") +
@@ -8765,7 +8766,7 @@ ${JSON.stringify(gaps)}
       contact_conflict_verifications:Object.fromEntries(phoneConflictProofs),
       contact_unsearched_ids: [...contactUnsearched],
       contact_stats: stats,
-      stage10_duration_ms: Date.now() - stage10StartedAt,
+      stage10_duration_ms: stage10DurationMs,
       stage11_duration_ms: Date.now() - stage11StartedAt
     });
   };
@@ -9534,6 +9535,7 @@ ${JSON.stringify(gaps)}
   }));
 
   finishStep(statuses[10]);
+  const stage11DurationMs=Math.max(0,statuses[10].completedAt-stage11StartedAt);
   statuses[10].detail =
     `выполнен · web-first ${googleCompanies.length - contactUnsearched.size} / ${googleCompanies.length} · отложено: ${contactUnsearched.size} · REVIEW: ${finalQuality.report.review_records} · QA: OK`;
   // Finance is researched and checkpointed independently BEFORE Saby.
@@ -9552,7 +9554,8 @@ ${JSON.stringify(gaps)}
     contact_primary_results:Object.fromEntries(primaryResults),
     contact_unsearched_ids:[...contactUnsearched],
     contact_stats:contactStats,
-    stage11_duration_ms:Date.now()-stage11StartedAt
+    stage10_duration_ms:stage10DurationMs,
+    stage11_duration_ms:stage11DurationMs
   });
   await progress({
     phase: "saby", step: 11, percent: 96,
@@ -9620,12 +9623,15 @@ ${JSON.stringify(gaps)}
       ? "отключен (SABY_STAGE12_ENABLED=false)"
       : `${sabyStats.deferred>0?"частично выполнен":"выполнен"} · проверено ${sabyStats.processed} / ${sabyStats.scheduled} · телефоны +${sabyStats.phonesAdded} · транспорт +${sabyStats.transportsAdded} · отложено ${sabyStats.deferred}`;
   }
+  const stage12DurationMs=Math.max(0,statuses[11].completedAt-stage12StartedAt);
+  const postSabyStartedAt=Date.now();
   // Finish remaining contact gaps using newly discovered site hints after
   // Saby. The cumulative HTTP budget is shared with the prepass. No paid
   // contact searches are restarted and no Stage13 score is changed here.
   if(executionMode==="full"&&(publicContactEnabled(process.env)||fnsContactEnabled(process.env))){
     await persistCheckpoint("saby",{
       stage11_completed:true,public_contact_post_saby_ready:true,final_result:finalResult,
+      stage12_duration_ms:stage12DurationMs,
       saby_stats:sabyStats,saby_completed_inns:sabyOutcome.completedInns,
       saby_deferred_inns:sabyOutcome.deferredInns,saby_attempted_inns:sabyOutcome.attemptedInns
     });
@@ -9643,6 +9649,7 @@ ${JSON.stringify(gaps)}
       fnsContactOutcomes=state.outcomes;fnsContactStats=state.stats;
     }
   }
+  const postSabyDurationMs=Date.now()-postSabyStartedAt;
   // Stage 13: exact 57-model catalog stays deterministic. Optionally classify
   // UNKNOWN models using the existing OpenAI client, without web search.
   // AI may establish only the ordinary 20-39 group, never green/white or A/B/C.
@@ -9707,9 +9714,10 @@ ${JSON.stringify(gaps)}
     priority_stats:priorityStats,
     priority_ai_stats:priorityAIStats,
     stage13_duration_ms:statuses[12].completedAt-statuses[12].startedAt,
-    stage10_duration_ms: Date.now() - stage10StartedAt,
-    stage11_duration_ms: Date.now() - stage11StartedAt,
-    stage12_duration_ms: Date.now() - stage12StartedAt
+    stage10_duration_ms:stage10DurationMs,
+    stage11_duration_ms:stage11DurationMs,
+    stage12_duration_ms:stage12DurationMs,
+    post_saby_contacts_duration_ms:postSabyDurationMs
   });
 
   return {
@@ -9743,7 +9751,7 @@ ${JSON.stringify(gaps)}
       phoneVerified,
       deadlineSkipped,
       browserCircuitOpen,
-      stage11DurationMs: Date.now() - stage11StartedAt
+      stage11DurationMs
     },
     saby: sabyStats,
     priority:priorityStats

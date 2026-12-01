@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {extractSabyPrivateRegistryTriplet,verifySabyPrivateRegistryAlias} from "../src/sabyPublicIdentityFallback.js";
-import {recoverSabyExactNameCandidate,eligibleSabyNameRecovery} from "../src/sabyNameSearchRecovery.js";
+import {recoverSabyExactNameCandidate,eligibleSabyNameRecovery,createSabySettledNameRecoveryGate} from "../src/sabyNameSearchRecovery.js";
 import {safeSabyRegisteredNameQuery,submitSabyCompanySearch} from "../src/sabySearch.js";
 
 const inn="7707083893",kpp="770701001",ogrn="1027700132195";
@@ -84,4 +84,28 @@ test("settled foreign-only results may recover a fresh strict name candidate; no
     if(out.row)assert.equal(out.reason,"registered_name_query_requires_card_verification");
   }
   assert.equal(eligibleSabyNameRecovery({...selection,reason:"branch_only"},true),false);
+});
+
+
+test("early alternate name search requires two settled exact-INN samples, not merely elapsed time",()=>{
+  const selection={reason:"no_unambiguous_head",observed:1,foreignInnRows:1,notExact:0,
+    primaryCandidates:0,branches:0,rawCandidates:1,uniqueTitles:1,geometryDuplicates:0,rejectedFragments:0};
+  const base={selection,state:{inputExact:true,serviceError:false,explicitEmpty:false,spinnerVisible:true},
+    beforeSearch:{inputExact:false,serviceError:false,spinnerVisible:true},
+    settled:true,onListRoute:true,elapsedMs:3000,nowMs:1000};
+  const gate=createSabySettledNameRecoveryGate();
+  assert.equal(gate.observe(base),false);
+  assert.equal(gate.observe({...base,nowMs:1699}),false);
+  assert.equal(gate.observe({...base,nowMs:1700}),true);
+  for(const delta of [{settled:false},{onListRoute:false},{elapsedMs:2999},
+    {state:{...base.state,inputExact:false}},{state:{...base.state,serviceError:true}},
+    {state:{...base.state,explicitEmpty:true}},
+    {beforeSearch:{...base.beforeSearch,spinnerVisible:false}},
+    {selection:{...selection,rawCapped:true}},{selection:{...selection,primaryCandidates:1}}]){
+    gate.reset();assert.equal(gate.observe(base),false);
+    assert.equal(gate.observe({...base,nowMs:1800,...delta}),false);
+    assert.equal(gate.observe({...base,nowMs:2500}),false);
+  }
+  gate.reset();assert.equal(gate.observe(base),false);
+  assert.equal(gate.observe({...base,nowMs:2000,selection:{...selection,observed:2}}),false);
 });

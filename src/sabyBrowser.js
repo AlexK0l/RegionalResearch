@@ -8,7 +8,7 @@ import { readSabyFinancials } from "./sabyFinancials.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
-import {recoverSabyExactNameCandidate,eligibleSabyNameRecovery} from "./sabyNameSearchRecovery.js";
+import {recoverSabyExactNameCandidate,eligibleSabyNameRecovery,createSabySettledNameRecoveryGate} from "./sabyNameSearchRecovery.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch,
   trackSabySessionSockets,hasSabySessionSocketTracker}
   from "./sabySearchTransport.js";
@@ -461,6 +461,8 @@ async function openCompany(page, row, settings, timing=null) {
   let until=Date.now()+Math.min(18000,settings.timeoutMs);
   let submissionAt=Date.now(),transportRecoveryUsed=false;
   let rows=[],selection="not_found",lastSelected=null,nameRecovered=false;
+  const earlyNameGate=createSabySettledNameRecoveryGate();
+  let nextNameProbe=0;
   async function candidates() {
     // For optional fallback retain branch rows for Node-side
     // classification, then exclude them BEFORE opening any candidate.
@@ -517,6 +519,22 @@ async function openCompany(page, row, settings, timing=null) {
       if(!catalog.historyHit||await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))break;
       rows=[];
     }
+    // A settled foreign-only result can proceed to the same strict
+    // alternate-name search after two concordant idle observations.
+    // A primary result, ambiguity, changed query or service error
+    // preserves the original polling/review behavior.
+    if(publicFallback&&eligibleSabyNameRecovery(selected,transport?.hasIdleCompletedExactInnQuery())&&
+       Date.now()-submissionAt>=3000&&Date.now()>=nextNameProbe&&isListRoute()){
+      nextNameProbe=Date.now()+700;
+      const state=await readSabySearchState(page,inn).catch(()=>null);
+      if(earlyNameGate.observe({selection:selected,state,beforeSearch,
+        settled:transport?.hasIdleCompletedExactInnQuery(),onListRoute:isListRoute(),
+        elapsedMs:Date.now()-submissionAt,nowMs:Date.now()})){
+        console.info("[SABY_SEARCH_NAME_RECOVERY_EARLY] settled_non_primary");
+        break;
+      }
+    }else if(!eligibleSabyNameRecovery(selected,transport?.hasIdleCompletedExactInnQuery()))
+      earlyNameGate.reset();
     // Do not wait the entire 18s when a newly appeared, query-scoped
     // empty result is stable and all exact-INN HTTP requests finished.
     // On unrecognized layouts/global spinners retain the old behavior.
@@ -579,6 +597,8 @@ async function openCompany(page, row, settings, timing=null) {
         beforeSearch=await measure("baseline_ms",()=>readSabySearchState(page,inn).catch(()=>null));
         beforeScoped=settings.scopedSearchEmpty===true?await readScopedSabyEmpty(page,inn):null;
         nextScopedProbe=0;
+        nextNameProbe=0;
+        earlyNameGate.reset();
         transport.arm();
         const second=await measure("submit_ms",submitSearch);
         if(!second.ok)
@@ -1757,6 +1777,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     if(!fullCard||!markup?.moreContacts||!sameCard()){
       if(markup?.contacts){
         timing.markup_contacts_hits=1;
+        // A newly scoped snapshot with no more-control is not proof
+        // that an earlier failed disclosure actually succeeded.
         return markup.contacts;
       }
       return ownContacts(page);
@@ -1777,6 +1799,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       expanded={contacts:base,restored:false,status:"disclosure_failed",closure:"unknown"};
     }
     contactPanelRestored=expanded.restored;
+    // The verified own "more" was observed, but base contacts alone do
+    // not establish that its additional entries were read. Preserve
+    // only a bounded status, not panel text or speculative candidates.
+    result.contact_disclosure=expanded.status==="expanded"&&expanded.restored===true?
+      "expanded":"pending";
     console.info("[SABY_CONTACT_MORE] "+JSON.stringify({
       status:expanded.status,restored:expanded.restored,closure:expanded.closure,
       phones_before:base?.phones?.length||0,emails_before:base?.emails?.length||0,
@@ -1792,7 +1819,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     }
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
-      needsRevenue:!optimized||sabyFinancialGaps(row).revenue
+      needsRevenue:!optimized||sabyFinancialGaps(row).revenue,
+      needsEmployees:!optimized||sabyFinancialGaps(row).employees
     });
   });
   // New production contact visits read contacts FIRST, then only visible
@@ -1924,6 +1952,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          retryPriorPartial:sections?.retryPass===true?priorPartial:null,
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,

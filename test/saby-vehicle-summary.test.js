@@ -600,3 +600,56 @@ test("partial-fleet retry prioritizes missing categories but requires all fresh 
   assert.deepEqual(visited,["Грузовые","Легковые"]);
   assert.equal(r.fleet.count,5);
 });
+
+
+test("exact same-index retry never exports historical rows as fresh; recoverable failures retain full collection",async()=>{
+  for(const mode of ["terminal","recovered","window","changed_index","wrong_company"]){
+    let route=url;
+    const count=mode==="changed_index"?4:3;
+    const summary={count:count+2,groups:[{key:"1",category:"Грузовые",count,vehicles:null},
+      {key:"2",category:"Автобусы",count:2,vehicles:null}]};
+    const prior={status:"partial",announced_count:5,
+      categories:[{category:"Грузовые",count:3},{category:"Автобусы",count:2}],
+      groups:[{category:"Грузовые",count:3,vehicles:Array.from({length:3},()=>({model:"MODEL",year:null})),
+        observed_at:"2026-11-30T12:00:00Z"}]};
+    const visited=[],diag=[];
+    let missingAttempts=0;
+    const r=await collectSabyVehicleInventory({url:()=>route},{
+      originalUrl:url,readSummary:async()=>structuredClone(summary),sharedCategoryHydration:true,
+      retryPriorPartial:prior,retryPriorityCategories:["Автобусы"],readDrawerPresence:async()=>"visible",
+      wait:async()=>{},onDiagnostic:d=>diag.push(d),
+      readTree:async(_p,{category,expected})=>({status:"observed",category,expected,
+        groupKey:category==="Грузовые"?"-1":"-2",rows:[{key:"1",label:"MODEL"}],hasMore:true}),
+      collectTree:async(_p,{category,expected})=>{
+        visited.push(category);
+        if(mode==="wrong_company"){route=url.replace("12345678-","22345678-");}
+        if(category==="Автобусы"){
+          missingAttempts++;
+          if(mode==="terminal"||mode==="changed_index")
+            return {status:"incomplete",reason:"invalid_model",expected,rows:0,
+              observed_rows:expected,row_issue:"no_letters",row_index:0,same_company:true};
+          if(mode==="window"&&missingAttempts===1)
+            return {status:"incomplete",reason:"footer_missing",expected,rows:1,
+              footer_state:"button_missing",clicks:0,same_company:true};
+        }
+        return {status:"complete",expected,vehicles:Array.from({length:expected},()=>({model:"MODEL",year:null}))};
+      }
+    });
+    if(mode==="terminal"){
+      assert.deepEqual(visited,["Автобусы"]);
+      assert.equal(r.fleet,null);assert.deepEqual(r.partial.groups,[]);
+      assert.equal(diag.find(d=>d.reason==="retry_prior_groups_preserved").vehicles,3);
+    }else if(mode==="wrong_company"){
+      assert.equal(r.status,"missing");assert.equal(r.partial,null);assert.equal(r.fleet,null);
+    }else if(mode==="changed_index"){
+      assert.deepEqual(visited,["Автобусы","Грузовые"]);
+      assert.equal(r.fleet,null);assert.equal(r.partial.groups[0].count,4);
+    }else if(mode==="window"){
+      assert.deepEqual(visited,["Автобусы","Грузовые"]);
+      assert.equal(r.fleet,null);assert.equal(r.partial.groups[0].count,3);
+      assert.equal(diag.some(d=>d.reason==="retry_prior_groups_preserved"),false);
+    }else{
+      assert.ok(visited.includes("Грузовые"));assert.equal(r.fleet.count,5);
+    }
+  }
+});
