@@ -464,3 +464,10 @@ Playwright transfers may not appear in that UI either. Do not retry
 unsafe/blocked downloads by changing security policy. No interception,
 private endpoint requests, raw network logs, HAR files, or secret data.
 The diagnostic does not claim that the download failure is fixed.
+
+The local assistant runtime blocked the synthetic loopback page through
+its own administrator browser policy; this is not evidence about the VPS
+and the restriction was not bypassed. The probe now classifies that
+specific Playwright navigation error without logging the URL. The offline
+observer fixture uses Playwright's actual response.status() method (an
+initial test incorrectly mocked it as a numeric property).

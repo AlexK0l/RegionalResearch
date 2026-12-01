@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
 import {observeSabyDownloadNetwork,sabyDownloadUrlKind,classifyChromiumDownloadReason,
-  makeSabyTransferFixture,createSabyTransferProbeServer,inspectChromiumDownload,runSabyTransferPreflight}
+  makeSabyTransferFixture,createSabyTransferProbeServer,inspectChromiumDownload,runSabyTransferPreflight,safeSabyTransferException}
   from "../src/sabyExportTransferDiagnostics.js";
 import {checkSabyExportZip} from "../src/sabyExportWorkbook.js";
 
@@ -13,8 +13,8 @@ test("bounded passive observer correlates exact URL and redirects without return
   const b={url:()=>"https://download.example.test/private?key=secret",redirectedFrom:()=>a,failure:()=>({errorText:"net::ERR_CONNECTION_RESET"})};
   const c={url:()=>"https://online.saby.ru/other-secret",failure:()=>({errorText:"arbitrary private text"})};
   for(const r of [a,b,c])context.emit("request",r);
-  context.emit("response",{request:()=>a,status:302});
-  context.emit("response",{request:()=>c,status:403});
+  context.emit("response",{request:()=>a,status:()=>302});
+  context.emit("response",{request:()=>c,status:()=>403});
   context.emit("requestfailed",b);context.emit("requestfailed",c);
   spy.identify({url:b.url});
   const out=spy.finish();
@@ -80,5 +80,19 @@ test("preflight setup failure cannot authorize Saby transfer",async()=>{
   const result=await runSabyTransferPreflight({newPage:async()=>{throw Error("private");}},{onDiagnostic:e=>events.push(e)});
   assert.deepEqual(result,{http:false,blob:false,ok:false});
   assert.equal(events.at(-1).phase,"setup");
+  assert.ok(!JSON.stringify(events).includes("private"));
+});
+
+test("browser policy rejection is reported without URL and never bypassed",async()=>{
+  const e=Error("Page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at http://127.0.0.1:1234/private\nCall log: secret");
+  assert.equal(safeSabyTransferException(e),"ERR_BLOCKED_BY_ADMINISTRATOR");
+  assert.equal(safeSabyTransferException(Error("private token")),"unavailable");
+  assert.equal(safeSabyTransferException({name:"TimeoutError",message:"private"}),"timeout");
+  const events=[];
+  const result=await runSabyTransferPreflight({
+    newPage:async()=>({goto:async()=>{throw e;},close:async()=>{}})
+  },{onDiagnostic:event=>events.push(event)});
+  assert.equal(result.ok,false);
+  assert.equal(events.at(-1).reason,"ERR_BLOCKED_BY_ADMINISTRATOR");
   assert.ok(!JSON.stringify(events).includes("private"));
 });

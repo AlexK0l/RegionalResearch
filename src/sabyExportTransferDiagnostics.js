@@ -10,6 +10,16 @@ import XLSX from "xlsx";
 const hash=value=>createHash("sha256").update(String(value)).digest("hex");
 const safeCode=value=>typeof value==="string"&&/^net::ERR_[A-Z0-9_]{1,80}$/.test(value)?value.slice(5):
   value==="canceled"||value==="cancelled"?"canceled":"unclassified";
+export function safeSabyTransferException(error){
+  if(error?.name==="TimeoutError"||error?.message==="SABY_EXPORT_TRANSFER_PROBE_TIMEOUT")return "timeout";
+  // A Playwright navigation error includes a URL; extract only an exact
+  // Chromium network code from the first line, never the URL/call log.
+  const first=typeof error?.message==="string"?error.message.split(/\r?\n/u,1)[0]:"";
+  const found=[...first.matchAll(/(?:^|[\s:])net::(ERR_[A-Z0-9_]{1,80})(?=$|[\s:])/g)];
+  if(found.length===1)return found[0][1];
+  if(/^SABY_EXPORT_TRANSFER_PROBE_[A-Z_]{1,70}$/.test(first))return first;
+  return "unavailable";
+}
 const uniq=a=>[...new Set(a)].sort();
 const validHttp=n=>Number.isInteger(n)&&n>=100&&n<=599;
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_TRANSFER_"+code);};
@@ -219,13 +229,13 @@ export async function runSabyTransferPreflight(context,{timeout=12000,onDiagnost
         need(observed.equals(bytes),"PROBE_BYTES_MISMATCH");
         result[mode]=true;
         onDiagnostic({stage:"download_preflight",mode,status:"ok",bytes:observed.length});
-      }catch{
-        onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,reason:"unavailable"});
+      }catch(error){
+        onDiagnostic({stage:"download_preflight",mode,status:"failed",phase,reason:safeSabyTransferException(error)});
       }finally{
         if(download){await bounded(download.cancel(),2000).catch(()=>{});await bounded(download.delete(),2000).catch(()=>{});}
       }
     }
-  }catch{onDiagnostic({stage:"download_preflight",status:"failed",phase:"setup",reason:"unavailable"});}
+  }catch(error){onDiagnostic({stage:"download_preflight",status:"failed",phase:"setup",reason:safeSabyTransferException(error)});}
   finally{
     await page?.close().catch(()=>{});
     if(server){
