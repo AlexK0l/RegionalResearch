@@ -135,7 +135,7 @@ check_queue
 PILOT_ARGS=()
 RUNTIME=480
 if [ -n "$RESUME" ]; then
-  echo "=== VERIFY EXISTING PILOT AND ACKNOWLEDGED RECEIPT ==="
+  echo "=== VERIFY EXISTING PILOT AND DURABLE RECEIPTS ==="
   PLAN="$RUNROOT/pilot-$RESUME.json"
   sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" \
     --run="$OUT" --pilot="$PLAN"

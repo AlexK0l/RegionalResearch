@@ -16,6 +16,7 @@ import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
+import {readSabyExportEvidenceWithRecovery} from "../src/sabyExportOwnerRecovery.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -66,11 +67,13 @@ async function main(){
     need(pilotPath&&/^\d{9,12}$/.test(arg("resume-stamp")||""),"RESUME_ARGS");
     resume=loadSabyExportResume(dest,pilotPath);
     pilot=resume.pilot;pilotSha=resume.pilotSha;
+    need(resume.mode!=="continue_unsubmitted"||isolated&&!manual,"CONTINUATION_REQUIRES_ISOLATED");
+    need(!manual||resume.mode==="recover_download","OPERATOR_FILE_ALREADY_RECONCILED");
     if(manual)operatorRecovery=await readSabyOperatorFile({file:operatorFile,root:parent,
       expectedSha256:operatorSha,ticket:resume.ticket,confirmed:true});
     await atomicJson(dest,"resume-"+arg("resume-stamp")+".json",{
       version:1,commit:arg("expected-sha"),pilot_sha256:pilotSha,
-      profile_mode:isolated?"new_isolated":"existing",
+      profile_mode:isolated?"new_isolated":"existing",resume_mode:resume.mode,
       ...(manual?{operator_handoff:{inn:resume.ticket.owner.inn,file_sha256:operatorSha,
         source:"operator_supplied",same_receipt_attested_by_operator:true}}:{}),
       original_hashes:resume.originalHashes,previous_report:resume.report,previous_ledger:resume.ledger
@@ -96,7 +99,9 @@ async function main(){
   const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
   await fs.chmod(downloadsPath,0o700);
   let result,isolatedProfile=null;
-  const blocked=()=>({stopped:"reconciliation_required",ledger:resume.ledger,
+  // A failed preflight has not touched any company. Preserve the prior
+  // pre-reservation review/stop reason so continuation stays possible.
+  const blocked=()=>({stopped:resume.mode==="continue_unsubmitted"?resume.report.stopped:"reconciliation_required",ledger:resume.ledger,
     review:resume.report.review,unprocessed:resume.report.unprocessed});
   try{
     // This opt-in uses a newly created private profile for both the
@@ -153,13 +158,16 @@ async function main(){
             kpp:recoveryTicket.owner.kpp,verified_at:recoveryTicket.owner.verified_at
           }}
         }:sourceRows.get(r.inn);
-        const card=await openSabyExportCard(page,r,settings,pilot?{sourceRow,onEvent:log}:{});
+        let card=await openSabyExportCard(page,r,settings,pilot?{sourceRow,onEvent:log}:{});
         if(pilot){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
           }else{
-            const evidence=await readSabyExportCardEvidence(page,card,{onEvent:log});
-            supplements.set(r.inn,{evidence,after:Boolean(recoveryTicket)});
+            const result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
+              reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),
+              readEvidence:(verified,opts)=>readSabyExportCardEvidence(page,verified,opts),onEvent:log});
+            card=result.card;
+            supplements.set(r.inn,{evidence:result.evidence,after:Boolean(recoveryTicket)});
           }
         }
         return card;
@@ -169,11 +177,11 @@ async function main(){
       // recovery, a fresh history baseline may not exist. Use the same
       // bounded pending-to-ready correlation as the initial live smoke.
       // Never accept any persisted previous receipt key.
-      allowFirstUnbaselinedSmoke:(!resume||manual)&&has("first-unbaselined-smoke"),
+      allowFirstUnbaselinedSmoke:(!resume||manual||resume.mode==="continue_unsubmitted")&&has("first-unbaselined-smoke"),
       excludedReceiptKeys:resume?resume.ledger.items.map(t=>t.receipt_key).filter(Boolean):[],
       openVerifiedCard:openCard,onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
-      ...(resume?{snapshot:resume.ledger,recoverDownload:!manual}:{}),
+      ...(resume?{snapshot:resume.ledger,recoverDownload:resume.mode==="recover_download"&&!manual}:{}),
       ...(manual?{operatorRecovery:{...operatorRecovery,prepare:async t=>{
         const c=await openCard({inn:t.owner.inn,name:t.owner.name},{recoveryTicket:t});
         need(c.owner.inn===t.owner.inn&&c.owner.kpp===t.owner.kpp&&c.owner.source_url===t.owner.source_url&&

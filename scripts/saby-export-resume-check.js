@@ -4,7 +4,8 @@ const arg=k=>process.argv.slice(2).find(x=>x.startsWith("--"+k+"="))?.slice(k.le
 try{
   const x=loadSabyExportResume(arg("run"),arg("pilot"));
   console.log("[SABY_EXPORT_RESUME_PLAN] "+JSON.stringify({
-    inn:x.ticket.owner.inn,prior_commit:x.report.commit,remaining:x.report.unprocessed.length,
+    mode:x.mode,inn:x.ticket?.owner.inn??x.report.review[0]?.inn,prior_commit:x.report.commit,
+    remaining:x.remaining.length,parsed:x.ledger.items.filter(t=>t.state==="parsed").length,
     saved_supplement:x.priorSupplement!==null,plan_sha256:x.pilotSha,new_save_for_recovery:false
   }));
 }catch(error){

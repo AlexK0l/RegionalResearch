@@ -12,6 +12,7 @@ const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_RESUME_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const sameJson=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const preSubmitStops=new Map([["card_open_error","card_unavailable"],["selection_unverified","selection_unverified"]]);
 export function readSabyResumeFile(file,{max=32*1024*1024}={}){
   const st=fs.lstatSync(file);
   need(st.isFile()&&st.size>0&&st.size<=max,"PRIVATE_FILE");
@@ -39,17 +40,30 @@ export function loadSabyExportResume(dir,pilotPath){
     (report.cumulative_wall_ms===undefined||Number.isSafeInteger(report.cumulative_wall_ms)&&report.cumulative_wall_ms>=report.wall_ms)&&
     (report.resume_count===undefined||Number.isSafeInteger(report.resume_count)&&report.resume_count>=1)&&
     report.production_sqlite_writes===0&&report.openai_requests===0&&
-    ["download_failed","reconciliation_required"].includes(report.stopped)&&
-    Array.isArray(report.review)&&report.review.length===0&&Array.isArray(report.states)&&
+    (["download_failed","reconciliation_required"].includes(report.stopped)||preSubmitStops.has(report.stopped))&&
+    Array.isArray(report.review)&&Array.isArray(report.states)&&
     Array.isArray(report.observations)&&Array.isArray(report.unprocessed),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
   const active=ledger.items.filter(x=>!["parsed","fallback"].includes(x.state));
-  const ticket=active[0];
-  need(active.length===1&&ticket.state==="uncertain"&&ticket.reason==="download_failed"&&hex(ticket.receipt_key),"NO_ACKNOWLEDGED_DOWNLOAD");
+  const continuing=preSubmitStops.has(report.stopped);
+  const ticket=continuing?null:active[0];
+  if(continuing){
+    // No browser click can have been authorized for the reviewed company
+    // because reserve is persisted first. Never reinterpret an uncertain,
+    // submitted, ready, or fallback ticket as an unsubmitted company.
+    need(active.length===0&&ledger.items.length>0&&ledger.items.every(t=>t.state==="parsed")&&
+      sameJson(ledger.items.map(t=>t.owner.inn),ids.slice(0,ledger.items.length))&&
+      report.review.length===1&&report.review[0]?.reason===preSubmitStops.get(report.stopped)&&
+      report.review[0]?.inn===ids[ledger.items.length],"PRE_SUBMIT_CONTINUATION");
+  }else{
+    need(report.review.length===0&&active.length===1&&ticket.state==="uncertain"&&ticket.reason==="download_failed"&&hex(ticket.receipt_key),"NO_ACKNOWLEDGED_DOWNLOAD");
+  }
   need(ledger.items.every(t=>samples.some(s=>s.inn===t.owner.inn&&sabyNameMatches(s.name,t.owner.name)))&&
     report.states.length===ledger.items.length&&ledger.items.every(t=>report.states.some(s=>s.inn===t.owner.inn&&
-      s.state===t.state&&(s.reason??null)===(t.reason??null))),"LEDGER_REPORT");
-  const unprocessed=ids.filter(inn=>!ledger.items.some(t=>t.owner.inn===inn));
+      s.state===t.state&&(s.reason??null)===(t.reason??null)&&
+      (s.file_source??null)===(t.file_source??null))),"LEDGER_REPORT");
+  const remaining=ids.filter(inn=>!ledger.items.some(t=>t.owner.inn===inn));
+  const unprocessed=remaining.filter(inn=>!report.review.some(r=>r.inn===inn));
   need(sameJson(report.unprocessed,unprocessed),"REMAINING_PLAN");
   const parsed=ledger.items.filter(t=>t.state==="parsed");
   need(report.observations.length===parsed.length,"OBSERVATIONS");
@@ -61,10 +75,23 @@ export function loadSabyExportResume(dir,pilotPath){
   }
   // An interrupted sink write requires explicit reconciliation, not
   // overwriting the old observation or fabricating a second one.
-  for(const name of ["observation-"+ticket.id+".json","vehicle-evidence-"+ticket.id+".json"])
-    need(!fs.existsSync(path.join(dir,name)),"OBSERVATION_ALREADY_EXISTS");
-  const supplementFile=path.join(dir,"supplement-"+ticket.id+".json");
-  const priorSupplement=fs.existsSync(supplementFile)?readSabyResumeFile(supplementFile).value:null;
+  // A supplement is durably written before reserve: an orphan supplement
+  // blocks continuation even if the old report otherwise looks complete.
+  const parsedIds=new Set(parsed.map(t=>t.id)),ledgerIds=new Set(ledger.items.map(t=>t.id));
+  for(const name of fs.readdirSync(dir)){
+    const match=name.match(/^(observation|vehicle-evidence|supplement)-([a-f0-9-]{36})\.json$/);
+    if(!match)continue;
+    need(ledgerIds.has(match[2]),"ORPHAN_ARTIFACT");
+    if(match[1]!=="supplement")need(parsedIds.has(match[2]),"OBSERVATION_ALREADY_EXISTS");
+  }
+  if(continuing)for(const t of parsed){
+    const e=readSabyResumeFile(path.join(dir,"vehicle-evidence-"+t.id+".json")).value;
+    need(e.id===t.id&&e.inn===t.owner.inn&&e.file_sha256===t.file_sha256&&
+      (e.file_source??null)===(t.file_source??null),"VEHICLE_EVIDENCE");
+  }
+  const supplementFile=ticket?path.join(dir,"supplement-"+ticket.id+".json"):null;
+  const priorSupplement=supplementFile&&fs.existsSync(supplementFile)?readSabyResumeFile(supplementFile).value:null;
   return {pilot,pilotSha:plan.sha,samples,ledger,ticket,run,report,priorSupplement,
+    mode:continuing?"continue_unsubmitted":"recover_download",remaining,
     originalHashes:{manifest:manifest.sha,report:old.sha,ledger:saved.sha}};
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
+import {requireSabyExportOwnerProof} from "./sabyExportOwnerRecovery.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -935,19 +936,24 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
   const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
   // The markup verifier binds the exact own INN/name and not a related
   // company. Extract only a bounded labelled requisite pair in this root.
+  const lost=reason=>{onEvent({stage:"export_owner_proof_missing",reason});return null;};
   const read=async()=>{
-    if(page.url()!==url||await root.count()!==1)return null;
+    if(page.url()!==url)return lost("route_changed");
+    if(await root.count()!==1)return lost("content_root_not_unique");
     const assessment=await verifySabyCard(page,inn,name,{markupFirst:true});
-    if(!assessment.ok||assessment.proof!=="scoped_markup"||page.url()!==url)return null;
+    if(page.url()!==url)return lost("route_changed");
+    if(!assessment.ok||assessment.proof!=="scoped_markup")return lost("scoped_identity_missing");
     const text=await root.innerText({timeout:3000});
-    if(text.length>135000)return null;
+    if(text.length>135000)return lost("content_bound_exceeded");
     const pair=recoverSabyDetailRequisitePair(text,inn);
     // When the existing registered-identity path independently verified
     // KPP, allow it only if the current scoped markup still matches and
     // the local pair extractor did not report contradictory evidence.
     const accepted=String(opened.identity.kpp||"");
     const kpp=pair.kpp||(pair.reason==="no_scoped_inn_kpp"&&/^\d{9}$/.test(accepted)?accepted:"");
-    if(!/^\d{9}$/.test(kpp)||accepted&&kpp!==accepted||page.url()!==url)return null;
+    if(page.url()!==url)return lost("route_changed");
+    if(!/^\d{9}$/.test(kpp))return lost("scoped_kpp_missing_or_ambiguous");
+    if(accepted&&kpp!==accepted)return lost("kpp_conflict");
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };
   const owner=await read();
@@ -970,29 +976,41 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
 // export. An observed independent category total may reconcile the XLSX;
 // the annual finance reader supplies a fiscal year and exact rubles.
 // No old fleet drawer expansion, extra exported sections or new search.
-export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{}}={}){
-  const guard=async()=>card&&await card.verifyOwner()===true;
-  if(!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visibleOnly=false}={}){
   const route=page.url(),same=()=>page.url()===route;
+  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
+  await guard("before_index");
   const start=performance.now();
   let index=null;
-  for(let n=0;n<3&&!index;n++){
+  const readIndex=async attempt=>{
     if(!same())throw Error("SABY_EXPORT_OWNER_CHANGED");
-    const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt:n+1,...d})});
+    const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt,...d})});
     if(s)index={count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))};
-    if(!index&&n<2)await delay(350);
+  };
+  for(let n=0;n<(visibleOnly?1:3)&&!index;n++){
+    await readIndex(n+1);
+    if(!index&&!visibleOnly&&n<2)await delay(350);
   }
-  if(!same()||!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+  await guard("after_index");
   onEvent({stage:"export_live_index",status:index?"observed":"unknown",
     count:index?.count??null,elapsed_ms:Math.round(performance.now()-start)});
   const financeStart=performance.now();
   let financials=null;
-  try{financials=validSabyFinancialEvidence(await readSabyFinancials(page,{sameCard:same}));}
+  try{financials=validSabyFinancialEvidence(await readSabyFinancials(page,{sameCard:same,visibleOnly}));}
   catch{/* Missing is not zero. Recheck ownership before export. */}
-  if(!same()||!await guard())throw Error("SABY_EXPORT_OWNER_CHANGED");
+  await guard("after_finance");
   onEvent({stage:"export_live_finance",revenue_verified:financials?.revenue_rub!=null,
-    employees_verified:financials?.employees!=null,elapsed_ms:Math.round(performance.now()-financeStart)});
-  return {owner:structuredClone(card.owner),index,financials,observed_at:new Date().toISOString()};
+    employees_verified:financials?.employees!=null,mode:visibleOnly?"visible_only_recovery":"full",
+    elapsed_ms:Math.round(performance.now()-financeStart)});
+  // Finance's existing bounded scroll can mount a previously absent
+  // summary. One read only; no extra scrolling/drawer action.
+  if(!index&&!visibleOnly){
+    await readIndex(4);
+    await guard("after_finance_index");
+    onEvent({stage:"export_live_index_after_finance",status:index?"observed":"unknown",count:index?.count??null});
+  }
+  return {owner:structuredClone(card.owner),index,financials,observed_at:new Date().toISOString(),
+    mode:visibleOnly?"visible_only_recovery":"full"};
 }
 
 export function readSabyContactAncestorText(heading){

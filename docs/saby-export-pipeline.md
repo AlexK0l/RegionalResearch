@@ -593,3 +593,47 @@ SheetJS a private bounded copy. Keep the original strict comparison and
 add repeated success/rejected-owner parsing assertions for unchanged
 bytes, object keys, hash, and on-disk file. This is a parser-side fix,
 not a weakened assertion or a change to receipt/owner safeguards.
+
+## Successful isolated Saby transfer; resume a pre-reservation stop
+
+The bdf4d5a operator run passed 68/68 tests and validated the original
+manual XLSX SHA/owner/sheet selection. Isolated HTTP and Blob controls
+passed before and after authentication. The AБЗ Сегежа observation
+was committed as operator_supplied, with annual revenue 7,577,000 rubles
+for 2025 and four employees matching stored facts. A NEW company
+(1000004600) was found, verified, exported About-only (Fleet explicitly
+disabled), downloaded from the exact ready receipt with HTTP 200,
+113162 bytes in 652 ms, parsed and durably recorded. Annual revenue
+7,149,000 rubles for 2025 and nine staff match stored facts. This is
+the first automated Saby transfer demonstrated in the isolated newly
+authenticated profile. No prior contacts were lost in these two cases.
+
+The next company (1000001542) failed exact owner re-verification after
+the full finance attempt, before selection/reserve/Save. The log does
+not prove that the underlying company changed; finance scrolling may
+unmount/recreate scoped identity markup. There are two parsed tickets,
+one reviewed unsubmitted company and five other unprocessed companies.
+No unresolved active ticket; production 187 and all services restored.
+
+Resume in the isolated profile from a card_open_error or
+selection_unverified only when the ledger contains the exact parsed
+prefix, report review matches the next company, remaining plan matches,
+all prior observation and vehicle evidence identities/hashes/provenance
+match, and no orphan artifacts exist. Archive original report/ledger.
+No new operator workbook, no second submission for parsed tickets,
+all old receipt keys excluded. Retry the reviewed company FIRST.
+Failed preflight preserves the pre-submit stop/review, not an invented
+uncertain receipt. Actual pending/uncertain Save states remain blocked.
+
+Bounded same-route owner proof retries allow transient remounts but do
+not waive scoped INN/name/KPP checks. If full supplement still loses
+proof on that same route, discard it and reopen the same previously
+verified card once, positively verify the exact same owner, and read
+only already visible finance on that new attempt. Record visible-only
+mode separately, and never turn missing revenue into zero or use the
+unverified previous amount. A different route or KPP, or second failed
+proof, stops before Save. Log safe failed-proof phase and reason. One
+extra passive fleet summary read after successful finance may see a
+newly mounted widget, without additional scrolling. No independent
+index was observed for the two processed companies; completeness of
+positive fleets remains a quality gate, not established by download.

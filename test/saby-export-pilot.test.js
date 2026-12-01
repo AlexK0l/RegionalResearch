@@ -210,3 +210,47 @@ test("resume validates original plan, manifest, acknowledged receipt and remaini
     assert.equal(loadSabyExportResume(dir,pilotPath).report.resume_count,1);
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
+
+test("continue only unsubmitted companies after a pre-reservation stop, retain completed receipt provenance",async()=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-export-continue-")),root=fs.realpathSync(temp);
+  try{
+    const stamp="1796126715",dir=path.join(root,"result-"+stamp),pilotPath=path.join(root,"pilot-"+stamp+".json");
+    fs.mkdirSync(dir);
+    const plan=buildSabyExportPilot(source(),{sourceId:"test"}),bytes=JSON.stringify(plan,null,2)+"\n";
+    fs.writeFileSync(pilotPath,bytes);
+    const planSha=h(bytes),ids=plan.references.map(x=>x.inn),first=plan.cohort.selected[0].row;
+    const owner={inn:ids[0],name:first["Организация"],verified:true,kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+    let saved;
+    const q=createSabyExportQueue({maxPending:1,persist:async s=>{saved=s;},now:()=>timestamp});
+    const t=await q.reserve(owner,request),key=h("ready-receipt"),sha=h("operator-xlsx");
+    await q.submitted(t.id,key);await q.ready(t.id,key);await q.uncertain(t.id,"download_failed");
+    await q.parsedFromOperatorFile(t.id,key,{identity:{status:"matched_export",inn:owner.inn,kpp:owner.kpp,name:owner.name},
+      file_sha256:sha,file_source:"operator_supplied"},{operatorConfirmed:true,expectedSha256:sha});
+    const obs={id:t.id,inn:owner.inn,file_sha256:sha,identity:"matched_export",selected_request:request,file_source:"operator_supplied"};
+    const put=(name,data)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(data,null,2)+"\n");
+    const commit="a".repeat(40);
+    put("run.json",{version:1,commit,max_pending:1,companies:ids,pilot_sha256:planSha});
+    const report={version:1,commit,max_pending:1,pilot_sha256:planSha,wall_ms:1000,stopped:"card_open_error",
+      states:[{inn:owner.inn,state:"parsed",file_source:"operator_supplied"}],
+      review:[{inn:ids[1],reason:"card_unavailable"}],observations:[obs],unprocessed:ids.slice(2),
+      production_sqlite_writes:0,openai_requests:0};
+    put("report.json",report);put("ledger.json",saved);put("observation-"+t.id+".json",obs);
+    put("vehicle-evidence-"+t.id+".json",{id:t.id,inn:owner.inn,file_sha256:sha,file_source:"operator_supplied"});
+    const original=fs.readFileSync(path.join(dir,"ledger.json"));
+    const checked=loadSabyExportResume(dir,pilotPath);
+    assert.equal(checked.mode,"continue_unsubmitted");assert.equal(checked.ticket,null);
+    assert.deepEqual(checked.remaining,ids.slice(1));assert.deepEqual(checked.ledger,saved);
+    assert.deepEqual(fs.readFileSync(path.join(dir,"ledger.json")),original);
+    put("report.json",{...report,review:[{inn:ids[0],reason:"card_unavailable"}]});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/PRE_SUBMIT_CONTINUATION/);
+    put("report.json",{...report,unprocessed:ids.slice(1)});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/REMAINING_PLAN/);
+    put("report.json",report);
+    const orphan="supplement-00000000-0000-4000-8000-000000000999.json";
+    put(orphan,{owner});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/ORPHAN_ARTIFACT/);
+    fs.unlinkSync(path.join(dir,orphan));
+    put("vehicle-evidence-"+t.id+".json",{id:t.id,inn:owner.inn,file_sha256:h("different"),file_source:"operator_supplied"});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/VEHICLE_EVIDENCE/);
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
+});
