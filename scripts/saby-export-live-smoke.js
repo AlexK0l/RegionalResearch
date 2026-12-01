@@ -13,6 +13,7 @@ import {sabyInn} from "../src/sabyEnrichment.js";
 import {loadSabyExportResume} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+import {runSabyTransferPreflight} from "../src/sabyExportTransferDiagnostics.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -80,7 +81,24 @@ async function main(){
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
   if(!resume)await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
-  const result=await withSabyBrowser(async({page,settings})=>{
+  // A fresh private directory avoids dependence on an ambient TMPDIR.
+  // Keep the default production browser launch and policies unchanged.
+  const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
+  await fs.chmod(downloadsPath,0o700);
+  let result;
+  try{
+    result=await withSabyBrowser(async({page,context,settings})=>{
+    if(resume){
+      const preflight=await runSabyTransferPreflight(context,{onDiagnostic:log});
+      log({stage:"download_preflight_result",...preflight});
+      if(!preflight.ok){
+        // No Saby history download or Save if the same local browser
+        // cannot first transfer both synthetic controls.
+        return {stopped:"reconciliation_required",ledger:resume.ledger,
+          review:resume.report.review,unprocessed:resume.report.unprocessed};
+      }
+      await page.bringToFront();
+    }
     const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
       allowFirstUnbaselinedSmoke:!resume&&has("first-unbaselined-smoke"),
       openVerifiedCard:async(r,{recoveryTicket=null}={})=>{
@@ -143,7 +161,12 @@ async function main(){
       }
     });
   },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
-    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{})},acceptDownloads:true});
+    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{})},acceptDownloads:true,downloadsPath});
+  }finally{
+    // Do not touch the previous receipt, plan, or observations.
+    // This directory was created exclusively for this browser session.
+    await fs.rm(downloadsPath,{recursive:true,force:true}).catch(()=>{});
+  }
   const wall=Math.round(performance.now()-started);
   const report={version:1,commit:arg("expected-sha"),
     ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,

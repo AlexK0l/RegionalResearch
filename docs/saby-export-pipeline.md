@@ -429,3 +429,38 @@ exact transfer error remains unknown until this read-only diagnostic
 or another instrumented download. Keep browser safety and download
 policies unchanged. The diagnostic classifier now preserves only the
 literal canceled state or a strictly formatted Chromium network code.
+
+## Live transfer diagnosis after empty Chromium History
+
+The operator's read-only History query returned one database and zero
+matching downloads. This is inconclusive; Playwright temporary downloads
+can be absent from persisted browser history. The supplied valid
+operator workbook proves access from their computer, not the cause of
+the VPS failure. Both previous attempts reached the correct ready
+receipt and emitted the correct download filename before transfer
+cancellation; the actual HTTP/browser interruption remains unproven.
+
+The next isolated resume uses a new private downloadsPath beneath the
+test result directory, via the documented Playwright option. It does
+not change production browser settings, TLS, download safety, browser
+version, permissions or authentication. Before touching the existing
+Saby receipt, the same browser downloads a generated synthetic XLSX
+twice: once as a local HTTP attachment and once through a local Blob
+link, then validates exact bytes. The local server binds only loopback
+and serves no files from disk or production data. If either transfer
+fails, preserve the original ledger/report state and stop before the
+Saby download. If both succeed, retry only the same previously
+acknowledged receipt, never Save for that company.
+
+A bounded temporary context network observer records exact-URL/redirect
+chain HTTP statuses and strict Chromium error codes, plus aggregate
+first-party failures. URL digests are used only in memory and never
+logged. ERR_ABORTED can be normal for attachment navigation; lack of
+request events is inconclusive for browser-level transfers. On a
+transfer failure, inspect the current Chromium downloads UI in a
+separate tab before artifact cleanup, matching URL, filename and fresh
+start time, returning only safe state/flags/classified reason. Some
+Playwright transfers may not appear in that UI either. Do not retry
+unsafe/blocked downloads by changing security policy. No interception,
+private endpoint requests, raw network logs, HAR files, or secret data.
+The diagnostic does not claim that the download failure is fixed.

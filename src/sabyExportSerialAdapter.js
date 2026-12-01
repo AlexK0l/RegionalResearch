@@ -8,6 +8,7 @@ import {sabyInn,sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
   readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
+import {observeSabyDownloadNetwork,inspectChromiumDownload} from "./sabyExportTransferDiagnostics.js";
 // The workbook parser alone validates ZIP structure after a completed
 // transfer. An invalid archive is a terminal parse failure, not evidence
 // that Save needs to be retried.
@@ -198,7 +199,7 @@ export function classifySabyDownloadFailure(value){
 }
 // Distinguish transfer, path, filesystem and parsing failures without
 // emitting an external URL, filename, raw Playwright error or file data.
-export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic=()=>{},openFile=open}={}){
+export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic=()=>{},openFile=open,onTransferFailure=async()=>{}}={}){
   let handle,phase="filename";
   const mark=(next,fields={})=>{
     phase=next;onDiagnostic({stage:"download_detail",phase,...fields});
@@ -207,7 +208,11 @@ export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic
     need(matchSabyExportFilename(download.suggestedFilename(),owner),"DOWNLOAD_FILENAME");
     mark("transfer");
     const failure=await deadline(download.failure(),timeout,"DOWNLOAD_TIMEOUT");
-    if(failure!==null)onDiagnostic({stage:"download_transfer_status",status:classifySabyDownloadFailure(failure)});
+    if(failure!==null){
+      onDiagnostic({stage:"download_transfer_status",status:classifySabyDownloadFailure(failure)});
+      // Inspect current browser state before cancel/delete cleanup.
+      try{await onTransferFailure(download);}catch{/* Keep the original failure. */}
+    }
     need(failure===null,"DOWNLOAD_TRANSFER_FAILED");
     mark("path");
     const file=await deadline(download.path(),timeout,"DOWNLOAD_TIMEOUT");
@@ -498,8 +503,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(await row.getAttribute("item-key")===rows[0].key,"DOWNLOAD_ROW_CHANGED");
       const final=await readHistory(page,ticket.owner,uiTimeout);
       need(inspectSabySerialReady(final.entries,active.key)==="ready"&&await row.getAttribute("item-key")===rows[0].key,"READY_CHANGED");
+      const clickedAt=Date.now(),context=page.context();
+      const network=observeSabyDownloadNetwork(context);
       const received=[];
-      const listener=d=>received.push(d);
+      const listener=d=>{received.push(d);if(received.length===1)network.identify(d);};
       page.on("download",listener);
       let bytes;
       try{
@@ -515,10 +522,15 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           throw Error(reason==="REDACTED_FAILURE"?"SABY_EXPORT_SERIAL_DOWNLOAD_CLICK_OR_EVENT_FAILED":
             reason==="PLAYWRIGHT_TIMEOUT"?"SABY_EXPORT_SERIAL_DOWNLOAD_EVENT_TIMEOUT":reason);
         }
-        bytes=await readSabyDownloadBytes(download,ticket.owner,downloadTimeout,{onDiagnostic:onEvent});
+        bytes=await readSabyDownloadBytes(download,ticket.owner,downloadTimeout,{
+          onDiagnostic:onEvent,onTransferFailure:async d=>{
+            onEvent(await inspectChromiumDownload(context,d,clickedAt));
+          }
+        });
         need(received.length===1&&received[0]===download,"MULTIPLE_DOWNLOADS");
       }finally{
         page.off("download",listener);
+        onEvent(network.finish());
         for(const d of received.slice(1)){
           await deadline(Promise.resolve().then(()=>d.cancel()),2000,"CANCEL_TIMEOUT").catch(()=>{});
           await deadline(Promise.resolve().then(()=>d.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});

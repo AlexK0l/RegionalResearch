@@ -165,7 +165,7 @@ export function sabyBrowserSettings(env = process.env) {
 let sessionQueue = Promise.resolve();
 // A persistent Chrome/Chromium user data directory cannot be opened by two
 // processes at once. This serializes overlapping regional studies in Node.
-export async function withSabyBrowser(task, {env = process.env, autoLogin = true, acceptDownloads = false} = {}) {
+export async function withSabyBrowser(task, {env = process.env, autoLogin = true, acceptDownloads = false, downloadsPath = null} = {}) {
   let release;
   const predecessor = sessionQueue;
   sessionQueue = new Promise(resolve => { release = resolve; });
@@ -174,11 +174,14 @@ export async function withSabyBrowser(task, {env = process.env, autoLogin = true
   try {
     const settings = sabyBrowserSettings(env);
     if(process.env.REGIONALRESEARCH_SHUTDOWN_REQUESTED==="true")throw Error("SERVICE_SHUTDOWN_BROWSER_BLOCKED");
+    if(downloadsPath!==null&&(!path.isAbsolute(downloadsPath)||acceptDownloads!==true||env.SABY_SMOKE_ONLY!=="true"))
+      throw Error("SABY_EXPORT_TRANSFER_DOWNLOAD_PATH_SCOPE");
     context = await chromium.launchPersistentContext(settings.profileDir, {
       ...(process.env.REGIONALRESEARCH_MANAGED_SHUTDOWN==="true"?{handleSIGTERM:false,handleSIGINT:false}:{}),
       ...(settings.channel ? {channel:settings.channel} : {}),
       headless:settings.headless, viewport:{width:1440,height:920},
       acceptDownloads:acceptDownloads===true,
+      ...(downloadsPath!==null?{downloadsPath}:{}),
       timeout:30000
     });
     const page = context.pages()[0] || await context.newPage();

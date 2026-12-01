@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {EventEmitter,once} from "node:events";
+import {observeSabyDownloadNetwork,sabyDownloadUrlKind,classifyChromiumDownloadReason,
+  makeSabyTransferFixture,createSabyTransferProbeServer,inspectChromiumDownload,runSabyTransferPreflight}
+  from "../src/sabyExportTransferDiagnostics.js";
+import {checkSabyExportZip} from "../src/sabyExportWorkbook.js";
+
+test("bounded passive observer correlates exact URL and redirects without returning URL, digest or headers",()=>{
+  const context=new EventEmitter();
+  const spy=observeSabyDownloadNetwork(context);
+  const a={url:()=>"https://profile.saby.ru/private?secret=token"};
+  const b={url:()=>"https://download.example.test/private?key=secret",redirectedFrom:()=>a,failure:()=>({errorText:"net::ERR_CONNECTION_RESET"})};
+  const c={url:()=>"https://online.saby.ru/other-secret",failure:()=>({errorText:"arbitrary private text"})};
+  for(const r of [a,b,c])context.emit("request",r);
+  context.emit("response",{request:()=>a,status:302});
+  context.emit("response",{request:()=>c,status:403});
+  context.emit("requestfailed",b);context.emit("requestfailed",c);
+  spy.identify({url:b.url});
+  const out=spy.finish();
+  assert.equal(out.url_kind,"https_other");
+  assert.equal(out.exact_url_matches,1);
+  assert.equal(out.redirect_chain_requests,2);
+  assert.deepEqual(out.matched_http_statuses,[302]);
+  assert.deepEqual(out.matched_errors,["ERR_CONNECTION_RESET"]);
+  assert.deepEqual(out.first_party_http_errors,[403]);
+  assert.deepEqual(out.first_party_errors,["unclassified"]);
+  assert.ok(!JSON.stringify(out).includes("secret"));
+  assert.equal(context.listenerCount("request"),0);
+  assert.equal(context.listenerCount("response"),0);
+  assert.equal(context.listenerCount("requestfailed"),0);
+  assert.deepEqual(spy.finish(),out);
+});
+test("browser transfer may be invisible to request events; overflow and unmatched blob are inconclusive",()=>{
+  const context=new EventEmitter(),spy=observeSabyDownloadNetwork(context,{maxRequests:1});
+  context.emit("request",{url:()=>"https://profile.saby.ru/private"});
+  context.emit("request",{url:()=>"https://example.test/other"});
+  spy.identify({url:()=>"blob:https://profile.saby.ru/sensitive"});
+  const out=spy.finish();
+  assert.equal(out.url_kind,"blob");assert.equal(out.exact_url_matches,0);
+  assert.equal(out.overflow,true);
+  assert.equal(sabyDownloadUrlKind("https://saby.ru.example.test/a"),"https_other");
+  assert.equal(sabyDownloadUrlKind("https://online.sbis.ru/"),"https_first_party");
+  assert.equal(sabyDownloadUrlKind("data:private"),"data");
+});
+test("Chromium UI diagnostic does not expose arbitrary last-reason text and closes only its new page",async()=>{
+  let closed=0,visited=0;
+  const context={newPage:async()=>({goto:async url=>{assert.equal(url,"chrome://downloads/");visited++;},
+    evaluate:async()=>({status:"matched",state:5,danger_type:0,dangerous:false,insecure:false,percent:-2,
+      reason_text:"Network error private token"}),
+    close:async()=>{closed++;}})};
+  const result=await inspectChromiumDownload(context,{url:()=>"https://example.test/private",suggestedFilename:()=>"private.xlsx"},Date.now());
+  assert.equal(result.reason,"network");assert.equal(result.state,5);
+  assert.ok(!JSON.stringify(result).includes("private"));
+  assert.equal(closed,1);assert.equal(visited,1);
+  assert.equal(classifyChromiumDownloadReason("arbitrary sensitive data"),"unclassified");
+  assert.equal(classifyChromiumDownloadReason("Недостаточно места на диске"),"disk_space");
+  assert.equal(classifyChromiumDownloadReason("Заблокировано"),"blocked_or_security");
+});
+test("loopback server serves only synthetic XLSX and its fixed test page",async()=>{
+  const bytes=makeSabyTransferFixture();
+  checkSabyExportZip(bytes);
+  const server=createSabyTransferProbeServer(bytes);
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  try{
+    const root="http://127.0.0.1:"+server.address().port;
+    const direct=await fetch(root+"/fixture.xlsx");
+    assert.equal(direct.status,200);assert.match(direct.headers.get("content-disposition"),/regionalresearch-transfer-control\.xlsx/);
+    assert.deepEqual(Buffer.from(await direct.arrayBuffer()),bytes);
+    const blob=await fetch(root+"/blob-fixture.xlsx");
+    assert.equal(blob.headers.get("content-disposition"),null);
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()),bytes);
+    assert.match(await(await fetch(root)).text(),/URL\.createObjectURL/);
+    assert.equal((await fetch(root+"/etc/passwd")).status,404);
+    assert.equal((await fetch(root,{method:"POST"})).status,405);
+  }finally{server.closeAllConnections?.();await new Promise(r=>server.close(r));}
+});
+test("preflight setup failure cannot authorize Saby transfer",async()=>{
+  const events=[];
+  const result=await runSabyTransferPreflight({newPage:async()=>{throw Error("private");}},{onDiagnostic:e=>events.push(e)});
+  assert.deepEqual(result,{http:false,blob:false,ok:false});
+  assert.equal(events.at(-1).phase,"setup");
+  assert.ok(!JSON.stringify(events).includes("private"));
+});
