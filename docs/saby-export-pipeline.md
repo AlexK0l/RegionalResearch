@@ -1,60 +1,76 @@
 # Saby export pipeline (experimental, not deployed)
 
-## Evidence and scope
+## Evidence and operator scope (2026-12-01)
 
-The operator confirmed the licensed Profile Maximum UI can export two
-different contractor workbooks asynchronously. Two original full-card XLSX
-exports were inspected offline. The four relevant sheets use the observed
-Russian headers. The declared sheet dimensions are stale template ranges,
-including A1:K2 for a 546-row vehicle list. Do not rely on them.
-The 546 records include 481 dated August 2026 and 65 dated March 2024.
-Some older entries have only numeric or missing model/make fields.
-A hidden empty fleet template is unknown, not zero. Market position has
-exact-company revenue in rubles but no fiscal year.
+The operator confirmed the licensed Profile Maximum UI can form two
+contractor workbooks independently, and explicitly limited new exports
+to ONLY **О компании** and **Автопарк компании**, in Excel/XLSX format.
+Do not select all sections, Реквизиты, Положение на рынке or Контракты.
+Only the two requested sheets are read, even if an old full-card file
+contains other sheets. The actual two-section file structure and live UI
+controls have not yet been observed and must be validated before rollout.
 
-This branch is based on deployed 187, not unaccepted 188/189. It contains
-no .env, server, database, dependency, production pipeline or checkpoint
-changes. It is not enabled for real studies.
+The earlier full-card exports showed stale template dimensions (A1:K2
+for 546 fleet rows), 481 records dated August 2026 and 65 dated March 2024,
+and some missing/numeric vehicle models. A hidden or empty fleet is
+unknown, not zero. About shows a rounded revenue banner without fiscal
+year. The exact amount on Market is now deliberately out of scope.
+Do not promote the rounded banner to an exact or dated revenue.
 
-## Implementation
+This branch is based on deployed 187, not unaccepted 188/189. No .env,
+server, database, dependency, production pipeline or checkpoint changes.
 
-- Strict read-only XLSX candidate projection: compare the own-company and
-  requisites sheets, legal identifiers and exact names, use only own
-  contact blocks, match the exact INN/KPP/name market row. Keep undated
-  revenue as a candidate; keep dated fleet rows with missing model/year
-  explicitly unknown. Do not ingest unrelated sheets, VINs or raw XML.
-- Bound ZIP input and inflation; preserve actual cells outside template
-  dimensions. Reject ambiguous identities, formulas in requested sheets,
-  unknown categories, and conflicting evidence.
-- Durable 2-slot ledger and adapter-driven scheduler. One UI action at a
-  time, up to 2 ordinary server export requests outstanding. Persist intent
-  before clicking; require new receipt identity; no automatic replay of
-  ambiguous submissions. Match completed file to the exact ticket and
-  workbook owner. Observations require an idempotent durable sink.
+## Implementation and safety
+
+- Fixed request policy: XLSX, exactly the two section names. Adapter
+  prepareExport(owner, request) configures the ordinary UI without
+  submitting and returns the complete observed format/selection. If
+  unverified, stop before reserving or submitting. The adapter must
+  recheck both owner and exact selection immediately before submit(ticket,
+  request), and attest selected_request on a successful new receipt.
+  Unknown submission outcome blocks replay.
+- Strict About identity: independently verified card INN/KPP/name
+  required, compare the sheet's INN/KPP and full/short names. If OGRN is
+  present on About, cross-check with independently known OGRN when
+  supplied; never invent an OGRN from the expected owner when absent.
+  Candidate evidence only, not a new identity verifier.
+- Only own phone/email blocks and labelled employee count. Revenue
+  remains null; revenue_candidate holds display_rub, precision_rub,
+  year:null and source:about_banner. Use existing verified finances
+  or targeted existing DOM finance collector if exact annual revenue
+  is required and missing; no additional export section.
+- Preserve actual cells beyond stale template dimensions, bounded ZIP
+  input and inflation, reject formulas in the requested sheets and
+  ambiguous identity. Keep dated vehicle rows, unknown labels/years
+  and independent live category index reconciliation. No VIN persistence.
+- Durable two-slot ledger, version 2 bound to fixed export_request.
+  Experimental version 1 cursors are not interpreted as two-section
+  exports. One UI action at a time; at most two pending ordinary exports.
+  Intent is persisted before submit; receipt/file hash and owner proof
+  remain required. No replay of ambiguous submits.
 - Offline workbook audit: node scripts/saby-export-audit.mjs --file PATH
-  --inn INN --name NAME --kpp KPP --ogrn OGRN. No network or CRM writes.
-- UI probe: scripts/saby-export-ui-probe.js is a read-only browser snippet,
-  not a production adapter. Capture the ordinary user-selected controls,
-  format, sections, export confirmation, notifications and download
-  controls. It exports only allowlisted labels and structure, no raw HTML,
-  cookies, input values, URLs, credentials or contact values. Stable item
-  identifiers are pseudonymized locally.
+  --inn INN --name NAME --kpp KPP [--ogrn OGRN]. No network or CRM writes.
+- UI probe: scripts/saby-export-ui-probe.js is a read-only browser
+  diagnostic, not a concrete adapter. In DevTools run the snippet,
+  open Save to file, deselect all, choose Excel and ONLY About and Fleet,
+  submit two verified companies, open notifications and download.
+  Capture report with copy(JSON.stringify(__rrSabyExportProbe.report(),null,2)).
+  Only allowlisted labels, structure and local pseudonyms, no raw HTML,
+  cookies, input values, URLs, credentials or contact values.
 
 ## Remaining live evidence and acceptance
 
-The screenshot establishes selectable sections but not their DOM controls
-or notification receipt identifiers. The concrete UI adapter must be
-implemented from observed markup. Verify actual selected-only XLSX shape,
-whether it retains identity sheets and vehicle dates, and whether a stable
-notification identifier exists across card navigation and completion.
-Confirm any license/usage restrictions before scaling beyond two pending
-exports. Do not replay internal endpoints or circumvent service limits.
+Obtain two original XLSX files made with precisely the requested two
+sections (one known large fleet and one without visible fleet), structural
+probe report, and approximate submit-to-ready/download timings. Verify the
+selected-only workbook still has the expected About owner fields and fleet
+headers, and that notifications expose stable new receipt identifiers.
+Do not assume the previous full-card shape is identical. If the reduced
+workbook omits critical evidence, stop or fall back to existing scoped
+collector rather than auto-selecting extra sections.
 
-A live acceptance must compare per-company evidence and timing to 187/188,
-including revenue year, phone ownership, exact model/year groups and
-source dates. Candidate parser results must not directly overwrite CRM
-fields. A yearless revenue is not the latest confirmed fiscal year; no
-visible fleet or empty workbook is not proof of no transport. Reconcile
-against fresh same-owner live data and retain the existing collector for
-unresolved sections. Demonstrated asynchronous export is not demonstrated
-speedup; measure actual wall time including lookup, downloads and fallback.
+A concrete visible UI adapter, real durable observation sink, Stage12
+integration, licensed limits confirmation and matched quality/time
+acceptance are still required. No hidden APIs or rate-limit bypass.
+Measure wall time including lookup, downloads and fallback. Two independent
+exports are not yet evidence of any speedup. Do not merge/deploy.

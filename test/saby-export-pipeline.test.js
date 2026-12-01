@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+import {SABY_EXPORT_REQUEST,matchesSabyExportRequest} from "../src/sabyExportPolicy.js";
 
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const companies=[{inn:"7707083893",name:"ООО Альфа"},{inn:"7702070139",name:"ООО Бета"},
@@ -50,12 +51,19 @@ function harness(){
   };
   const adapter={
     openVerified:adapterCall(async row=>{calls.push("open:"+row.inn);return owner(row);}),
-    submit:adapterCall(async t=>{
+    prepareExport:adapterCall(async (o,request)=>{
+      assert.deepEqual(request,SABY_EXPORT_REQUEST);
+      calls.push("prepare:"+o.inn);
+      return structuredClone(request);
+    }),
+    submit:adapterCall(async (t,request)=>{
+      assert.deepEqual(request,SABY_EXPORT_REQUEST);
+      assert.deepEqual(saved.export_request,SABY_EXPORT_REQUEST);
       assert.equal(saved.items.find(x=>x.id===t.id).state,"reserved");
       calls.push("submit:"+t.owner.inn);
       const receipt=hash(t.owner.inn);
       pending.set(receipt,0);assert.ok(pending.size<=2);
-      return {status:"submitted",receipt_key:receipt};
+      return {status:"submitted",receipt_key:receipt,selected_request:structuredClone(request)};
     }),
     poll:adapterCall(async t=>{
       const n=pending.get(t.receipt_key)+1;pending.set(t.receipt_key,n);
@@ -115,4 +123,42 @@ test("known submitted receipt can resume without repeating an export",async()=>{
   assert.equal(resumed.stopped,null);
   assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,3);
   assert.ok(resumed.ledger.items.every(x=>x.state==="parsed"));
+});
+
+test("exact two-section policy rejects extra, missing or duplicated sections and non-XLSX formats before submission",async()=>{
+  for(const selection of [
+    {format:"xlsx",sections:["О компании","Автопарк компании","Реквизиты"]},
+    {format:"xlsx",sections:["О компании"]},
+    {format:"xlsx",sections:["О компании","О компании"]},
+    {format:"pdf",sections:[...SABY_EXPORT_REQUEST.sections]},
+    null
+  ]){
+    const h=harness();
+    h.opts.adapter.prepareExport=async()=>selection;
+    const out=await runSabyExportPipeline(h.opts);
+    assert.equal(out.stopped,"selection_unverified");
+    assert.deepEqual(out.ledger.items,[]);
+    assert.equal(h.calls.some(c=>c.startsWith("submit:")),false);
+    assert.equal(matchesSabyExportRequest(selection),false);
+  }
+  assert.equal(matchesSabyExportRequest({format:"xlsx",sections:[...SABY_EXPORT_REQUEST.sections].reverse()}),true);
+});
+test("unattested selection after a submit is uncertain and cannot be replayed",async()=>{
+  const h=harness();
+  h.opts.adapter.submit=async()=>({status:"submitted",receipt_key:hash("unattested")});
+  const out=await runSabyExportPipeline(h.opts);
+  assert.equal(out.stopped,"submission_uncertain");
+  assert.equal(out.ledger.items.length,1);
+  assert.equal(out.ledger.items[0].state,"uncertain");
+  assert.deepEqual(h.parsed,[]);
+  const resumed=await runSabyExportPipeline({...h.opts,snapshot:out.ledger});
+  assert.equal(resumed.stopped,"reconciliation_required");
+});
+test("ledger version and fixed request prevent reinterpreting a legacy four-section cursor",()=>{
+  const q=createSabyExportQueue({persist:async()=>{}});
+  assert.equal(q.snapshot().version,2);
+  assert.deepEqual(q.snapshot().export_request,SABY_EXPORT_REQUEST);
+  assert.throws(()=>createSabyExportQueue({snapshot:{...q.snapshot(),version:1},persist:async()=>{}}),/CURSOR/);
+  assert.throws(()=>createSabyExportQueue({snapshot:{...q.snapshot(),export_request:{format:"xlsx",
+    sections:[...SABY_EXPORT_REQUEST.sections,"Реквизиты"]}},persist:async()=>{}}),/CURSOR/);
 });

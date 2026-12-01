@@ -12,7 +12,7 @@ try{
       Object.hasOwn(opts,args[i]))throw Error("BAD_ARGUMENTS");
     opts[args[i]]=args[i+1];
   }
-  if(!opts["--file"]||!opts["--inn"]||!opts["--name"])throw Error("FILE_INN_NAME_REQUIRED");
+  if(!opts["--file"]||!opts["--inn"]||!opts["--name"]||!opts["--kpp"])throw Error("FILE_INN_NAME_KPP_REQUIRED");
   const file=opts["--file"],stat=fs.statSync(file);
   if(!stat.isFile()||stat.size>32*1024*1024)throw Error("BAD_FILE");
   const start=performance.now();
@@ -29,7 +29,7 @@ try{
     file_sha256:r.file_sha256,parse_ms:Math.round(performance.now()-start)
   },null,2));
 }catch(error){
-  console.error("SABY_EXPORT_AUDIT_FAILED",/^(?:SABY_EXPORT_[A-Z_]+|BAD_ARGUMENTS|FILE_INN_NAME_REQUIRED|BAD_FILE)$/
+  console.error("SABY_EXPORT_AUDIT_FAILED",/^(?:SABY_EXPORT_[A-Z_]+|BAD_ARGUMENTS|FILE_INN_NAME_KPP_REQUIRED|BAD_FILE)$/
     .test(error?.message||"")?error.message:"FILE_OR_PARSE_ERROR");
   process.exitCode=2;
 }

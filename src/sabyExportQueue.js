@@ -7,7 +7,9 @@ import {randomUUID} from "node:crypto";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 
-const VERSION=1,MAX_PENDING=2;
+import {SABY_EXPORT_REQUEST,matchesSabyExportRequest} from "./sabyExportPolicy.js";
+
+const VERSION=2,MAX_PENDING=2;
 const active=new Set(["reserved","submitted","ready","uncertain"]);
 const states=new Set([...active,"parsed","fallback"]);
 const reasons=new Set(["submission_uncertain","service_limit","export_failed",
@@ -40,8 +42,11 @@ function itemOf(raw){
 }
 
 function restore(raw,maxPending){
-  if(raw==null)return {version:VERSION,max_pending:maxPending,items:[]};
-  need(raw.version===VERSION&&raw.max_pending===maxPending&&Array.isArray(raw.items)&&raw.items.length<=10000,"CURSOR");
+  if(raw==null)return {version:VERSION,max_pending:maxPending,export_request:structuredClone(SABY_EXPORT_REQUEST),items:[]};
+  // Experimental v1 four-section cursors cannot resume under the new
+  // selection policy. Never reinterpret an outstanding legacy export.
+  need(raw.version===VERSION&&raw.max_pending===maxPending&&matchesSabyExportRequest(raw.export_request)&&
+    Array.isArray(raw.items)&&raw.items.length<=10000,"CURSOR");
   const items=raw.items.map(itemOf);
   for(const key of ["id","receipt_key","file_sha256"]){
     const values=items.map(x=>x[key]).filter(Boolean);
@@ -49,7 +54,7 @@ function restore(raw,maxPending){
   }
   need(new Set(items.map(x=>x.owner.inn)).size===items.length,"DUPLICATE_OWNER");
   need(items.filter(x=>active.has(x.state)).length<=maxPending,"CAPACITY");
-  return {version:VERSION,max_pending:maxPending,items};
+  return {version:VERSION,max_pending:maxPending,export_request:structuredClone(SABY_EXPORT_REQUEST),items};
 }
 
 // persist(snapshot) must atomically save the isolated ledger before the

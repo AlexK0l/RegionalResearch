@@ -1,4 +1,4 @@
-// Read-only projection of the four observed Saby contractor export sheets.
+// Read-only projection of ONLY the two requested Saby contractor export sheets.
 // File name is never identity proof. This module returns candidate evidence,
 // not a CRM write, a live-card attestation or an inferred zero fleet.
 import XLSX from "xlsx";
@@ -11,8 +11,9 @@ import {isSabyTruckVehicleLabel} from "./sabyVehicleLabels.js";
 import {isSabyVehicleCategory,verifiedSabyVehicleFleet,verifiedSabyVehiclePartial}
   from "./sabyVehicleInventory.js";
 
-export const SABY_EXPORT_SHEETS=Object.freeze(["О компании","Реквизиты","Положение на рынке","Автопарк компании"]);
-const [ABOUT,DETAILS,MARKET,FLEET]=SABY_EXPORT_SHEETS;
+import {SABY_EXPORT_SHEETS} from "./sabyExportPolicy.js";
+export {SABY_EXPORT_SHEETS} from "./sabyExportPolicy.js";
+const [ABOUT,FLEET]=SABY_EXPORT_SHEETS;
 const MAX_ROWS=10000,MAX_COLS=64,MAX_FILE=32*1024*1024,MAX_EXPANDED=128*1024*1024;
 const fail=code=>{throw Error("SABY_EXPORT_"+code);};
 const need=(ok,code)=>{if(!ok)fail(code);};
@@ -222,16 +223,19 @@ function readFleet(sheet,expectedIndex,nowYear){
 // Offline CLI callers provide a reference identity, not live proof.
 export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTCFullYear(),expectedFleetIndex=null}={}){
   const inn=sabyInn(expected?.inn),name=norm(expected?.name);
-  need(inn&&inn.length===10&&name,"EXPECTED_LEGAL_ENTITY");
+  // With no requisites sheet, an independently verified card INN/KPP/name
+  // is mandatory. A filename or INN alone is not sufficient owner proof.
+  need(inn&&inn.length===10&&name&&/^\d{9}$/.test(expected?.kpp||""),"EXPECTED_LEGAL_ENTITY");
   need(Array.isArray(book.SheetNames)&&book.SheetNames.length<=100&&
     new Set(book.SheetNames).size===book.SheetNames.length,"SHEET_NAMES");
   const about=fields(readSheet(book,ABOUT,{required:true}).rows);
-  const details=fields(readSheet(book,DETAILS,{required:true}).rows);
-  const aInn=one(about,"ИНН",true),dInn=one(details,"ИНН",true);
-  const kpp=one(about,"КПП",true),dKpp=one(details,"КПП",true),ogrn=one(details,"ОГРН",true);
+  const aInn=one(about,"ИНН",true),kpp=one(about,"КПП",true);
+  // OGRN may be absent from the selected sheet. Never copy the caller's
+  // OGRN into an export observation or consult an unrequested sheet.
+  const ogrn=one(about,"ОГРН");
   const fullName=one(about,"Полное название",true),shortName=one(about,"Краткое название",true);
-  need(aInn===inn&&dInn===inn&&/^\d{9}$/.test(kpp)&&kpp===dKpp&&/^\d{13}$/.test(ogrn)&&
-    (!expected.kpp||expected.kpp===kpp)&&(!expected.ogrn||expected.ogrn===ogrn)&&
+  need(aInn===inn&&kpp===expected.kpp&&
+    (ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)))&&
     sabyNameMatches(fullName,shortName)&&sabyNameMatches(name,shortName),"IDENTITY_MISMATCH");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>
@@ -240,32 +244,26 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   const emails=unique(rawEmails.map(v=>v.toLowerCase()).filter(v=>/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(v)));
   const contacts={status:phones.length||emails.length?"candidates":"missing",phones,emails,
     phone_rows:rawPhones.length,email_rows:rawEmails.length};
-  let employees=staff(one(about,"Численность сотрудников"));
-  let revenue=null,marketStatus="missing",staffConflict=false;
-  const market=readSheet(book,MARKET);
-  if(market.status==="visible"){
-    const c=columns(market.rows,["Наименование","ИНН","КПП","Выручка","Штат"]);
-    const matches=market.rows.slice(1).filter(r=>norm(r[c["ИНН"]])===inn&&norm(r[c["КПП"]])===kpp);
-    if(matches.length===1&&[shortName,fullName].some(n=>sabyNameMatches(n,norm(matches[0][c["Наименование"]])))){
-      const row=matches[0],value=int(row[c["Выручка"]],1e15),head=staff(row[c["Штат"]]);
-      if(employees!==null&&head!==null&&employees!==head){employees=null;staffConflict=true;}
-      else if(employees===null)employees=head;
-      const banners=[...about.keys()].filter(k=>/^Выручка\s*:/iu.test(k));
-      if(banners.length===1&&value!==null&&value>0){
-        const banner=parseSabyMoneyRub(banners[0]);
-        // Display precision in the summary can be rounded to millions
-        // or billions. It is not a fiscal-year proof.
-        const m=/^Выручка\s*:\s*[\d ]+(?:[.,](\d+))?\s*(млрд|млн|тыс)?\s*₽$/iu.exec(banners[0]);
-        const scale=m?.[2]==="млрд"?1e9:m?.[2]==="млн"?1e6:m?.[2]==="тыс"?1e3:1;
-        const quantum=scale/10**(m?.[1]?.length||0);
-        if(m&&banner!==null&&Math.abs(value-banner)<=quantum/2+1)
-          revenue={rub:value,year:null,status:"year_unconfirmed"};
-      }
-      marketStatus="matched";
-    }else marketStatus=matches.length?"ambiguous":"owner_not_found";
+  const employees=staff(one(about,"Численность сотрудников"));
+  // The About banner is rounded and has no independently aligned fiscal
+  // year. Retain the displayed value and precision ONLY as a candidate.
+  // Never synthesize a more precise amount or a year, even when a legacy
+  // full-card workbook happens to contain other sheets.
+  let revenueCandidate=null;
+  const banners=[...about.keys()].filter(k=>/^Выручка\s*:/iu.test(k));
+  if(banners.length===1&&about.get(banners[0]).length===1&&!about.get(banners[0])[0].extra){
+    const banner=banners[0];
+    const m=/^Выручка\s*:\s*[\d ]+(?:[.,](\d+))?\s*(млрд|млн|тыс)?\s*₽$/iu.exec(banner);
+    const rub=parseSabyMoneyRub(banner);
+    if(m&&rub!==null&&rub>0){
+      const scale=m[2]?.toLowerCase();
+      const multiplier=scale==="млрд"?1e9:scale==="млн"?1e6:scale==="тыс"?1e3:1;
+      revenueCandidate={display_rub:rub,precision_rub:Math.max(1,multiplier/10**(m[1]?.length||0)),
+        year:null,status:"year_unconfirmed",source:"about_banner"};
+    }
   }
-  return {version:1,identity:{status:"matched_export",inn,kpp,ogrn,name:shortName},
-    contacts,financials:{employees,revenue,market_status:marketStatus,staff_conflict:staffConflict},
+  return {version:2,identity:{status:"matched_export",inn,kpp,ogrn,name:shortName,basis:"about_inn_kpp_name"},
+    contacts,financials:{employees,revenue:null,revenue_candidate:revenueCandidate},
     fleet:readFleet(readSheet(book,FLEET),expectedFleetIndex,nowYear)};
 }
 

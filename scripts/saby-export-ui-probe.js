@@ -1,6 +1,6 @@
 /* Read-only browser console probe for the operator's ordinary Saby export.
  * Run as a reviewed DevTools Snippet on profile.saby.ru, then manually
- * open Save to file, select the four sections, export, open notifications.
+ * open Save to file, deselect all, select ONLY About and Fleet, export, open notifications.
  * No fetch/XHR, downloads, cookies, credentials, page HTML or input values.
  * Report only structural control attributes and local pseudonyms for IDs.
  */
@@ -10,7 +10,8 @@
   window.__rrSabyExportProbe?.stop?.();
   const labels = new Set([
     "Сохранить в файл", "Все разделы", "О компании", "Положение на рынке",
-    "Реквизиты", "Автопарк компании", "Контракты", "PDF", "XLS", "Excel",
+    "Реквизиты", "Автопарк компании", "Контракты", "PDF", "XLS", "XLSX", "Excel",
+    "Снять все", "Выбрать все",
     "Сохранить", "Выгрузить", "Выбрать", "Скачать", "Закрыть",
     "Уведомления", "Выгрузка: Экспорт сведений по контрагенту"
   ]);
@@ -102,7 +103,8 @@
   document.addEventListener("change",click,true);
   const api={
     snapshot:()=>snapshot(),
-    report:()=>({version:1,events:JSON.parse(JSON.stringify(events)),truncated:events.length>=120}),
+    report:()=>({version:2,requested:{format:"xlsx",sections:["О компании","Автопарк компании"]},
+      events:JSON.parse(JSON.stringify(events)),truncated:events.length>=120}),
     stop(){
       document.removeEventListener("click",click,true);
       document.removeEventListener("change",click,true);
@@ -112,5 +114,5 @@
   };
   window.__rrSabyExportProbe=api;
   snapshot("initial");
-  console.info("RR_SABY_EXPORT_PROBE_READY. Manual export; then copy(JSON.stringify(__rrSabyExportProbe.report(),null,2))");
+  console.info("RR_SABY_EXPORT_PROBE_READY. Select ONLY О компании and Автопарк компании; Excel. Then copy(JSON.stringify(__rrSabyExportProbe.report(),null,2))");
 })();
