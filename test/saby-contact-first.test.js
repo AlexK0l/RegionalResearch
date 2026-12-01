@@ -804,3 +804,69 @@ test("failed additional-contact disclosure joins an existing retry without a sta
     }
   }
 });
+
+
+test("observed retry policy is pinned, preserves missing fields and skips only a completed email-only disclosure",async()=>{
+  for(const mode of ["expanded","pending","phone_gap","old_cursor","resume","wrong_owner"]){
+    const db=result([row(innA,"Альфа")]),calls=[];
+    const policyEnv={...env,SABY_FULL_CARD_PASS_ENABLED:"true",SABY_EVIDENCE_RETRY_ENABLED:"true"};
+    let saved;
+    const collectSections=async(_p,r,_s,sections)=>{
+      calls.push({...sections});
+      const data=record(r,sections);
+      if(calls.length===1){
+        data.contacts={status:"collected",phones:mode==="phone_gap"?[]:["74951234567"],emails:mode==="phone_gap"?["sales@alpha.ru"]:[]};
+        data.contact_disclosure=mode==="pending"?"pending":"expanded";
+        if(mode==="wrong_owner")data.identity.inn=innB;
+      }
+      return data;
+    };
+    const opts={result:db,env:mode==="old_cursor"?{...policyEnv,SABY_EVIDENCE_RETRY_ENABLED:"false"}:policyEnv,sessionRunner,collectSections,
+      persistCheckpoint:async(_phase,patch)=>{
+        if(patch.saby_pass_state.attempted.length===1&&!saved){
+          saved=structuredClone(patch);
+          if(mode==="resume"||mode==="old_cursor")throw new MemoryPauseError();
+        }
+      }};
+    let out;
+    if(mode==="resume"||mode==="old_cursor"){
+      await assert.rejects(runSabyContactFirst(opts),isMemoryPause);
+      out=await runSabyContactFirst({...opts,result:saved.final_result,passState:saved.saby_pass_state,env:policyEnv});
+    }else out=await runSabyContactFirst(opts);
+    const skip=["expanded","resume"].includes(mode);
+    assert.equal(calls.length,skip?1:2,mode);
+    assert.equal(out.stats.fullSweepCompleted,true);
+    if(skip){
+      assert.deepEqual(out.deferredInns,[innA]);
+      assert.equal(out.passState.retry_policy,"observed_sections_v1");
+      assert.equal(out.passState.retry_evidence[innA].expanded,true);
+      assert.equal(out.passState.full_card_attempts["retry:"+innA],undefined);
+    }
+    if(mode==="old_cursor")assert.equal(out.passState.retry_policy,undefined);
+    if(mode==="phone_gap"||mode==="pending")assert.equal(calls[1].contacts,true);
+  }
+});
+
+test("same-sweep verified finance and partial inventory give section-specific retry hints",async()=>{
+  const db=result([row(innA,"Альфа")]),calls=[];
+  const partial={status:"partial",announced_count:3,
+    categories:[{category:"Грузовые",count:2},{category:"Автобусы",count:1}],
+    groups:[{category:"Грузовые",count:2,vehicles:[{model:"КАМАЗ 5490",year:2020},{model:"ГАЗ 3302",year:2018}]}]};
+  const out=await runSabyContactFirst({result:db,env:{...env,SABY_FULL_CARD_PASS_ENABLED:"true",
+      SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_EVIDENCE_RETRY_ENABLED:"true"},sessionRunner,
+    collectSections:async(_p,r,_s,sections)=>{
+      calls.push({...sections});
+      const data=record(r,sections);
+      data.financials={status:"collected",revenue_rub:1000000,revenue_year:2025,employees:null};
+      data.full_detail_attempts={financials:true,trucks:true};
+      data.trucks={status:"verified",count:2,vehicles:partial.groups[0].vehicles};
+      data.vehicle_fleet_partial=structuredClone(partial);
+      return data;
+    }});
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].employeeOnlyRetry,true);
+  assert.equal(calls[1].partialRetryObservedAt,"2026-11-25T00:00:00Z");
+  assert.equal(calls[1].contacts,false);
+  assert.deepEqual(out.deferredInns,[innA]);
+  assert.equal(out.stats.fullSweepCompleted,true);
+});
