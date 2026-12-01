@@ -13,7 +13,7 @@ import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
 const arg=x=>argv.find(a=>a.startsWith("--"+x+"="))?.slice(x.length+3);
-const root=fileURLToPath(new URL("..",import.meta.url));
+const root=path.resolve(fileURLToPath(new URL("..",import.meta.url)));
 const samples=[{inn:"0275009544",name:"Башнефтегеофизика, АО"},
   {inn:"1000002634",name:"Кемь-ЛЕС, ООО"}];
 function command(program,args){
@@ -44,7 +44,12 @@ async function main(){
   const out=arg("out");
   need(path.isAbsolute(out||""),"OUTPUT");
   const dest=path.resolve(out);
-  need(dest!==root&&!dest.startsWith(root+path.sep)&&!dest.startsWith("/opt/regionalresearch/data/"),"OUTPUT_SCOPE");
+  const profile=await fs.realpath(process.env.SABY_PROFILE_DIR);
+  need((await fs.stat(profile)).isDirectory(),"PROFILE_MISSING");
+  const parent=await fs.realpath(path.dirname(dest));
+  const canonical=path.join(parent,path.basename(dest));
+  const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
+  need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   await fs.mkdir(dest,{mode:0o700}); // never overwrite or automatically resume a prior run
   const started=performance.now(),events=[],observations=[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};

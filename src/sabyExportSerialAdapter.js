@@ -166,12 +166,22 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     maxPending:1,
     async openVerified(row){
       need(!poisoned&&!active,"ACTIVE_OR_UNCERTAIN");
-      // If the operator left the ordinary history open, capture an
-      // optional baseline before normal verified card navigation closes it.
-      if(first&&await visible(page.locator(UI.history)).count()===1){
+      // Capture the current ordinary history if open, then explicitly
+      // dismiss it before searching another company. A history popup
+      // that does not respond to Escape blocks rather than intercepting
+      // a subsequent card/search click. No guessed close selector.
+      origin();
+      const histories=visible(page.locator(UI.history));
+      const openCount=await histories.count();
+      need(openCount<=1,"HISTORY_AMBIGUOUS");
+      if(openCount===1){
         const {entries}=await readHistory(page,row,uiTimeout);
         need(entries.length>0&&entries.every(x=>x.ready),"BASELINE_PENDING");
         lastHistory=entries;
+        await page.keyboard.press("Escape");
+        await histories.waitFor({state:"hidden",timeout:uiTimeout});
+        origin();
+        need(await histories.count()===0,"HISTORY_NOT_CLOSED");
       }
       const started=performance.now();card=await openVerifiedCard(row);prepared=null;
       const o=card?.owner;
@@ -239,13 +249,16 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(inspectSabySerialReady(h.entries,active.key)==="ready","READY_CHANGED");
       const rows=h.raw.filter(r=>r.title===TITLE&&hash(r.key)===active.key&&r.ready&&r.downloads===1&&matchSabyExportDocumentOwner(r.report,ticket.owner));
       need(rows.length===1,"DOWNLOAD_ROW");
-      // Use a row-local selector, not row order, and avoid interpolating
-      // an arbitrary item-key into CSS. Re-read key and visible report
-      // immediately before clicking the one ordinary action.
-      const all=h.history.locator(UI.row);
-      const indexes=await all.evaluateAll((els,key)=>els.flatMap((el,i)=>el.getAttribute("item-key")===key?[i]:[]),rows[0].key);
-      need(indexes.length===1,"DOWNLOAD_ROW");
-      const row=all.nth(indexes[0]);
+      // Bind the locator itself to the key, not even a checked nth()
+      // index: the virtualized grid may reorder during Playwright's
+      // actionability wait. CSS.escape is a local browser built-in,
+      // not code from Saby. Raw keys are never emitted or persisted.
+      const rawKey=rows[0].key;
+      need(!/[\u0000-\u001f\u007f]/u.test(rawKey),"DOWNLOAD_KEY");
+      const escaped=await page.evaluate(key=>CSS.escape(key),rawKey);
+      need(typeof escaped==="string"&&escaped.length>0&&escaped.length<=1500,"DOWNLOAD_KEY");
+      const row=h.history.locator(UI.row+"[item-key="+escaped+"]");
+      need(await row.count()===1,"DOWNLOAD_ROW");
       const button=await one(row.locator(UI.download).filter({hasText:/^\s*Скачать\s*$/u}),"DOWNLOAD_BUTTON",uiTimeout);
       need(await row.getAttribute("item-key")===rows[0].key,"DOWNLOAD_ROW_CHANGED");
       const final=await readHistory(page,ticket.owner,uiTimeout);

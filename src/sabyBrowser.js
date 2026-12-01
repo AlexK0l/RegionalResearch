@@ -928,7 +928,7 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     // KPP, allow it only if the current scoped markup still matches and
     // the local pair extractor did not report contradictory evidence.
     const accepted=String(opened.identity.kpp||"");
-    const kpp=pair.kpp||(["no_scoped_inn_kpp","audit_section_ambiguous"].includes(pair.reason)&&/^\d{9}$/.test(accepted)?accepted:"");
+    const kpp=pair.kpp||(pair.reason==="no_scoped_inn_kpp"&&/^\d{9}$/.test(accepted)?accepted:"");
     if(!/^\d{9}$/.test(kpp)||accepted&&kpp!==accepted||page.url()!==url)return null;
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };

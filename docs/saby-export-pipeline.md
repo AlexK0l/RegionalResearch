@@ -202,3 +202,11 @@ Ledger is atomically persisted before Save; count-only observations and
 a report are stored separately. No production SQLite, OpenAI or CRM
 writes. Do not retry an uncertain run or enable two pending exports.
 No live run has yet been performed. Existing source and tests require CI.
+
+The serial adapter re-captures and closes any open history before the
+next card via ordinary Escape, with a positive hidden-state check. If
+Escape is unsupported on the real surface it stops safely. Download
+locators are bound to a CSS-escaped row key, not a row position, even
+during actionability waits. Ambiguous scoped KPP evidence is never
+overridden by the accepted registered KPP. The smoke checks the existing
+profile and canonical output parent before creating a private output dir.
