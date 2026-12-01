@@ -143,14 +143,19 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   originalUrl,readTree=readSabyFleetTree,collectTree=collectSabyFleetTree,
   wait=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now(),
   deadline=now()+175000,onDiagnostic,
-  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[],deferPriorGroup=null
+  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[],deferPriorGroup=null,
+  navigationGroups=[],reuseGrowthSnapshot=false
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
   const footerRecovery=new Set(),finalReports=new Map();
-  const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
+  // navigationGroups are known categories from the same committed
+  // sweep, used ONLY as fresh exact-header collapse candidates. They
+  // never populate this observation's vehicles or completed groups.
+  const releasable=new Set([...completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count),
+    ...navigationGroups]);
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
     if(!same()||now()>=deadline)return "unavailable";
@@ -257,7 +262,8 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
         try{
           r=await collectTree(page,{expected:g.count,category:g.category,
             originalUrl,initialSnapshot:x,read:readTree,wait,now,
-            maxClicks:budget.maxClicks,maxMs:Math.max(1,Math.min(budget.maxMs,deadline-now()))});
+            maxClicks:budget.maxClicks,maxMs:Math.max(1,Math.min(budget.maxMs,deadline-now())),
+            reuseGrowthSnapshot});
         }catch{r={status:"incomplete",reason:"read_failed",expected:g.count,same_company:same()};}
         spent.set(g,spent.get(g)+Math.max(0,now()-collectStarted));
         if(!same())return false;
@@ -429,7 +435,7 @@ export async function collectSabyVehicleInventory(page,{
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
   readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
-  retryPriorPartial=null
+  retryPriorPartial=null,retryCurrentPartial=false,reuseGrowthSnapshot=false
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -560,6 +566,37 @@ export async function collectSabyVehicleInventory(page,{
       // the summary/complete groups, not a fictional open panel.
       if(!opened)return outcome();
       const multiset=g=>JSON.stringify(g.vehicles.map(v=>JSON.stringify([v.model,v.year])).sort());
+      const contradiction=()=>s.groups.some(x=>Array.isArray(x.vehicles)&&oldGroups.some(old=>
+        old.category===x.category&&multiset(old)!==multiset(x)));
+      if(retryCurrentPartial&&selectiveRetry&&!contradiction()){
+        // Finish the unresolved groups first, with the original total
+        // deadline and existing shared-window recovery. On a stalled
+        // drawer, verified-in-this-sweep historical categories may be
+        // collapsed using their freshly observed exact header. This
+        // frees the shared window without fetching hundreds of rows.
+        const first=await collectSabyPendingVehicleGroups(page,unknown,{
+          originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
+          completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles)),
+          navigationGroups:delayed,reuseGrowthSnapshot
+        });
+        if(!first||!same())return missing;
+        if(unknown.some(g=>!g.vehicles)&&!contradiction()){
+          notify(onDiagnostic,{reason:"retry_prior_groups_preserved",categories:delayed.length,
+            vehicles:delayed.reduce((n,g)=>n+g.count,0),policy:"current_sweep"});
+          // Existing dated partial merge retains previously verified
+          // groups. Never promote them to a freshly complete inventory.
+          return outcome();
+        }
+        // All missing groups recovered: re-read the remaining categories
+        // for independent full verification. If a contradiction appeared,
+        // refresh them even though a full result may remain impossible.
+        const second=await collectSabyPendingVehicleGroups(page,delayed,{
+          originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
+          completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles)),
+          reuseGrowthSnapshot
+        });
+        return second?outcome():missing;
+      }
       const deferPriorGroup=selectiveRetry?(g,todo,reports)=>{
         if(!delayed.includes(g)||unknown.some(x=>todo.has(x)))return false;
         const unresolved=unknown.filter(x=>!x.vehicles);
@@ -574,7 +611,7 @@ export async function collectSabyVehicleInventory(page,{
           old.category===x.category&&multiset(old)!==multiset(x)));
       }:null;
       const safe=await collectSabyPendingVehicleGroups(page,pending,{
-        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,deferPriorGroup,
+        originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,deferPriorGroup,reuseGrowthSnapshot,
         completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
       });
       return safe?outcome():missing;
