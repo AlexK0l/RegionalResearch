@@ -1757,6 +1757,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     if(!fullCard||!markup?.moreContacts||!sameCard()){
       if(markup?.contacts){
         timing.markup_contacts_hits=1;
+        // A newly scoped snapshot with no more-control is not proof
+        // that an earlier failed disclosure actually succeeded.
         return markup.contacts;
       }
       return ownContacts(page);
@@ -1777,6 +1779,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       expanded={contacts:base,restored:false,status:"disclosure_failed",closure:"unknown"};
     }
     contactPanelRestored=expanded.restored;
+    // The verified own "more" was observed, but base contacts alone do
+    // not establish that its additional entries were read. Preserve
+    // only a bounded status, not panel text or speculative candidates.
+    result.contact_disclosure=expanded.status==="expanded"&&expanded.restored===true?
+      "expanded":"pending";
     console.info("[SABY_CONTACT_MORE] "+JSON.stringify({
       status:expanded.status,restored:expanded.restored,closure:expanded.closure,
       phones_before:base?.phones?.length||0,emails_before:base?.emails?.length||0,
@@ -1792,7 +1799,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     }
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
-      needsRevenue:!optimized||sabyFinancialGaps(row).revenue
+      needsRevenue:!optimized||sabyFinancialGaps(row).revenue,
+      needsEmployees:!optimized||sabyFinancialGaps(row).employees
     });
   });
   // New production contact visits read contacts FIRST, then only visible
@@ -1924,6 +1932,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          retryPriorPartial:sections?.retryPass===true?priorPartial:null,
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
