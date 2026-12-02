@@ -1077,3 +1077,19 @@ DOM samples and candidate rescan still run. The outcome remains
 search_zero_unconfirmed (review), never confirmed absence. This is
 not enabled for the production or baseline collector. Matched quality
 acceptance must detect any late-candidate regression before rollout.
+
+### Atomic owner-bound passive snapshot
+
+The full 1796203123 log contained 22 distinct export_first_passive
+events totalling 133896 ms; 0 complete category indexes, 0 verified
+annual revenues, 18 employee observations, 15 positive nav totals.
+The experimental export binding now tries one synchronous scoped DOM
+read of the existing exact own INN row, legal heading and labelled
+requisites. The same read can include finance and the independent fleet
+navigation/summary. A second owner-bound navigation read is required
+when the initial count is positive. No proof is cached or borrowed:
+the existing final pre-Save guard and immutable supplement stay in
+place. A missing positive KPP, unknown layout, registered-alias mismatch,
+or route change cannot authorize the fast path. Existing strict reads
+remain the fallback. No new export, server request, or active UI
+interaction is issued by the snapshot reader.

@@ -32,3 +32,21 @@ test("optional read failure is missing evidence, actual owner or route change st
     proof=false;throw Error("proof lost");
   }}),/OWNER_CHANGED/);
 });
+
+test("positive atomic bundle avoids redundant pre-export fleet and finance reads",async()=>{
+  let proof=0,calls=0;
+  const page={url:()=>route},card={owner,verifyOwner:async()=>{proof++;return true;},
+    readPassiveBundle:async()=>{calls++;return {index:null,navigation_total:3,financials:{status:"collected",employees:4}};}};
+  const e=await readSabyExportFirstEvidence(page,card,{
+    readFleet:async()=>{throw Error("should not run");},readFinance:async()=>{throw Error("should not run");}});
+  assert.equal(calls,1);assert.equal(proof,1);assert.equal(e.navigation_total,3);
+  assert.equal(e.financials.employees,4);assert.deepEqual(e.owner,owner);
+});
+test("atomic snapshot unavailable retains old strict guard and passive fallback",async()=>{
+  let proof=0,reads=0;
+  const card={owner,verifyOwner:async()=>{proof++;return true;},readPassiveBundle:async()=>null};
+  const e=await readSabyExportFirstEvidence({url:()=>route},card,{
+    readFleet:async()=>{reads++;return {index:null,navigation_total:2};},
+    readFinance:async()=>({status:"collected",employees:7})});
+  assert.equal(proof,2);assert.equal(reads,1);assert.equal(e.financials.employees,7);
+});

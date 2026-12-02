@@ -7,6 +7,7 @@ import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
 import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
+import {readSabyExportAtomicSnapshot,readSabyExportAtomicBundle} from "./sabyExportAtomicSnapshot.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -1002,6 +1003,12 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
   // company. Extract only a bounded labelled requisite pair in this root.
   const read=async()=>{
     if(page.url()!==url)return lost("route_changed");
+    // A single positively matched scoped snapshot replaces the separate
+    // root lookup, broad identity read and innerText round trips.
+    // Unknown layouts/absent KPP keep the existing strict fallback.
+    const atomic=await readSabyExportAtomicSnapshot(page,{route:url,inn,name,identity:opened.identity});
+    if(page.url()!==url)return lost("route_changed");
+    if(atomic)return atomic.owner;
     if(await root.count()!==1)return lost("content_root_not_unique");
     const assessment=await verifySabyCard(page,inn,name,{markupFirst:true});
     if(page.url()!==url)return lost("route_changed");
@@ -1044,7 +1051,11 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
     isTimeout:error=>error instanceof playwrightErrors.TimeoutError,wait:delay,onEvent});
   if(!owner)return null;
   if(priorKpps.some(k=>k!==owner.kpp))return lost("prior_kpp_conflict");
-  return {owner,root,openedIdentity:structuredClone(opened.identity),verifyOwner:async()=>{
+  return {owner,root,openedIdentity:structuredClone(opened.identity),
+    readPassiveBundle:options=>readSabyExportAtomicBundle(page,{owner,identity:opened.identity,...options}),
+    readVisibleFinance:()=>readSabyExportAtomicSnapshot(page,{route:url,inn,name,identity:opened.identity,
+      expectedOwner:owner,finance:true}),
+    verifyOwner:async()=>{
     const current=await read().catch(()=>null);
     return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
       current.source_url===owner.source_url&&sabyNameMatches(owner.name,current.name));
@@ -1059,6 +1070,23 @@ export async function readSabyExportFirstEvidence(page,card,{onEvent=()=>{},
   readFleet=readSabyExportFleetIndex,readFinance=readSabyFinancials,wait=delay}={}){
   const route=page.url(),started=performance.now();
   const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait,onEvent});
+  if(typeof card.readPassiveBundle==="function"){
+    let atomic=null;
+    try{atomic=await card.readPassiveBundle({onEvent});}catch{/* use original strict reads */}
+    if(page.url()!==route)throw Error("SABY_EXPORT_OWNER_CHANGED");
+    if(atomic){
+      // The bundle has a fresh positive INN/name/KPP proof in each
+      // DOM observation. Still re-verify the owner before preparation.
+      await guard("export_first_before_save");
+      onEvent({stage:"export_first_passive",index_count:atomic.index?.count??null,
+        navigation_total:atomic.navigation_total,annual_revenue:atomic.financials?.revenue_rub!=null,
+        employees:atomic.financials?.employees!=null,atomic:true,
+        elapsed_ms:Math.round(performance.now()-started)});
+      return {owner:structuredClone(card.owner),...atomic,
+        observed_at:new Date().toISOString(),mode:"export_first_passive"};
+    }
+    onEvent({stage:"export_atomic_passive_fallback"});
+  }
   await guard("export_first_before_passive");
   // Only passive reads. Do not mount finance, open fleet, scroll, or
   // repeat a full-card collector before the spreadsheet is obtained.
