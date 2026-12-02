@@ -41,7 +41,7 @@ export function loadSabyExportResume(dir,pilotPath){
     (report.cumulative_wall_ms===undefined||Number.isSafeInteger(report.cumulative_wall_ms)&&report.cumulative_wall_ms>=report.wall_ms)&&
     (report.resume_count===undefined||Number.isSafeInteger(report.resume_count)&&report.resume_count>=1)&&
     report.production_sqlite_writes===0&&report.openai_requests===0&&
-    (["download_failed","reconciliation_required","company_review_circuit"].includes(report.stopped)||preSubmitStops.has(report.stopped))&&
+    (["download_failed","reconciliation_required","company_review_circuit","preflight_failed"].includes(report.stopped)||preSubmitStops.has(report.stopped))&&
     Array.isArray(report.review)&&Array.isArray(report.states)&&
     Array.isArray(report.observations)&&Array.isArray(report.unprocessed),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
@@ -61,7 +61,8 @@ export function loadSabyExportResume(dir,pilotPath){
   }
   const attemptIds=ids.filter(inn=>!deferredIds.has(inn));
   const circuit=report.stopped==="company_review_circuit";
-  const continuing=circuit||preSubmitStops.has(report.stopped);
+  const preflight=report.stopped==="preflight_failed";
+  const continuing=preflight||circuit||preSubmitStops.has(report.stopped);
   const ticket=continuing?null:active[0];
   if(continuing){
     // No browser click can have been authorized for the reviewed company
@@ -72,7 +73,8 @@ export function loadSabyExportResume(dir,pilotPath){
     need(active.length===0&&ledger.items.length<attemptIds.length&&ledger.items.every(terminal)&&
       sameJson(ledger.items.map(t=>t.owner.inn),attemptIds.slice(0,ledger.items.length))&&
       prefix.every(inn=>ledger.items.some(t=>t.owner.inn===inn)||deferredIds.has(inn))&&
-      (circuit?transient.length===0&&deferred.length>=3:
+      (preflight?ledger.items.length===0&&report.review.length===0:
+        circuit?transient.length===0&&deferred.length>=3:
         transient.length===1&&transient[0]?.reason===preSubmitStops.get(report.stopped)&&
         transient[0]?.inn===attemptIds[ledger.items.length]&&
         ids.indexOf(transient[0].inn)===prefix.length),"PRE_SUBMIT_CONTINUATION");

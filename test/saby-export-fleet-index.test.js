@@ -54,3 +54,39 @@ test("route change or lost scoped owner blocks before any further probe",async()
   assert.deepEqual(g.calls,["nav","summary"]);
   assert.equal(g.events.at(-1).reason,"route_changed");
 });
+
+import {collectSabyExportDrawerIndex} from "../src/sabyExportFleetIndex.js";
+const owner={verified:true,inn:"1001236956",name:"ООО Альфа",kpp:"100001001",
+  source_url:route,verified_at:"2026-12-01T10:00:00Z"};
+test("independent drawer count/categories require fresh exact owner and quiet original route before export",async()=>{
+  let url=route,opens=0;
+  const card={owner,verifyOwner:async()=>url===route},evidence={owner,index:null,navigation_total:3,
+    observed_at:"2026-12-01T10:00:01Z",financials:{status:"collected",employees:4}};
+  const result=await collectSabyExportDrawerIndex({url:()=>url},{card,evidence,row:{inn:owner.inn,name:owner.name},
+    navigate:async(p,o)=>{assert.equal(o.maxPolls,6);url=route+"&anchor=transport";
+      return {navigationAttempted:true,drawerOpened:true,summary};},
+    reopen:async(r,opts)=>{opens++;assert.equal(opts.sourceRow.__evidence.saby_navigation_hint.source_url,route);
+      url=route;return {...card,owner:{...owner,verified_at:new Date().toISOString()}};},
+    readPassive:async()=>({index:null,navigation_total:3})});
+  assert.equal(opens,1);assert.equal(result.evidence.index_basis,"drawer_index_reopened");
+  assert.deepEqual(result.evidence.index,{count:3,categories:summary.groups});
+  assert.deepEqual(result.evidence.financials,evidence.financials);
+  assert.equal(result.evidence.reopened_from.owner.inn,owner.inn);
+});
+test("drawer cannot promote conflicting counts, invalid categories or a different company",async()=>{
+  const card={owner,verifyOwner:async()=>true};
+  const evidence={owner,index:null,navigation_total:3,observed_at:"2026-12-01T10:00:01Z"};
+  let url=route;
+  const opts={card,evidence,row:{inn:owner.inn,name:owner.name},
+    navigate:async()=>({navigationAttempted:true,drawerOpened:true,summary}),
+    reopen:async()=>card,readPassive:async()=>({index:null,navigation_total:2})};
+  const r=await collectSabyExportDrawerIndex({url:()=>url},opts);
+  assert.equal(r.evidence.index,null);assert.equal(r.evidence.navigation_total,2);
+  await assert.rejects(collectSabyExportDrawerIndex({url:()=>url},{...opts,
+    reopen:async()=>({...card,owner:{...owner,kpp:"100002001"}})}),/OWNER_CHANGED/);
+  let opened=false;
+  await assert.rejects(collectSabyExportDrawerIndex({url:()=>url},{...opts,
+    navigate:async()=>{url=route.replace(/000000000001$/,"000000000002");return {navigationAttempted:true,summary};},
+    reopen:async()=>{opened=true;return card;}}),/OWNER_CHANGED/);
+  assert.equal(opened,false);
+});

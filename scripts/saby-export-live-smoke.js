@@ -19,6 +19,7 @@ import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExp
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {readSabyExportEvidenceWithRecovery} from "../src/sabyExportOwnerRecovery.js";
+import {collectSabyExportDrawerIndex} from "../src/sabyExportFleetIndex.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -92,7 +93,8 @@ async function main(){
   const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
-  const supplements=new Map();
+  const supplements=new Map(),skipDrawer=new Set();
+  const extended=pilot?.references.length===30;
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
   if(!resume){
@@ -174,9 +176,13 @@ async function main(){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
           }else{
-            const result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
+            let result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
               reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),
               readEvidence:(verified,opts)=>readSabyExportCardEvidence(page,verified,opts),onEvent:log});
+            if(extended&&!recoveryTicket&&!skipDrawer.has(r.inn)){
+              result=await collectSabyExportDrawerIndex(page,{...result,row:r,
+                reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),onEvent:log});
+            }
             card=result.card;
             supplements.set(r.inn,{evidence:result.evidence,after:Boolean(recoveryTicket)});
           }
@@ -197,8 +203,16 @@ async function main(){
       // typed company-local legal-name review from openCompany qualifies.
       ...(pilot?{
         priorDeferred:resume?.deferred||[],
-        classifyCardError:error=>error instanceof SabyReview&&error.scope==="company"&&
-          isSabyExportDeferredReason(error.code)?error.code:null,
+        classifyCardError:async(error,{row,retried})=>{
+          if(error instanceof SabyReview&&error.scope==="company"&&isSabyExportDeferredReason(error.code))return error.code;
+          // A repeated failure of our own strict identity guard can be
+          // deferred ONLY after a successful, quiet catalog reset.
+          if(retried&&["SABY_EXPORT_OWNER_CHANGED","SABY_EXPORT_OWNER_UNVERIFIED",
+            "SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED","SABY_EXPORT_SERIAL_OWNER_CHANGED"].includes(error?.message)){
+            try{if(await adapter.resetPreSubmit(row))return "export_owner_unverified";}catch{}
+          }
+          return null;
+        },
         recoverPreSubmit:async({row,phase,error})=>{
           // Retry only specific pre-Save proof/selection failures.
           // An auth, transport, history or browser error stays systemic.
@@ -208,7 +222,11 @@ async function main(){
             "SABY_EXPORT_UI_OWNER_CHANGED"].includes(code);
           const ui=phase==="selection"&&typeof code==="string"&&
             /^SABY_EXPORT_UI_(?:SELECTION_(?:UNVERIFIED|CHANGED)|DIALOG_ALREADY_OPEN|MENU_ALREADY_OPEN|ACTION_LIMIT|(?:DIALOG|CONTROL|SAVE|MENU|MENU_ITEM|EXPAND)_WAIT_TIMEOUT)$/.test(code);
-          return owner||ui?adapter.resetPreSubmit(row):false;
+          if(!owner&&!ui)return false;
+          // A failed optional category probe must not block a valid
+          // export. The only retry is pre-reservation, passive-only.
+          skipDrawer.add(row.inn);
+          return adapter.resetPreSubmit(row);
         },
         persistDeferred:async review=>atomicJson(dest,"review-"+review.inn+".json",{
           version:1,pilot_sha256:pilotSha,review,new_save:false

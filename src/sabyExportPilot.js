@@ -19,6 +19,24 @@ const wholeGroups=groups=>groups.map(g=>({category:g.category,count:g.count,
 const knownInt=x=>Number.isSafeInteger(x)&&x>=0;
 const navigationTotal=e=>Number.isSafeInteger(e?.navigation_total)&&e.navigation_total>=1&&e.navigation_total<=35000?
   e.navigation_total:null;
+function validateReopenedEvidence(e,owner){
+  const source=e?.reopened_from;
+  if(!source){
+    need(e?.index_basis!=="drawer_index_reopened"&&e?.index_basis!=="passive_after_reopen","REOPEN_PROVENANCE");
+    return;
+  }
+  const old=source.owner,t=[old?.verified_at,source.observed_at,source.index_observed_at,
+    owner.verified_at,e.observed_at].map(Date.parse);
+  need(old?.verified===true&&old.inn===owner.inn&&old.kpp===owner.kpp&&old.source_url===owner.source_url&&
+    sabyNameMatches(old.name,owner.name)&&t.every(Number.isFinite)&&
+    t.every((v,i)=>i===0||v>=t[i-1])&&t[4]-t[0]<=180000&&
+    (e.index?["drawer_index_reopened","passive_after_reopen"].includes(e.index_basis)&&
+      e.index.count===navigationTotal(e):e.index_basis===null),"REOPEN_PROVENANCE");
+}
+const evidenceProvenance=e=>({
+  index_basis:e.index?e.index_basis||"passive":null,
+  ...(e.reopened_from?{reopened_from:structuredClone(e.reopened_from)}:{})
+});
 function reference(row){
   const coverage=sabyStoredSectionCoverage(row,{transport:true});
   const saved=coverage.trusted?row.__evidence.saby:{};
@@ -87,9 +105,11 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
     Date.parse(ticket.created_at)-Date.parse(evidence.observed_at)<=180000&&ticket.owner.inn===owner.inn&&
     ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
     ticket.owner.source_url===owner.source_url,"SUPPLEMENT_OWNER");
+  validateReopenedEvidence(evidence,owner);
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,expectedFleetIndex:evidence.index});
   return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
-    observed_at:evidence.observed_at,mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full"}};
+    observed_at:evidence.observed_at,mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full",
+    ...evidenceProvenance(evidence)}};
 }
 // A failed older runner did not durably save the pre-submit supplement.
 // A new verified card observation is useful separately, but cannot
@@ -177,7 +197,7 @@ export function summarizeSabyExportPilot(o,r){
     employee_source_conflict:actualStaff!==null&&fin?.employees!=null&&actualStaff!==fin.employees,
     fleet:{status:o.fleet.status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows,
       year_rows:o.fleet.year_rows,live_index_total:total,
-      navigation_total:navTotal,navigation_row_comparison:navComparison,
+      navigation_total:navTotal,navigation_row_comparison:navComparison,index_basis:o.live_evidence?.index_basis??null,
       groups,prior_status:r.fleet.status,
       prior_total:r.fleet.count,prior_count_comparison:fleetCount,
       prior_verified_groups:oldGroups.length,unresolved_prior_groups:unresolved.length,

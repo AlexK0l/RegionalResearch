@@ -2,7 +2,9 @@
 // showed that additional fleet-heading scrolling changes the SPA route.
 // The export requires exact route continuity; do not scroll, click,
 // open a drawer or weaken owner verification to obtain optional data.
-import {scanSabyFleetNavigationDOM} from "./sabyVehicleNavigation.js";
+import {scanSabyFleetNavigationDOM,recoverSabyVehicleNavigation} from "./sabyVehicleNavigation.js";
+import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
+import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 
@@ -56,4 +58,61 @@ export async function readSabyExportFleetIndex(page,{route,verifyOwner,
     conflict?"summary_conflict":result.index?"observed":"total_only",total:result.navigation_total,
     elapsed_ms:Math.round(performance.now()-start)});
   return result;
+}
+
+// Extended acceptance only. A single observed navigation control can
+// mount the existing exact drawer category index. No row expansion.
+// After any actual click, reopen the exact previously verified card;
+// the route is NOT relaxed for the exporter. If the optional index
+// cannot be proven, a fresh passive count is still useful.
+export async function collectSabyExportDrawerIndex(page,{card,evidence,row,reopen,
+  navigate=recoverSabyVehicleNavigation,readPassive=readSabyExportFleetIndex,
+  readSummary=readSabyVehicleSummary,onEvent=()=>{}}={}){
+  const before=card?.owner,total=evidence?.navigation_total;
+  if(evidence?.index||!knownCount(total))return {card,evidence};
+  const route=page.url();
+  const fail=()=>Error("SABY_EXPORT_OWNER_CHANGED");
+  const started=performance.now();
+  if(!sameSabyExportVerifiedOwner(before,evidence.owner)||
+    route!==before.source_url||await card.verifyOwner()!==true||page.url()!==route)throw fail();
+  const result=await navigate(page,{originalUrl:route,
+    readSummary:()=>readSummary(page,route),
+    maxPolls:6,onDiagnostic:d=>onEvent({stage:"export_drawer_index_diagnostic",...d})});
+  const readAt=new Date().toISOString();
+  if(!compareSabyVerifiedFleetDetail(route,page.url()).ok)throw fail();
+  const validated=result?.summary?verifiedSabyVehiclePartial({
+    status:"partial",announced_count:result.summary.count,
+    categories:Array.isArray(result.summary.groups)?result.summary.groups.map(g=>({category:g.category,count:g.count})):[],
+    groups:[]
+  }):null;
+  const drawer=validated&&validated.announced_count===total?
+    {count:total,categories:validated.categories}:null;
+  // Even a click which reveals no drawer can change the SPA route.
+  // Never run the export toolbar while the panel remains open.
+  if(result?.navigationAttempted!==true&&result?.drawerOpened!==true&&page.url()===route){
+    if(await card.verifyOwner()!==true||page.url()!==route)throw fail();
+    // A summary that appeared passively is still independently validated.
+    if(drawer)return {card,evidence:{...evidence,index:drawer,index_basis:"passive",
+      observed_at:new Date().toISOString()}};
+    return {card,evidence};
+  }
+  const sourceRow={"ИНН":row.inn,"Организация":row.name,__evidence:{saby_navigation_hint:{
+    inn:before.inn,name:before.name,kpp:before.kpp,source_url:before.source_url,verified_at:before.verified_at
+  }}};
+  const fresh=await reopen(row,{sourceRow,onEvent});
+  if(!sameSabyExportVerifiedOwner(before,fresh?.owner)||page.url()!==route)throw fail();
+  const passive=await readPassive(page,{route,verifyOwner:fresh.verifyOwner,onEvent});
+  if(await fresh.verifyOwner()!==true||page.url()!==route)throw fail();
+  const confirmed=passive.navigation_total===total;
+  const signature=x=>JSON.stringify(x?.categories?.map(g=>[g.category,g.count]).sort((a,b)=>a[0].localeCompare(b[0])));
+  // Conflicting live indexes are not merged or picked opportunistically.
+  const conflict=Boolean(drawer&&passive.index&&signature(drawer)!==signature(passive.index));
+  const index=confirmed&&!conflict?(passive.index||drawer):null;
+  const navTotal=conflict?null:passive.navigation_total;
+  const basis=index?(passive.index?"passive_after_reopen":"drawer_index_reopened"):null;
+  onEvent({stage:"export_drawer_index_result",status:conflict?"conflicting_index":index?"observed":"unavailable",
+    total:navTotal,basis,elapsed_ms:Math.round(performance.now()-started)});
+  return {card:fresh,evidence:{...evidence,owner:structuredClone(fresh.owner),index,
+    navigation_total:navTotal,index_basis:basis,observed_at:new Date().toISOString(),
+    reopened_from:{owner:structuredClone(before),observed_at:evidence.observed_at,index_observed_at:readAt}}};
 }

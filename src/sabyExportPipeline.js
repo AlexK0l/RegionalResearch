@@ -169,7 +169,7 @@ export async function runSabyExportPipeline({
     while(queue.pending()<maxPending&&!stopped){
       const row=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
       if(!row)break;
-      let owner,selected,preError=null,phase="open";
+      let owner,selected,preError=null,phase="open",retried=false;
       const prepare=async()=>{
         phase="open";
         owner=await adapter.openVerified(row);
@@ -188,12 +188,12 @@ export async function runSabyExportPipeline({
         try{restored=await recoverPreSubmit({row,phase,error:preError})===true;}catch{}
         if(restored){
           onDiagnostic({stage:"pre_submit_retry",inn:row.inn,phase,new_save:false});
-          preError=null;
+          preError=null;retried=true;
           try{await prepare();}catch(error){preError=error;}
         }
       }
       if(preError){
-        const reason=phase==="open"&&classifyCardError?classifyCardError(preError):null;
+        const reason=phase==="open"&&classifyCardError?await classifyCardError(preError,{row,retried}):null;
         if(queue.pending()===0&&isSabyExportDeferredReason(reason)){
           const record={inn:row.inn,reason};
           await persistDeferred(record);
