@@ -24,7 +24,7 @@ import {readSabySearchState,classifySabySearchZeroState,
 import {verifySabyCard,sabyCardRoute,safeCardDiagnostic,
   classifySabyCardReviewCode} from "./sabyCard.js";
 import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
-import { authenticateSaby, sabyCredentials } from "./sabyAuth.js";
+import { authenticateSaby, sabyCredentials,sabyProfileSessionReady } from "./sabyAuth.js";
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
@@ -911,6 +911,20 @@ async function openCompany(page, row, settings, timing=null) {
 // Explicitly experimental entry point, unused by collectSabyCompany and
 // Stage12. Reuse the production resolver rather than a new search path.
 // The export requires a stronger, independently observed KPP as well.
+// Reset only the known first-party catalog, before any export reservation.
+// A navigation/authorization failure cannot permit the next Save.
+export async function resetSabyExportCardUi(page,settings=sabyBrowserSettings()){
+  if(!isSabyProfileUrl(page.url())||page.isClosed())return false;
+  forgetSabyCatalogOrigin(page);
+  await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:Math.min(15000,settings.timeoutMs)});
+  const until=Date.now()+Math.min(8000,settings.timeoutMs);
+  do{
+    if(!isSabyProfileUrl(page.url())||sabyCardRoute(page.url())!=="list")return false;
+    if(await sabyProfileSessionReady(page))return true;
+    await delay(350);
+  }while(Date.now()<until);
+  return false;
+}
 export async function openSabyExportCard(page,row,settings=sabyBrowserSettings(),{sourceRow=null,onEvent=()=>{}}={}){
   const inn=sabyInn(row?.inn),name=String(row?.name||"").trim();
   if(inn.length!==10||!name)throw Error("SABY_EXPORT_OWNER_INPUT");

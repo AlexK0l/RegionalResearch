@@ -8,7 +8,7 @@ import {createSabyExportQueue} from "./sabyExportQueue.js";
 import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {sameSabyExportSelection} from "./sabyExportPolicy.js";
-import {validSabyExportDeferredReview,SABY_EXPORT_DEFERRED_REASON} from "./sabyExportDeferred.js";
+import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_RESUME_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const sha=x=>createHash("sha256").update(x).digest("hex");
@@ -41,13 +41,13 @@ export function loadSabyExportResume(dir,pilotPath){
     (report.cumulative_wall_ms===undefined||Number.isSafeInteger(report.cumulative_wall_ms)&&report.cumulative_wall_ms>=report.wall_ms)&&
     (report.resume_count===undefined||Number.isSafeInteger(report.resume_count)&&report.resume_count>=1)&&
     report.production_sqlite_writes===0&&report.openai_requests===0&&
-    (["download_failed","reconciliation_required"].includes(report.stopped)||preSubmitStops.has(report.stopped))&&
+    (["download_failed","reconciliation_required","company_review_circuit"].includes(report.stopped)||preSubmitStops.has(report.stopped))&&
     Array.isArray(report.review)&&Array.isArray(report.states)&&
     Array.isArray(report.observations)&&Array.isArray(report.unprocessed),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
   const active=ledger.items.filter(x=>!["parsed","fallback"].includes(x.state));
-  const deferred=report.review.filter(r=>r?.reason===SABY_EXPORT_DEFERRED_REASON);
-  const transient=report.review.filter(r=>r?.reason!==SABY_EXPORT_DEFERRED_REASON);
+  const deferred=report.review.filter(r=>isSabyExportDeferredReason(r?.reason));
+  const transient=report.review.filter(r=>!isSabyExportDeferredReason(r?.reason));
   const deferredIds=new Set(deferred.map(r=>r.inn));
   need(deferredIds.size===deferred.length&&deferred.every(r=>validSabyExportDeferredReview(r)&&
     ids.includes(r.inn)&&!ledger.items.some(t=>t.owner.inn===r.inn)),"DEFERRED_REVIEW");
@@ -60,17 +60,22 @@ export function loadSabyExportResume(dir,pilotPath){
     if(m)need(deferredIds.has(m[1]),"ORPHAN_REVIEW");
   }
   const attemptIds=ids.filter(inn=>!deferredIds.has(inn));
-  const continuing=preSubmitStops.has(report.stopped);
+  const circuit=report.stopped==="company_review_circuit";
+  const continuing=circuit||preSubmitStops.has(report.stopped);
   const ticket=continuing?null:active[0];
   if(continuing){
     // No browser click can have been authorized for the reviewed company
     // because reserve is persisted first. Never reinterpret an uncertain,
     // submitted, ready, or fallback ticket as an unsubmitted company.
-    need(active.length===0&&ledger.items.length>0&&ledger.items.length<attemptIds.length&&ledger.items.every(t=>t.state==="parsed")&&
+    const terminal=t=>["parsed","fallback"].includes(t.state)&&t.reason!=="service_limit";
+    const prefix=ids.slice(0,ledger.items.length+deferred.length);
+    need(active.length===0&&ledger.items.length<attemptIds.length&&ledger.items.every(terminal)&&
       sameJson(ledger.items.map(t=>t.owner.inn),attemptIds.slice(0,ledger.items.length))&&
-      transient.length===1&&transient[0]?.reason===preSubmitStops.get(report.stopped)&&
-      transient[0]?.inn===attemptIds[ledger.items.length]&&
-      ids.indexOf(transient[0].inn)===ledger.items.length+deferred.length,"PRE_SUBMIT_CONTINUATION");
+      prefix.every(inn=>ledger.items.some(t=>t.owner.inn===inn)||deferredIds.has(inn))&&
+      (circuit?transient.length===0&&deferred.length>=3:
+        transient.length===1&&transient[0]?.reason===preSubmitStops.get(report.stopped)&&
+        transient[0]?.inn===attemptIds[ledger.items.length]&&
+        ids.indexOf(transient[0].inn)===prefix.length),"PRE_SUBMIT_CONTINUATION");
   }else{
     need(transient.length===0&&active.length===1&&ticket.state==="uncertain"&&ticket.reason==="download_failed"&&hex(ticket.receipt_key),"NO_ACKNOWLEDGED_DOWNLOAD");
     if(deferred.length)need(sameJson(ledger.items.map(t=>t.owner.inn),attemptIds.slice(0,ledger.items.length))&&

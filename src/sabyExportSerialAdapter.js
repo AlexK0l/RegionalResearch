@@ -258,11 +258,12 @@ export function canRecoverSabyDownload(ticket){
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
-  onEvent=()=>{}}={}){
+  resetCardUi=null,onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
-    excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||"")),"CONFIG");
+    excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||""))&&
+    (resetCardUi===null||typeof resetCardUi==="function"),"CONFIG");
   const excludedKeys=[...new Set(excludedReceiptKeys)];
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
@@ -348,6 +349,23 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   const expectTicket=t=>need(active&&active.id===t?.id&&active.key===t.receipt_key&&sameOwner(active.owner,t.owner),"TICKET");
   const adapter={
     maxPending:1,
+    async resetPreSubmit(row){
+      need(!active&&!poisoned&&resetCardUi!==null,"RESET_UNAVAILABLE");
+      origin();
+      // Reconcile visible old notifications BEFORE navigating away.
+      // No new Save is reachable here or in the caller's reset.
+      await reconcileOldNotifications(row,onEvent);
+      need(await toasts().count()===0&&await histories().count()===0,"RESET_NOT_QUIET");
+      need(await resetCardUi()===true,"RESET_SESSION_UNVERIFIED");
+      origin();
+      await reconcileOldNotifications(row,onEvent);
+      need(await toasts().count()===0&&await histories().count()===0&&
+        await visible(page.locator(UI.dialog)).count()===0&&await visible(page.locator(UI.menu)).count()===0,
+        "RESET_NOT_QUIET");
+      card=null;prepared=null;
+      onEvent({stage:"pre_submit_ui_reset",verified:true,new_save:false});
+      return true;
+    },
     async openVerified(row){
       need(!poisoned&&!active,"ACTIVE_OR_UNCERTAIN");
       // Reconcile visible old history before navigation. The same check
@@ -551,7 +569,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   // Preserve the pipeline's existing stop/replay rules. Diagnostic events
   // distinguish failures without copying browser errors, selectors, URLs,
   // raw keys or company/contact text into the operator log.
-  for(const name of ["openVerified","recoverReady","prepareExport","submit","poll","download"]){
+  for(const name of ["resetPreSubmit","openVerified","recoverReady","prepareExport","submit","poll","download"]){
     const operation=adapter[name];
     adapter[name]=async(...args)=>{
       const started=performance.now();

@@ -362,3 +362,27 @@ test("failed durable deferral and unknown/systemic open errors stop before any n
     assert.ok(!h.calls.includes("open:"+companies[2].inn));
   }
 });
+
+test("pre-reservation recovery repeats only the unsaved row, preserves prior receipts and never retries uncertain Save",async()=>{
+  const h=harness(),open=h.opts.adapter.openVerified,prepare=h.opts.adapter.prepareExport;
+  let resets=0,opens=0;
+  const result=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{
+    ...h.opts.adapter,openVerified:async row=>{if(row.inn===companies[1].inn)opens++;return open(row);},
+    prepareExport:async (o,r)=>{if(o.inn===companies[1].inn&&opens===1)throw Error("pre-select");return prepare(o,r);}
+  },recoverPreSubmit:async ({phase,error})=>{assert.equal(phase,"selection");assert.equal(error.message,"pre-select");resets++;return true;}});
+  assert.equal(result.stopped,null);assert.equal(resets,1);assert.equal(opens,2);
+  assert.ok(result.ledger.items.every(t=>t.state==="parsed"));
+  for(const c of companies)assert.equal(h.calls.filter(x=>x==="submit:"+c.inn).length,1);
+  const x=harness();let retried=0;
+  const bad=await runSabyExportPipeline({...x.opts,maxPending:1,adapter:{...x.opts.adapter,submit:async()=>{throw Error("ambiguous");}},
+    recoverPreSubmit:async()=>{retried++;return true;}});
+  assert.equal(bad.stopped,"submission_uncertain");assert.equal(retried,0);
+});
+test("three consecutive company-local deferrals stop the circuit, retain every durable review",async()=>{
+  const h=harness(),deferred=[];
+  const result=await runSabyExportPipeline({...h.opts,maxPending:1,adapter:{
+    ...h.opts.adapter,openVerified:async()=>{throw Error("company");}
+  },classifyCardError:()=>"search_confirmed_empty",persistDeferred:async r=>deferred.push(r)});
+  assert.equal(result.stopped,"company_review_circuit");assert.equal(result.ledger.items.length,0);
+  assert.deepEqual(result.review,deferred);assert.equal(deferred.length,3);assert.equal(h.calls.length,0);
+});

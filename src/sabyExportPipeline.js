@@ -8,7 +8,7 @@ import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
 import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {setTimeout as sleep} from "node:timers/promises";
-import {validSabyExportDeferredReview,SABY_EXPORT_DEFERRED_REASON} from "./sabyExportDeferred.js";
+import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
 
 const terminalReasons=new Set(["export_failed","download_failed","file_mismatch","parse_failed","service_limit"]);
 const active=new Set(["reserved","submitted","ready","uncertain"]);
@@ -17,7 +17,8 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_PIPELINE_"+code);};
 export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
-  priorDeferred=[],classifyCardError=null,persistDeferred=null,
+  priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
+  maxConsecutiveDeferred=3,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -46,8 +47,10 @@ export async function runSabyExportPipeline({
     new Set(priorDeferred.map(r=>r.inn)).size===priorDeferred.length,"DEFERRED_PLAN");
   need((classifyCardError===null&&persistDeferred===null&&priorDeferred.length===0)||
     (maxPending===1&&typeof classifyCardError==="function"&&typeof persistDeferred==="function"),"DEFERRED_CONFIG");
+  need(recoverPreSubmit===null||(maxPending===1&&typeof recoverPreSubmit==="function"),"PRE_SUBMIT_RECOVERY_CONFIG");
+  need(Number.isInteger(maxConsecutiveDeferred)&&maxConsecutiveDeferred>=1&&maxConsecutiveDeferred<=10,"DEFERRED_CIRCUIT");
   const review=structuredClone(priorDeferred);
-  let idle=0,stopped=null;
+  let idle=0,stopped=null,consecutiveDeferred=0;
   const summary=()=>({
     stopped,ledger:queue.snapshot(),review,
     unprocessed:plan.filter(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn)).map(r=>r.inn)
@@ -166,38 +169,45 @@ export async function runSabyExportPipeline({
     while(queue.pending()<maxPending&&!stopped){
       const row=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
       if(!row)break;
-      let owner;
-      try{owner=await adapter.openVerified(row);}
-      catch(error){
-        // Only the explicit pilot classifier can defer the precise
-        // company-local legal-name failure. Never skip auth, history,
-        // service, owner changes, ambiguous Save, or unknown errors.
-        if(classifyCardError&&queue.pending()===0&&
-          classifyCardError(error)===SABY_EXPORT_DEFERRED_REASON){
-          const record={inn:row.inn,reason:SABY_EXPORT_DEFERRED_REASON};
-          // Durable review before any further company navigation. On a
-          // failed write, throw and fail closed (no next export).
+      let owner,selected,preError=null,phase="open";
+      const prepare=async()=>{
+        phase="open";
+        owner=await adapter.openVerified(row);
+        if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)||
+          !/^\d{9}$/.test(owner.kpp||""))throw Error("SABY_EXPORT_PIPELINE_IDENTITY_UNVERIFIED");
+        phase="selection";
+        selected=normalizeSabyExportSelection(await adapter.prepareExport(owner,structuredClone(SABY_EXPORT_REQUEST)));
+        if(!selected)throw Error("SABY_EXPORT_PIPELINE_SELECTION_UNVERIFIED");
+      };
+      try{await prepare();}catch(error){preError=error;}
+      if(preError&&recoverPreSubmit&&queue.pending()===0){
+        // No reservation exists and these adapter methods cannot Save.
+        // Only the concrete adapter may positively reset its own UI.
+        // Never repeat a server submission or an unresolved receipt.
+        let restored=false;
+        try{restored=await recoverPreSubmit({row,phase,error:preError})===true;}catch{}
+        if(restored){
+          onDiagnostic({stage:"pre_submit_retry",inn:row.inn,phase,new_save:false});
+          preError=null;
+          try{await prepare();}catch(error){preError=error;}
+        }
+      }
+      if(preError){
+        const reason=phase==="open"&&classifyCardError?classifyCardError(preError):null;
+        if(queue.pending()===0&&isSabyExportDeferredReason(reason)){
+          const record={inn:row.inn,reason};
           await persistDeferred(record);
-          review.push(record);progress=true;
+          review.push(record);progress=true;consecutiveDeferred++;
           onDiagnostic({stage:"export_company_deferred",...record,new_save:false});
+          if(consecutiveDeferred>=maxConsecutiveDeferred){
+            stopped="company_review_circuit";break;
+          }
           continue;
         }
-        review.push({inn:row.inn,reason:"card_unavailable"});stopped="card_open_error";break;
+        review.push({inn:row.inn,reason:phase==="open"?"card_unavailable":"selection_unverified"});
+        stopped=phase==="open"?"card_open_error":"selection_unverified";break;
       }
-      if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)||
-         !/^\d{9}$/.test(owner.kpp||"")){
-        review.push({inn:row.inn,reason:"identity_unverified"});progress=true;continue;
-      }
-      // prepareExport may open/configure the ordinary export dialog, but
-      // must NEVER submit it. Inspect the complete visible selected set
-      // and the format. Stop before any click if selection is unproven.
-      let selected;
-      try{selected=await adapter.prepareExport(owner,structuredClone(SABY_EXPORT_REQUEST));}
-      catch{review.push({inn:row.inn,reason:"selection_unverified"});stopped="selection_unverified";break;}
-      selected=normalizeSabyExportSelection(selected);
-      if(!selected){
-        review.push({inn:row.inn,reason:"selection_unverified"});stopped="selection_unverified";break;
-      }
+      consecutiveDeferred=0;
       const ticket=await queue.reserve(owner,selected);
       excluded.add(row.inn);
       let receipt;
