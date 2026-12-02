@@ -15,6 +15,8 @@ import {sabyInn} from "../src/sabyEnrichment.js";
 import {loadSabyExportResume,readSabyResumeFile} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+import {materializeSabyExportRecord,auditSabyExportRowApplication} from "../src/sabyExportRecord.js";
+import {parsePhoneEntries as parseShadowPhones} from "../src/phoneExport.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
@@ -254,7 +256,7 @@ async function main(){
         const evidence=readSabySingleVisitTicket(dest,ticket),candidate=evidence.candidate;
         need(Boolean(o)===Boolean(candidate),"INLINE_CANDIDATE");
         const gaps=planSabyExportGaps(candidate,reference);
-        let card=null,fleetProof=null,categoryProof=null,repairStatus="not_needed";
+        let card=null,cardRecord=null,fleetProof=null,categoryProof=null,repairStatus="not_needed";
         const began=performance.now();
         if(gaps.reasons.length){
           // History cleanup must succeed before moving on. A missing
@@ -277,6 +279,7 @@ async function main(){
                   onDiagnostic:d=>log({stage:"fleet_export_proof",inn,...d})}),
                 optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
               },current);
+              cardRecord=record;
               card=projectSaby187Acceptance(record,row,Math.max(1,Math.round(performance.now()-began)),{requireRepairOwner:true});
               if(card.status==="verified"){
                 fleetProof=record.export_index_proof??null;
@@ -303,6 +306,25 @@ async function main(){
           elapsedMs:Math.round(performance.now()-began)});
         await atomicJson(dest,"inline-repair-"+ticket.id+".json",entry,{exclusive:true});
         inlineRows.set(inn,entry);
+        // Test actual application to a private row copy, not merely
+        // contact counts or model hashes. Never change the source row.
+        try{
+          const sourceRow=sourceRows.get(inn),owners=new Map();
+          for(const other of sourceRows.values()){
+            for(const {phone} of parseShadowPhones(other["Телефон"])){
+              if(!owners.has(phone))owners.set(phone,new Set());
+              owners.get(phone).add(other);
+            }
+          }
+          const materialized=materializeSabyExportRecord({ticket,evidence,reference,row:sourceRow,planSha:pilotSha,
+            entry,observation:o,cardRecord});
+          log({stage:"shadow_row_application",inn,...auditSabyExportRowApplication({
+            record:materialized,row:sourceRow,phoneOwners:owners,transport:true})});
+        }catch(error){
+          log({stage:"shadow_row_application",inn,status:"review",
+            reason:/^SABY_EXPORT_RECORD_[A-Z_]+$/.test(error?.message||"")?error.message:"projection_unavailable",
+            production_writes:0});
+        }
         log({stage:"inline_repair",inn,repair_status:repairStatus,card_verified:entry.card_verified,
           elapsed_ms:entry.elapsed_ms,issues:entry.issues,new_save:false});
       }}:{}),

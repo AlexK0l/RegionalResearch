@@ -1351,3 +1351,27 @@ finance proof records the durable submission boundary; old version
 session. It provides the safe durable boundary required for future
 overlap; it does not yet permit navigation to another company or
 concurrent native exports. The older serial mode is unchanged.
+
+### Actual record handoff and contact retention
+
+The validated pilot reports contact/model digests; a successful count
+was not proof of CRM application. applySabyEnrichment previously
+truncated verified Saby email evidence to ten addresses. The
+experimental branch now retains all distinct accepted addresses and
+carries them through later same-owner retries. Existing visible-cell
+and comment limits remain; large lists are in the JSON evidence.
+
+The isolated materializer reconstructs real source values from the
+exact in-memory workbook and guarded same-visit card record only
+after rebuilding the existing comparison and category proofs. It
+checks contact/model digests against that accepted projection;
+conflicting finance/fleet fields are not promoted, unconfirmed
+workbook rows cannot become verified fleets, and the rounded banner
+cannot become annual revenue. The CRM merge runs on a private row
+copy with existing phone-owner claims from the selected cohort.
+shadow_row_application counts evidence loss, visible-cell exclusions
+and phone conflicts. No raw contacts are logged and no production
+SQLite write is performed. This is diagnostic only: a real rollout
+still requires whole-region phone-owner checks, durable application
+and validated live evidence. The existing acceptance verdict and
+pinned 187 branches remain unchanged.

@@ -332,7 +332,10 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
     contacts.emails:[];
   const emails=[...new Set([...previousEmails,...currentEmails]
     .map(x=>String(x||"").trim().toLowerCase())
-    .filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))].slice(0,10);
+    .filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))];
+  // Retain every verified source address through later same-owner
+  // retries. Keep bounded display/comment presentation independently.
+  const commentEmails=emails.slice(0,10);
   const previousFleet=carry&&existingSaby.collection?.trucks==="verified"?
     verifiedStoredTrucks(existingSaby.trucks):null;
   const freshFleet=verifiedTrucks(record);
@@ -514,7 +517,8 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
   const comment = [
     "Saby: ИНН " + record.identity.inn + " подтверждён",
     phones.length ? "телефоны " + phones.join(", ") : "",
-    emails.length ? "email " + emails.join(", ") : "",
+    commentEmails.length ? "email " + commentEmails.join(", ") : "",
+    emails.length>commentEmails.length?"всего email "+emails.length+"; полный список в JSON исследования":"",
     fleet ? "грузовые " + fleet.count + " шт." : "",
     vehicleFleet?"автопарк всего "+vehicleFleet.count+" шт.":
       partial?"автопарк: подтверждены отдельные категории, полный состав не подтверждён":"",
@@ -524,7 +528,7 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
       "сотрудников "+financials.employees:"",
     record.source_url
   ].filter(Boolean).join("; ");
-  const existingComment=mergeCommentEmail(row.__comment,emails);
+  const existingComment=mergeCommentEmail(row.__comment,commentEmails);
   if (comment && !existingComment.includes(comment)) {
     row.__comment = [existingComment, comment].filter(Boolean).join("\n");
   } else {
