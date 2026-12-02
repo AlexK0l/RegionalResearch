@@ -15,7 +15,14 @@ export function auditSabyGapHandoff({dir,plan,planSha,exportReport,exportReportS
     r.scope==="spreadsheet_first_targeted_card_repair_diagnostic"&&r.pilot_sha256===planSha&&
     r.export_report_sha256===exportReportSha&&r.export_ledger_sha256===exportLedgerSha&&
     r.candidate_commit===exportReport.commit&&r.base_commit==="fcc849f05bfc4089fcdd4775ff34dd72041269e0"&&
-    r.new_exports===0&&r.production_sqlite_writes===0&&r.openai_requests===0&&r.acceptance_pass===false,"REPORT");
+    r.new_exports===0&&r.production_sqlite_writes===0&&r.openai_requests===0&&r.acceptance_pass===false&&
+    Number.isSafeInteger(r.repair_wall_ms)&&r.repair_wall_ms>0&&
+    Number.isSafeInteger(r.export_wall_ms)&&r.export_wall_ms===(exportReport.cumulative_wall_ms??exportReport.wall_ms)&&
+    r.total_wall_ms===r.export_wall_ms+r.repair_wall_ms&&
+    r.companies===plan.references.length&&plan.references.length===plan.cohort.selected.length,"REPORT");
+  const expectedFiles=new Set(plan.references.map(x=>"row-"+x.inn+".json"));
+  const actualFiles=fs.readdirSync(dir).filter(x=>x.startsWith("row-"));
+  need(actualFiles.length===expectedFiles.size&&actualFiles.every(x=>expectedFiles.has(x)),"ROW_SET");
   const cs=new Map(candidates.map(x=>[x.inn,x])),rs=new Map(plan.references.map(x=>[x.inn,x])),
     ts=new Map(ledger.items.map(x=>[x.owner.inn,x.owner])),previous=[],retry=[],counts={};
   for(const entry of plan.cohort.selected){

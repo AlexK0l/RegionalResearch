@@ -153,7 +153,29 @@ if [ -n "$REPAIR" ]; then
   RUNNER="$CODE/scripts/saby-export-benchmark.js"
   PILOT_ARGS=(--repair-gaps --candidate="$RUNROOT/result-$REPAIR" --pilot="$RUNROOT/pilot-$REPAIR.json" --code-root="$APP")
   if [ "$HANDOFF" = 1 ]; then PILOT_ARGS+=(--repair-owner-handoff); fi
-  sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}"
+  if [ "$HANDOFF" = 1 ]; then
+    # The pure audit takes place while production is running. If every
+    # legacy conflict is real/unknown, or no retry is needed, do not stop
+    # the service, authenticate or make another Saby visit.
+    HANDOFF_PLAN=$(sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}")
+    printf '%s\n' "$HANDOFF_PLAN"
+    RETRIES=$(printf '%s\n' "$HANDOFF_PLAN" | "$NODE" --input-type=module -e '
+      const s=(await import("node:fs")).readFileSync(0,"utf8").trim();
+      const prefix="[SABY_EXPORT_GAP_PLAN] ";
+      if(!s.startsWith(prefix))throw Error("HANDOFF_PLAN_FORMAT");
+      const p=JSON.parse(s.slice(prefix.length));
+      if(!Number.isInteger(p.targeted_card_visits)||p.targeted_card_visits<0||p.targeted_card_visits>30||
+        p.new_exports!==0||!Array.isArray(p.retry_inns)||p.retry_inns.length!==p.targeted_card_visits)
+        throw Error("HANDOFF_PLAN_FORMAT");
+      console.log(p.targeted_card_visits);
+    ')
+    if [ "$RETRIES" = 0 ]; then
+      echo "HANDOFF_NO_SAFE_RETRIES_PRODUCTION_UNCHANGED"
+      exit 0
+    fi
+  else
+    sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}"
+  fi
   RUNTIME=7200
 elif [ -n "$BASELINE" ]; then
   RUNNER="$CODE/scripts/saby-export-benchmark.js"

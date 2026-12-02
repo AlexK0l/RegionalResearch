@@ -92,3 +92,43 @@ test("187's successful three-field identity lacks KPP: classify missing, never m
   assert.equal(classifySabyGapOwnerHandoff({card:{...p,owner:{...p.owner,source_url:owner.source_url.replace(/000001$/,"000002")}},row,expectedOwner:owner}),"route_conflict");
   assert.equal(classifySabyGapOwnerHandoff({card:p,row:{...row,__evidence:{saby:{inn,kpp:"100002001"}}},expectedOwner:owner}),"prior_kpp_conflict");
 });
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {auditSabyGapHandoff} from "../src/sabyExportGapHandoff.js";
+test("handoff audit reconstructs previous rows, selects missing KPP only, rejects tampering before live work",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-handoff-"));
+  const put=(name,data)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(data,null,2)+"\n");
+  try{
+    const oldCard={...card,owner:{...owner,kpp:null}};
+    const old={...merge(gap,oldCard),card_evidence:oldCard};
+    put("row-"+inn+".json",old);
+    const plan={references:[reference],cohort:{selected:[{row}]}};
+    const args={dir,plan,planSha:h("plan"),exportReport:{commit:"a".repeat(40),wall_ms:100},
+      exportReportSha:h("report"),exportLedgerSha:h("ledger"),candidates:[gap],ledger:{items:[{owner}]}};
+    const makeReport=rows=>({version:1,complete:true,stopped:null,status:"diagnostic_complete",
+      scope:"spreadsheet_first_targeted_card_repair_diagnostic",pilot_sha256:args.planSha,
+      export_report_sha256:args.exportReportSha,export_ledger_sha256:args.exportLedgerSha,
+      candidate_commit:args.exportReport.commit,base_commit:"fcc849f05bfc4089fcdd4775ff34dd72041269e0",
+      new_exports:0,production_sqlite_writes:0,openai_requests:0,acceptance_pass:false,
+      export_wall_ms:100,repair_wall_ms:100,total_wall_ms:200,...summarizeSabyExportGapRepair(rows)});
+    const report=makeReport([old]);put("report.json",report);
+    const checked=auditSabyGapHandoff(args);
+    assert.deepEqual(checked.retry,[inn]);assert.deepEqual(checked.counts,{kpp_missing:1});
+    assert.equal(checked.previous[0].card_verified,false);
+    put("row-"+inn+".json",{...old,card_verified:true});
+    assert.throws(()=>auditSabyGapHandoff(args),/ROW_PROJECTION/);
+    put("row-"+inn+".json",old);
+    put("report.json",{...report,fresh_phones:99});
+    assert.throws(()=>auditSabyGapHandoff(args),/REPORT_SUMMARY/);
+    put("report.json",report);
+    assert.throws(()=>auditSabyGapHandoff({...args,exportLedgerSha:h("different")}),/REPORT/);
+    const bad={...oldCard,owner:{...oldCard.owner,kpp:"100002001"}};
+    const conflicting={...merge(gap,bad),card_evidence:bad};
+    put("row-"+inn+".json",conflicting);put("report.json",makeReport([conflicting]));
+    const mismatch=auditSabyGapHandoff(args);
+    assert.deepEqual(mismatch.retry,[]);assert.deepEqual(mismatch.counts,{kpp_conflict:1});
+    put("row-1000000000.json",{});assert.throws(()=>auditSabyGapHandoff(args),/ROW_SET/);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

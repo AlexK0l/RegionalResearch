@@ -912,3 +912,11 @@ retains all untouched previous rows, uses fresh strict proof for
 those selected retries and makes zero new exports. No retrospective
 KPP inference and no repeat of the full 30-company experiment.
 Old and new diagnostic results remain separate; no speed claim.
+
+The handoff verifier also checks the exact old row-file set and wall
+accounting. Unit tests reconstruct a legacy missing-KPP row and reject
+tampered row/report/ledger evidence or an extra row file, while
+excluding a genuine KPP mismatch from retry. The launcher prints the
+read-only reason histogram and the selected INNs BEFORE stopping the
+service; if there are zero safe retries, it exits without a browser
+or login. No automatic repeat of other review cases.
