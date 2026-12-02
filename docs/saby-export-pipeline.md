@@ -1333,3 +1333,21 @@ this is not completeness of individual fields or proof of the 648-company
 goal. Repeated-visit counts and section masks distinguish targeted retries
 from full reads. Existing retry budgets, pacing, identity checks and the
 pinned 187 release/backup are unchanged.
+
+### Durable pending receipt boundary
+
+The serial inline adapter now returns SUBMITTED immediately after the
+positively observed new pending history key, before the READY wait.
+The scheduler durably records that exact key before polling or the
+optional one passive read of already mounted same-card finance.
+Readiness retains a bounded 45-second deadline, checks the same key
+and owner, and refuses a disappeared, foreign or second pending
+receipt. Download still requires a positively READY row and a durable
+ready ticket. A lost proof stops the run, retaining the known key;
+the existing resume guard does not authorize another Save or
+automatic navigation for an outstanding receipt. Version 2 pending
+finance proof records the durable submission boundary; old version
+1 proofs remain readable. This is still a ONE-slot ordinary UI
+session. It provides the safe durable boundary required for future
+overlap; it does not yet permit navigation to another company or
+concurrent native exports. The older serial mode is unchanged.

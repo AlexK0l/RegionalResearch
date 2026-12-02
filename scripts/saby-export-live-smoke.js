@@ -226,7 +226,7 @@ async function main(){
         }
         return card;
     };
-    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,retainCompletedCard:inline,
+    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,retainCompletedCard:inline,durablePending:inline,
       ...(inline?{observePending:async({ticket,receiptKey,card})=>{
         const prior=supplements.get(ticket.owner.inn);
         if(!prior||prior.after||prior.evidence?.financials?.revenue_rub!=null||
@@ -246,6 +246,9 @@ async function main(){
       openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
     let attemptedCompanies=0;
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+      // Adapter retains its bounded receipt deadline. Do not exhaust
+      // generic idle polls earlier; no other company enters this slot.
+      ...(inline?{pollMs:250,maxIdlePolls:200}:{}),
       ...(inline?{afterTerminal:async(ticket,o)=>{
         const inn=ticket.owner.inn,reference=references.get(inn),row=structuredClone(sourceRows.get(inn));
         const evidence=readSabySingleVisitTicket(dest,ticket),candidate=evidence.candidate;

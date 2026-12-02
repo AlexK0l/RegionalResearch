@@ -9,20 +9,27 @@ const sameOwner=(a,b)=>a&&b?.verified===true&&a.inn===b.inn&&a.kpp===b.kpp&&
   /^\d{9}$/.test(a.kpp||"")&&safeSabyNavigationUrl(a.source_url)===a.source_url&&
   b.source_url===a.source_url&&sabyNameMatches(a.name,b.name);
 function validProof(ticket,p,key,latest){
-  if(!ticket||p?.version!==1||p.ticket_id!==ticket.id||!hex(key)||p.receipt_key!==key||
+  if(!ticket||![1,2].includes(p?.version)||p.ticket_id!==ticket.id||!hex(key)||p.receipt_key!==key||
     !sameOwner(ticket.owner,p.owner))return null;
   const times=[ticket.owner.verified_at,ticket.created_at,p.owner.verified_at,p.observed_at,latest].map(Date.parse);
   if(!times.every(Number.isFinite)||!times.every((n,i)=>i===0||n>=times[i-1])||
     times[3]-times[1]>90000||times[3]-times[0]>180000)return null;
+  if(p.version===2){
+    const recorded=Date.parse(p.receipt_durable_at);
+    if(!Number.isFinite(recorded)||recorded<times[1]||recorded>times[2])return null;
+  }
   const fin=validSabyFinancialEvidence(p.financials);
   return fin?.revenue_rub!=null?fin:null;
 }
 export async function observeSabyPendingFinance({ticket,receiptKey,readVisible,now=()=>new Date().toISOString()}={}){
-  if(ticket?.state!=="reserved"||!hex(receiptKey)||typeof readVisible!=="function")return null;
+  if(!["reserved","submitted"].includes(ticket?.state)||!hex(receiptKey)||typeof readVisible!=="function"||
+    ticket.state==="submitted"&&(ticket.receipt_key!==receiptKey||!Number.isFinite(Date.parse(ticket.updated_at))))return null;
+  const durable=ticket.state==="submitted";
   const result=await readVisible();
   const financials=validSabyFinancialEvidence(result?.financials);
   if(financials?.revenue_rub==null)return null;
-  const proof={version:1,ticket_id:ticket.id,receipt_key:receiptKey,
+  const proof={version:durable?2:1,ticket_id:ticket.id,receipt_key:receiptKey,
+    ...(durable?{receipt_durable_at:ticket.updated_at}:{}),
     owner:structuredClone(result.owner),observed_at:now(),financials};
   return validProof(ticket,proof,receiptKey,proof.observed_at)?proof:null;
 }

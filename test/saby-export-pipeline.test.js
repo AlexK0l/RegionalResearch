@@ -442,3 +442,31 @@ test("explicit validated-terminal continuation never reopens or submits earlier 
   await assert.rejects(runSabyExportPipeline({...resumed.opts,maxPending:1,snapshot:bad,
     resumeTerminalSnapshot:true,afterTerminal:async()=>{}}),/INLINE_RESUME_RECEIPT/);
 });
+
+test("serial pending receipt is durable before polling, and no next company opens before terminal state",async()=>{
+  const h=harness();h.opts.adapter.maxPending=1;
+  const poll=h.opts.adapter.poll,open=h.opts.adapter.openVerified;
+  let polls=0;
+  h.opts.adapter.poll=async t=>{
+    polls++;
+    assert.equal(h.saved.items.find(x=>x.id===t.id).state,"submitted");
+    assert.equal(h.saved.items.find(x=>x.id===t.id).receipt_key,t.receipt_key);
+    return poll(t);
+  };
+  h.opts.adapter.openVerified=async row=>{
+    assert.ok((h.saved?.items||[]).every(x=>x.state==="parsed"));
+    return open(row);
+  };
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1});
+  assert.equal(out.stopped,null);assert.ok(polls>3);
+  assert.ok(out.ledger.items.every(x=>x.state==="parsed"));
+  const broken=harness();broken.opts.adapter.maxPending=1;
+  broken.opts.adapter.poll=async t=>{
+    assert.equal(broken.saved.items[0].receipt_key,t.receipt_key);
+    throw Error("missing pending key");
+  };
+  const failed=await runSabyExportPipeline({...broken.opts,maxPending:1});
+  assert.equal(failed.stopped,"manual_review");assert.equal(failed.ledger.items[0].state,"uncertain");
+  assert.equal(failed.ledger.items[0].receipt_key,hash(companies[0].inn));
+  assert.equal(broken.calls.filter(x=>x.startsWith("submit:")).length,1);
+});

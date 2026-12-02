@@ -52,3 +52,14 @@ test("foreign, stale, unconfirmed or conflicting pending finance never replaces 
   assert.equal(combineSabyPendingFinance({...ready,state:"parsed",file_source:"operator_supplied"},pre,proof,4),null);
   assert.equal(await observeSabyPendingFinance({ticket:ready,receiptKey,now,readVisible}),null);
 });
+
+test("pending finance v2 binds the already durable receipt and fresh post-submission owner",async()=>{
+  const submitted={...reserved,state:"submitted",receipt_key:receiptKey,updated_at:"2026-12-02T10:00:04Z"};
+  const proof=await observeSabyPendingFinance({ticket:submitted,receiptKey,now,readVisible});
+  assert.equal(proof.version,2);assert.equal(proof.receipt_durable_at,submitted.updated_at);
+  assert.deepEqual(combineSabyPendingFinance(ready,pre,proof,4),financials);
+  assert.equal(await observeSabyPendingFinance({ticket:submitted,receiptKey:h("wrong"),now,readVisible}),null);
+  assert.equal(await observeSabyPendingFinance({ticket:{...submitted,updated_at:"2026-12-02T10:00:06Z"},
+    receiptKey,now,readVisible}),null);
+  assert.equal(combineSabyPendingFinance(ready,pre,{...proof,receipt_durable_at:"2026-12-02T10:00:06Z"},4),null);
+});

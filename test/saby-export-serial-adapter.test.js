@@ -157,3 +157,21 @@ test("reuse only two freshly ready exact own completed receipts and no unknown/p
   const foreign=projectSabySerialHistory([old,{...ready,report:old.report.replace(owner.inn,"7702070139")}],owner);
   assert.equal(canReuseSabyCompletedHistory(known,[foreign,foreign],key),false);
 });
+
+import {inspectSabyDurablePendingReceipt} from "../src/sabyExportSerialAdapter.js";
+test("durably recorded pending receipt permits one passive read, then only its own ready state",async()=>{
+  const base=projectSabySerialHistory([old,pending],owner),key=base[1].receipt_key;
+  const ticket={state:"submitted",receipt_key:key};
+  const generation={key,deadline:1000,observed:false};let reads=0,observations=0,clock=100;
+  const read=async()=>++reads<3?base:projectSabySerialHistory([old,ready],owner);
+  const args={ticket,generation,read,observe:async()=>{observations++;},now:()=>clock};
+  assert.equal((await inspectSabyDurablePendingReceipt(args)).status,"pending");
+  assert.equal((await inspectSabyDurablePendingReceipt(args)).status,"pending");
+  assert.equal((await inspectSabyDurablePendingReceipt(args)).status,"ready");
+  assert.equal(observations,1);
+  await assert.rejects(inspectSabyDurablePendingReceipt({...args,ticket:{...ticket,state:"reserved"}}),/DURABLE_PENDING_CONFIG/);
+  await assert.rejects(inspectSabyDurablePendingReceipt({...args,read:async()=>projectSabySerialHistory([old],owner)}),/AMBIGUOUS/);
+  await assert.rejects(inspectSabyDurablePendingReceipt({...args,read:async()=>projectSabySerialHistory([ready,{...pending,key:"other"}],owner)}),/AMBIGUOUS/);
+  clock=1000;
+  await assert.rejects(inspectSabyDurablePendingReceipt(args),/RECEIPT_TIMEOUT/);
+});
