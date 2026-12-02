@@ -50,7 +50,7 @@ function reconstructFleet(entry,observation,cardRecord){
       ...(cardAllowed?cardGroups:[]),
       ...(exportAllowed&&(source!=="xlsx_card_same_visit_categories"||selected.has(g.category))?exportGroups:[])
     ];
-    const raw=options.find(x=>sameGroup(groupProjection(x),g));
+    const raw=options.find(x=>x.category===g.category&&x.count===g.count&&sameGroup(groupProjection(x),g));
     need(raw,"GROUP_VALUES");
     return raw;
   });
@@ -77,6 +77,10 @@ export function materializeSabyExportRecord({ticket,evidence,reference,row,planS
   need(entry&&["parsed","fallback"].includes(ticket?.state)&&ticket.file_source!=="operator_supplied"&&
     ticket.owner?.inn===sabyInn(row?.["ИНН"])&&sabyNameMatches(ticket.owner.name,row?.["Организация"]),
     "OWNER");
+  const saved=row.__evidence?.saby;
+  if(saved?.inn===ticket.owner.inn&&saved.source_url)
+    need(compareSabyVerifiedFleetDetail(saved.source_url,ticket.owner.source_url).ok&&
+      (!saved.kpp||saved.kpp===ticket.owner.kpp),"STORED_OWNER");
   if(ticket.state==="parsed"){
     need(observation&&observation.file_sha256===ticket.file_sha256&&observation.file_source!=="operator_supplied"&&
       equal(observation.fleet,evidence.vehicle?.fleet),"WORKBOOK");
@@ -98,10 +102,6 @@ export function materializeSabyExportRecord({ticket,evidence,reference,row,planS
   need(equal(rebuilt,entry),"MERGE_PROJECTION");
   if(!entry.identity_verified)return null;
   need(!entry.issues.includes("card_identity_conflict"),"CARD_OWNER");
-  const saved=row.__evidence?.saby;
-  if(saved?.inn===ticket.owner.inn&&saved.source_url)
-    need(compareSabyVerifiedFleetDetail(saved.source_url,ticket.owner.source_url).ok&&
-      (!saved.kpp||saved.kpp===ticket.owner.kpp),"STORED_OWNER");
   const x=contactValues(entry.export_verified?observation?.contacts:null);
   const c=contactValues(entry.card_verified&&entry.sections.contacts&&cardRecord?.contacts?.status==="collected"?
     cardRecord.contacts:null);

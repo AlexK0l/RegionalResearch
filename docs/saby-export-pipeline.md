@@ -1375,3 +1375,28 @@ SQLite write is performed. This is diagnostic only: a real rollout
 still requires whole-region phone-owner checks, durable application
 and validated live evidence. The existing acceptance verdict and
 pinned 187 branches remain unchanged.
+
+### Offline regional architecture audit
+
+The original objective is a complete regional Saby stage at 84/42
+minutes for the reported seven-hour 648-company reference. A fixed
+counterfactual replay compares card-only, all Excel and six routing
+policies using only frozen pre-run phone/email coverage and trusted
+known fleet size. It reports fresh phone coverage, new phone counts,
+baseline losses, identity/finance/fleet issues and competing phone
+claims in the selected sample. Work time is reported only if the
+existing strictly validated disjoint per-owner intervals are present.
+It cannot estimate mixed wall time or select a production policy.
+The serial prepare+generation arithmetic is explicitly conditional
+on the observed mean and excludes all other work; no extrapolation
+is a demonstrated speedup.
+
+The independent regional-readiness CLI reads at most twelve latest
+completed region checkpoints one at a time (64 MiB payload cap),
+using readOnly/query_only SQLite. It reports all three commercial
+sheets, current missing sections, legal entity/IP scope, stored
+attempt counts, exact legacy timing counters and shared visible phone
+claims, without logging private contacts or models. A post-Stage13
+snapshot is not the original frozen roster. Historical stage duration
+without the new scope marker remains unreliable. The report never
+retroactively infers continuous full-region wall time.

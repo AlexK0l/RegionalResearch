@@ -42,28 +42,8 @@ export function summarizeSabySizePerformance({journal,baseline,candidate,compari
   need(cohort?.size_policy===SABY_SIZE_POLICY&&Array.isArray(cohort.selected)&&
     Array.isArray(report?.events)&&Number.isSafeInteger(report.wall_ms)&&report.wall_ms>0&&
     Array.isArray(baseline)&&Array.isArray(candidate)&&Array.isArray(comparison?.rows),"TIMING_INPUT");
+  const times=readSabySizeCompanyIntervals(journal);
   const ids=cohort.selected.map(e=>String(e.row["ИНН"])),known=new Set(ids);
-  need(known.size===ids.length,"TIMING_IDS");
-  const times=new Map(),sequence=[];
-  let active=null,last=0;
-  for(const e of report.events){
-    if(!["size_company_begin","size_company_end"].includes(e?.stage))continue;
-    need(known.has(e.inn)&&Number.isSafeInteger(e.offset_ms)&&e.offset_ms>=last&&e.offset_ms<=report.wall_ms,
-      "TIMING_ORDER");
-    last=e.offset_ms;
-    if(e.stage==="size_company_begin"){
-      need(!active&&!times.has(e.inn)&&ids[sequence.length]===e.inn,"TIMING_BEGIN");
-      active=e;sequence.push(e.inn);
-    }else{
-      need(active?.inn===e.inn&&Number.isSafeInteger(e.elapsed_ms)&&e.elapsed_ms>=0&&
-        e.elapsed_ms===e.offset_ms-active.offset_ms&&["terminal","deferred"].includes(e.outcome),
-        "TIMING_END");
-      const isDeferred=journal.deferred.some(x=>x.inn===e.inn);
-      need((e.outcome==="deferred")===isDeferred,"TIMING_OUTCOME");
-      times.set(e.inn,e.elapsed_ms);active=null;
-    }
-  }
-  need(!active&&times.size===ids.length,"TIMING_COVERAGE");
   const bmap=new Map(baseline.map(r=>[r.inn,r])),cmap=new Map(candidate.map(r=>[r.inn,r])),
     qmap=new Map(comparison.rows.map(r=>[r.inn,r]));
   need(cmap.size===candidate.length&&cmap.size===ids.length&&qmap.size===comparison.rows.length&&qmap.size===ids.length&&
@@ -109,4 +89,34 @@ export function summarizeSabySizePerformance({journal,baseline,candidate,compari
     hybrid_category_fleet:journal.inlineRows.filter(r=>r.sources.fleet==="xlsx_card_same_visit_categories").length,
     pending_finance:journal.inlineRows.filter(r=>r.sources.revenue==="pending_same_visit").length,
     groups};
+}
+
+export function readSabySizeCompanyIntervals(journal){
+  const cohort=journal?.pilot?.cohort,report=journal?.report;
+  need(cohort?.size_policy===SABY_SIZE_POLICY&&Array.isArray(cohort.selected)&&
+    Array.isArray(journal.deferred)&&Array.isArray(report?.events)&&
+    Number.isSafeInteger(report.wall_ms)&&report.wall_ms>0,"TIMING_INPUT");
+  const ids=cohort.selected.map(e=>String(e.row["ИНН"])),known=new Set(ids);
+  need(known.size===ids.length,"TIMING_IDS");
+  const times=new Map(),sequence=[];
+  let active=null,last=0;
+  for(const e of report.events){
+    if(!["size_company_begin","size_company_end"].includes(e?.stage))continue;
+    need(known.has(e.inn)&&Number.isSafeInteger(e.offset_ms)&&e.offset_ms>=last&&e.offset_ms<=report.wall_ms,
+      "TIMING_ORDER");
+    last=e.offset_ms;
+    if(e.stage==="size_company_begin"){
+      need(!active&&!times.has(e.inn)&&ids[sequence.length]===e.inn,"TIMING_BEGIN");
+      active=e;sequence.push(e.inn);
+    }else{
+      need(active?.inn===e.inn&&Number.isSafeInteger(e.elapsed_ms)&&e.elapsed_ms>=0&&
+        e.elapsed_ms===e.offset_ms-active.offset_ms&&["terminal","deferred"].includes(e.outcome),
+        "TIMING_END");
+      const isDeferred=journal.deferred.some(x=>x.inn===e.inn);
+      need((e.outcome==="deferred")===isDeferred,"TIMING_OUTCOME");
+      times.set(e.inn,e.elapsed_ms);active=null;
+    }
+  }
+  need(!active&&times.size===ids.length,"TIMING_COVERAGE");
+  return times;
 }
