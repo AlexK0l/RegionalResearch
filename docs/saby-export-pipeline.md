@@ -880,3 +880,35 @@ from incomplete/blocked (exit 2); acceptance_pass remains false for
 this mixed cohort. The standalone baseline cannot claim acceptance
 from a mixed-strategy observation set. No automatic rollback or
 production application; backup/saby-card-187 remains untouched.
+
+### Actual completed diagnostic and owner-handoff regression, Dec 2
+
+73f10d0: 105/105 VPS tests; all 30 export attempts accounted for,
+13 parsed, 3 rejected and 14 deferred, no unresolved receipt.
+Last 7 yielded 3 parsed, 1 exact FULL_SHORT_NAME parser rejection,
+3 pre-Save reviews. The subsequent separate repair completed 27
+visits (3 not needed), 14 projected verified and 13 review. Of
+14 verified only one merged; 13 card_identity_conflict. Final 40
+fresh phones / 39 emails, 46/47 retained including historical-only,
+10 annual revenues, 12 employee counts, 4 complete fleets, 26
+unresolved companies, 2,169,096 ms combined. No production writes,
+no OpenAI calls, no acceptance. The actual 187 code returns only
+inn/name/verified from its common saved-card and direct identity
+branches; projection deliberately sets missing KPP to null. The
+strict merge requires the exact KPP from the export ticket. This
+is a real interface defect, not permission to assume the 13 old
+projections have the same KPP: inspect the durable private rows
+and distinguish missing KPP from contradictory values/routes.
+
+The experimental card collector now binds fresh scoped INN/KPP/name
+and the exact existing private route BEFORE reading sections, using
+the same scoped verifier as export. Opt-in only; backup/saby-card-187
+and deployed code unchanged. The new handoff audit reconstructs
+every old projection and aggregate summary against immutable plan,
+export report and ledger, then selects ONLY verified same-owner
+route/name projections whose KPP is missing, never a real mismatch.
+The --gap-repair-owner mode writes a new repair-owner-* directory,
+retains all untouched previous rows, uses fresh strict proof for
+those selected retries and makes zero new exports. No retrospective
+KPP inference and no repeat of the full 30-company experiment.
+Old and new diagnostic results remain separate; no speed claim.

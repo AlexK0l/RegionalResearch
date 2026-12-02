@@ -147,3 +147,22 @@ export function summarizeSabyExportGapRepair(rows){
       annual_revenue:r.fresh.revenue_rub!==null,employees:r.fresh.employees!==null,
       complete_fleet:Boolean(r.fresh.fleet?.full_inventory)}))};
 }
+
+
+// The 187 collector's ordinary successful identity object can omit
+// KPP. Distinguish an absent field from an actual conflicting value.
+// Neither one authorizes retrospective promotion of the old data.
+export function classifySabyGapOwnerHandoff({card,row,expectedOwner,candidate=null}={}){
+  if(!verified(card))return "card_unverified";
+  const a=expectedOwner||candidate?.owner,b=card.owner;
+  if(!a||!/^\d{9}$/.test(a.kpp||""))return "no_strict_ticket";
+  if(b?.inn!==a.inn||sabyInn(row?.["ИНН"])!==a.inn)return "inn_conflict";
+  if(!sabyNameMatches(a.name,b.name)||!sabyNameMatches(row["Организация"],b.name))return "name_conflict";
+  if(!compareSabyVerifiedFleetDetail(a.source_url,b.source_url).ok)return "route_conflict";
+  const prior=[row.__evidence?.saby?.inn===a.inn?row.__evidence.saby.kpp:null,
+    row.__evidence?.saby_navigation_hint?.inn===a.inn?row.__evidence.saby_navigation_hint.kpp:null]
+    .filter(k=>/^\d{9}$/.test(k||""));
+  if(prior.some(k=>k!==a.kpp))return "prior_kpp_conflict";
+  if(b.kpp===null)return "kpp_missing";
+  return b.kpp===a.kpp?"same_owner":"kpp_conflict";
+}

@@ -64,3 +64,31 @@ test("unverified or missing card route cannot become a fresh source",()=>{
   assert.throws(()=>merge(gap,{...card,owner:{...owner,source_url:null}}),/PROJECTION/);
   assert.throws(()=>merge(gap,{...card,owner:{...owner,source_url:"https://example.test/"}}),/PROJECTION/);
 });
+
+import {classifySabyGapOwnerHandoff} from "../src/sabyExportGapPlan.js";
+import {projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
+test("187's successful three-field identity lacks KPP: classify missing, never merge or copy ticket KPP",()=>{
+  const legacy={identity:{inn,name:owner.name,verified:true},verified_navigation_url:owner.source_url,
+    contacts:{status:"collected",phones:["74951234567"],emails:["sales@example.test"]},
+    financials:{status:"collected",revenue_rub:1000,revenue_year:2025,employees:4}};
+  const p=projectSaby187Acceptance(legacy,row,1000);
+  assert.equal(p.status,"verified");assert.equal(p.owner.kpp,null);
+  assert.equal(classifySabyGapOwnerHandoff({card:p,row,expectedOwner:owner}),"kpp_missing");
+  assert.equal(merge(gap,p).card_verified,false);
+  assert.equal(projectSaby187Acceptance(legacy,row,1000,{requireRepairOwner:true}).status,"review");
+  const time="2026-12-02T07:00:00Z";
+  const proof={...owner,verified:true,verified_at:time};
+  const fixed={...legacy,identity:{...legacy.identity,kpp:owner.kpp},
+    repair_owner_proof:proof,collected_at:time};
+  const accepted=projectSaby187Acceptance(fixed,row,1000,{requireRepairOwner:true});
+  assert.equal(accepted.owner.kpp,owner.kpp);assert.equal(accepted.owner_proof,"fresh_scoped_owner");
+  assert.equal(merge(gap,accepted).card_verified,true);
+  for(const bad of [{...proof,kpp:"100002001"},{...proof,source_url:owner.source_url.replace(/000001$/,"000002")},
+    {...proof,verified:false},{...proof,verified_at:"2026-12-02T06:00:00Z"}]){
+    assert.equal(projectSaby187Acceptance({...fixed,repair_owner_proof:bad},row,1000,{requireRepairOwner:true}).status,"review");
+  }
+  const x={...p,owner:{...p.owner,kpp:"100002001"}};
+  assert.equal(classifySabyGapOwnerHandoff({card:x,row,expectedOwner:owner}),"kpp_conflict");
+  assert.equal(classifySabyGapOwnerHandoff({card:{...p,owner:{...p.owner,source_url:owner.source_url.replace(/000001$/,"000002")}},row,expectedOwner:owner}),"route_conflict");
+  assert.equal(classifySabyGapOwnerHandoff({card:p,row:{...row,__evidence:{saby:{inn,kpp:"100002001"}}},expectedOwner:owner}),"prior_kpp_conflict");
+});

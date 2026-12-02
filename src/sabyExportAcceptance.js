@@ -49,7 +49,7 @@ export function projectSabyExportAcceptance(o,t,quality=null){
       truck_count:quality.fleet.truck_count_comparison,truck_models:quality.fleet.truck_model_comparison
     }:null};
 }
-export function projectSaby187Acceptance(record,row,elapsed_ms){
+export function projectSaby187Acceptance(record,row,elapsed_ms,{requireRepairOwner=false}={}){
   const inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
   const route=safeSabyNavigationUrl(record?.verified_navigation_url||record?.source_url);
   if(record?.identity?.verified!==true||record.identity.inn!==inn||
@@ -58,7 +58,15 @@ export function projectSaby187Acceptance(record,row,elapsed_ms){
   const fin=validSabyFinancialEvidence(record.financials),whole=verifiedSabyVehicleFleet(record.vehicle_fleet),
     partial=whole?null:verifiedSabyVehiclePartial(record.vehicle_fleet_partial);
   const kpp=/^\d{9}$/.test(record.identity.kpp||"")?record.identity.kpp:null;
+  const proof=record.repair_owner_proof;
+  const fresh=proof?.verified===true&&kpp!==null&&proof.kpp===kpp&&proof.inn===inn&&
+    sabyNameMatches(proof.name,record.identity.name)&&proof.source_url===route&&
+    Number.isFinite(Date.parse(proof.verified_at))&&Number.isFinite(Date.parse(record.collected_at))&&
+    Date.parse(proof.verified_at)<=Date.parse(record.collected_at)&&
+    Date.parse(record.collected_at)-Date.parse(proof.verified_at)<=180000;
+  if(requireRepairOwner&&!fresh)return {inn,status:"review",elapsed_ms,reason:"repair_owner_proof_missing"};
   return {inn,status:"verified",elapsed_ms,owner:{inn,name:record.identity.name,kpp,source_url:route},
+    ...(fresh?{owner_proof:"fresh_scoped_owner",owner_verified_at:proof.verified_at}:{}),
     ...contactHashes(record.contacts?.status==="collected"?record.contacts:null),
     revenue_rub:fin?.revenue_rub??null,revenue_year:fin?.revenue_year??null,
     employees:fin?.employees??null,employee_conflict:false,

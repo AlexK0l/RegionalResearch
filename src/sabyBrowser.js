@@ -942,11 +942,23 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     opened=await openCompany(page,source,settings);
     onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
   }
+  const priorKpps=usedHint&&sourceMatches?[
+    sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
+    sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
+  ].filter(k=>/^\d{9}$/.test(k||"")):[];
+  const bound=await bindSabyExportCard(page,opened,{inn,name,priorKpps,onEvent});
+  if(bound)return bound;
+  if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
+  throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
+}
+
+// Strict positive owner binding of the already opened card. No second
+// navigation, no copying a KPP from the checkpoint or expected ticket.
+async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=>{}}){
   const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
   if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
     !sabyNameMatches(name,opened.identity.name)||page.url()!==url){
-    if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
-    throw Error("SABY_EXPORT_OWNER_UNVERIFIED");
+    return null;
   }
   const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
   // The markup verifier binds the exact own INN/name and not a related
@@ -975,14 +987,7 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
   // only its initial read, never a click or an unverified card route.
   const owner=await readSabyExportInitialOwner({route:url,currentRoute:()=>page.url(),read,
     isTimeout:error=>error instanceof playwrightErrors.TimeoutError,wait:delay,onEvent});
-  const priorKpps=sourceMatches?[
-    sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
-    sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
-  ].filter(k=>/^\d{9}$/.test(k||"")):[];
-  if(!owner||usedHint&&priorKpps.some(k=>k!==owner.kpp)){
-    if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
-    throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
-  }
+  if(!owner||priorKpps.some(k=>k!==owner.kpp))return null;
   return {owner,root,verifyOwner:async()=>{
     const current=await read().catch(()=>null);
     return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
@@ -1831,6 +1836,26 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     if(error&&typeof error==="object")error.sabyTiming={...timing};
     throw error;
   }
+  // Opt-in only for the experimental Excel/card handoff. 187's
+  // production collector intentionally remains unchanged by default.
+  let repairOwner=null;
+  if(sections?.strictRepairOwner){
+    const inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
+    const expected=sections.strictRepairOwner===true?null:sections.strictRepairOwner;
+    const priorKpps=[
+      row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:null,
+      row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:null,
+      expected?.kpp
+    ].filter(k=>/^\d{9}$/.test(k||""));
+    const bound=await timed("repair_owner_ms",()=>bindSabyExportCard(page,opened,{inn,name,priorKpps}));
+    if(!bound||expected&&(expected.inn!==bound.owner.inn||
+      !sabyNameMatches(expected.name,bound.owner.name)||expected.kpp!==bound.owner.kpp||
+      !compareSabyVerifiedFleetDetail(expected.source_url,bound.owner.source_url).ok))
+      throw new SabyReview("Saby: repair owner proof unavailable",{scope:"company",code:"card_changed"});
+    repairOwner=bound.owner;
+    opened={...opened,identity:{...opened.identity,kpp:repairOwner.kpp}};
+    console.info("[SABY_GAP_OWNER_PROOF] "+JSON.stringify({verified:true,basis:"fresh_scoped_owner"}));
+  }
   const {identity,verifiedRoute}=opened;
   const sameCard=()=>page.url()===verifiedRoute&&sabyCardRoute(verifiedRoute)==="detail"||
     compareSabyVerifiedFleetDetail(verifiedRoute,page.url()).ok;
@@ -1888,6 +1913,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   // A fleet-only full visit waits after closing any contact overlay.
   if(!sharedReadiness||sections.contacts||sections.financials)await ready(firstReady);
   const result={identity,source:"SABY",source_url:optimized?verifiedRoute:page.url(),
+    ...(repairOwner?{repair_owner_proof:structuredClone(repairOwner)}:{}),
     // Navigation-only hint captured immediately after identity proof,
     // before any section/widget changes the route. Its strict URL
     // allowlist and fresh ownership verification remain mandatory.
