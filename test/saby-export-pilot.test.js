@@ -326,3 +326,67 @@ test("30-company plan excludes earlier attempts BEFORE deterministic stratificat
   assert.deepEqual(plan.excluded_receipt_keys,[h("old")]);
   assert.deepEqual(validateSabyExportPilot(plan),plan);
 });
+
+test("real 30-company stop pattern (10 parsed, 2 rejected, 11 deferred, 7 untouched) permits only the untouched suffix",async()=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-export-circuit30-")),root=fs.realpathSync(temp);
+  try{
+    const stamp="1796191432",dir=path.join(root,"result-"+stamp),pilotPath=path.join(root,"pilot-"+stamp+".json");
+    fs.mkdirSync(dir);
+    const mk=n=>{const a=String(770000000+n).split("").map(Number),w=[2,4,10,3,5,9,4,6,8];
+      return a.join("")+String(a.reduce((sum,d,i)=>sum+d*w[i],0)%11%10);};
+    const cp=source();cp.final_result.direct_buyers=Array.from({length:30},(_,i)=>company(mk(i+1),"ООО Компания "+(i+1)));
+    const plan=buildSabyExportPilot(cp,{sourceId:"test",limit:30}),bytes=JSON.stringify(plan,null,2)+"\n";
+    fs.writeFileSync(pilotPath,bytes);
+    const sha=h(bytes),ids=plan.references.map(r=>r.inn),commit="a".repeat(40);
+    const put=(name,data)=>{const bytes=JSON.stringify(data,null,2)+"\n";fs.writeFileSync(path.join(dir,name),bytes);return h(bytes);};
+    let saved;const q=createSabyExportQueue({maxPending:1,persist:async s=>{saved=s;},now:()=>timestamp});
+    const pattern=["p","d","p","f","d","d","p","p","d","d","p","d","p","d","f","p","p","d","p","p","d","d","d"];
+    const review=[],observations=[],rejections=[];
+    for(const [i,state] of pattern.entries()){
+      const inn=ids[i],row=plan.cohort.selected[i].row;
+      if(state==="d"){
+        const r={inn,reason:"card_legal_name_unverified"};review.push(r);
+        put("review-"+inn+".json",{version:1,pilot_sha256:sha,review:r,new_save:false});continue;
+      }
+      const owner={inn,name:row["Организация"],verified:true,kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+      const t=await q.reserve(owner,request),key=h("receipt-"+inn),file=h("xlsx-"+inn);
+      await q.submitted(t.id,key);await q.ready(t.id,key);
+      put("supplement-"+t.id+".json",{owner});
+      if(state==="f"){
+        await q.fallback(t.id,"parse_failed",{confirmedTerminal:true});
+        // First failure is legacy: no rejection artifact. New failure
+        // is durably tied to the exact receipt and rejected file hash.
+        if(rejections.length){
+          const d={version:1,id:t.id,inn,receipt_key:key,reason:"SABY_EXPORT_IDENTITY_MISMATCH_KPP",file_sha256:file,byte_count:112980};
+          put("rejected-"+t.id+".json",d);rejections.push(d);
+        }else rejections.push({id:t.id});
+        continue;
+      }
+      await q.parsed(t.id,key,{identity:{status:"matched_export",inn,kpp:owner.kpp,name:owner.name},file_sha256:file});
+      const comparison={id:t.id,inn,owner:{inn,name:owner.name,kpp:owner.kpp,source_url:sourceUrl},file_sha256:file,file_source:"automated"};
+      const obs={id:t.id,inn,file_sha256:file,identity:"matched_export",selected_request:request,
+        comparison_sha256:put("comparison-"+t.id+".json",comparison)};
+      put("observation-"+t.id+".json",obs);observations.push(obs);
+      put("vehicle-evidence-"+t.id+".json",{id:t.id,inn,file_sha256:file});
+    }
+    put("run.json",{version:1,commit,max_pending:1,companies:ids,pilot_sha256:sha});
+    put("ledger.json",saved);
+    const report={version:1,commit,max_pending:1,pilot_sha256:sha,wall_ms:1000,stopped:"company_review_circuit",
+      states:saved.items.map(t=>({inn:t.owner.inn,state:t.state,...(t.reason?{reason:t.reason}:{})})),
+      review,observations,unprocessed:ids.slice(23),production_sqlite_writes:0,openai_requests:0};
+    put("report.json",report);
+    const checked=loadSabyExportResume(dir,pilotPath);
+    assert.equal(checked.mode,"continue_unsubmitted");assert.equal(checked.ticket,null);
+    assert.equal(checked.ledger.items.filter(t=>t.state==="parsed").length,10);
+    assert.equal(checked.ledger.items.filter(t=>t.state==="fallback").length,2);
+    assert.equal(checked.deferred.length,11);assert.deepEqual(checked.remaining,ids.slice(23));
+    const d=rejections[1],filename="rejected-"+d.id+".json";
+    put(filename,{...d,receipt_key:h("wrong")});
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/REJECTED_ARTIFACT/);
+    put(filename,d);
+    put("rejected-"+observations[0].id+".json",d);
+    assert.throws(()=>loadSabyExportResume(dir,pilotPath),/REJECTED_ARTIFACT/);
+    fs.unlinkSync(path.join(dir,"rejected-"+observations[0].id+".json"));
+    assert.deepEqual(loadSabyExportResume(dir,pilotPath).remaining,ids.slice(23));
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
+});

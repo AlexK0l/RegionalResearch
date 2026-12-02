@@ -139,16 +139,18 @@ fi
 test -f "$REPAIR/report.json"
 verify_production
 echo "=== SPREADSHEET-FIRST DIAGNOSTIC RESULT ==="
-sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT/pilot-$BATCH.json" "$CANDIDATE/report.json" "$REPAIR/report.json" <<'JS'
+sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT/pilot-$BATCH.json" "$CANDIDATE/report.json" "$CANDIDATE/ledger.json" "$REPAIR/report.json" <<'JS'
 import {pathToFileURL} from "node:url";
-const [code,plan,exportReport,repairReport]=process.argv.slice(2);
+const [code,plan,exportReport,exportLedger,repairReport]=process.argv.slice(2);
 const {readSabyResumeFile}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
 const p=readSabyResumeFile(plan),e=readSabyResumeFile(exportReport),r=readSabyResumeFile(repairReport).value;
 if(r.version!==1||r.companies!==30||r.pilot_sha256!==p.sha||e.value.pilot_sha256!==p.sha||
   r.candidate_commit!==e.value.commit||r.export_report_sha256!==e.sha||
+  r.export_ledger_sha256!==readSabyResumeFile(exportLedger).sha||!/^[a-f0-9]{40}$/.test(r.repair_commit||"")||
+  r.status!==(r.complete?"diagnostic_complete":"diagnostic_incomplete")||typeof r.complete!=="boolean"||
   r.base_commit!=="fcc849f05bfc4089fcdd4775ff34dd72041269e0"||r.new_exports!==0||
   r.production_sqlite_writes!==0||r.openai_requests!==0||r.acceptance_pass!==false)throw Error("SUITE_REPAIR_REPORT_MISMATCH");
 console.log("[SABY_EXPORT_SUITE_DIAGNOSTIC] "+JSON.stringify(r));
-// The mixed original cohort cannot establish a fresh >=5x acceptance.
-process.exitCode=2;
+// Complete diagnostic and passed acceptance are different states.
+if(!r.complete)process.exitCode=2;
 JS

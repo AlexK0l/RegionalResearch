@@ -52,11 +52,26 @@ async function checked(){
   }
   need(plan.references.length===30&&run.pilot_sha256===p.sha&&report.pilot_sha256===p.sha&&
     Number.isSafeInteger(report.cumulative_wall_ms??report.wall_ms)&&(report.cumulative_wall_ms??report.wall_ms)>0,"PLAN");
+  need(ledger.items.every(t=>t.state==="parsed"||t.state==="fallback"&&
+    ["parse_failed","file_mismatch","export_failed"].includes(t.reason)&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")),
+    "EXPORT_RECONCILIATION_REQUIRED");
   const rows=ledger.items.filter(t=>t.state==="parsed").map(t=>readSabyResumeFile(path.join(candidate,"comparison-"+t.id+".json")).value);
   need(rows.every(r=>r.file_source==="automated"),"OPERATOR_NOT_MATCHED_BENCHMARK");
+  if(repair){
+    // Validate every planned input and ownership link BEFORE the
+    // service stop, including previously deferred and rejected files.
+    for(const entry of plan.cohort.selected){
+      const inn=String(entry.row["ИНН"]),reference=plan.references.find(r=>r.inn===inn),
+        c=rows.find(r=>r.inn===inn)||null,t=ledger.items.find(x=>x.owner.inn===inn);
+      mergeSabyExportGapEvidence({candidate:c,reference,row:entry.row,expectedOwner:t?.owner,
+        gaps:planSabyExportGaps(c,reference),repairStatus:"preflight"});
+    }
+  }else need(report.observations.every(o=>o.quality?.supplement_mode==="export_first_passive"),
+    "MIXED_STRATEGY_NOT_ACCEPTANCE");
   need(command("git",["-C",base,"rev-parse","HEAD"])===BASE&&
     command("git",["-C",base,"status","--porcelain","--untracked-files=normal","--","src","package.json","package-lock.json"])==="","BASE_CODE");
-  return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report,report_sha256:reportFile.sha,ledger,repair};
+  return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report,report_sha256:reportFile.sha,
+    ledger_sha256:readSabyResumeFile(path.join(candidate,"ledger.json")).sha,ledger,repair};
 }
 async function main(){
   const p=await checked();
@@ -150,16 +165,20 @@ async function main(){
         gaps:planSabyExportGaps(candidate,reference),repairStatus:"unprocessed"});
     });
     const report={version:1,scope:"spreadsheet_first_targeted_card_repair_diagnostic",base_commit:BASE,
-      candidate_commit:p.report.commit,pilot_sha256:p.sha,export_report_sha256:p.report_sha256,
+      candidate_commit:p.report.commit,repair_commit:arg("expected-sha"),pilot_sha256:p.sha,
+      export_report_sha256:p.report_sha256,export_ledger_sha256:p.ledger_sha256,
       export_stopped:p.report.stopped,export_wall_ms:p.report.cumulative_wall_ms??p.report.wall_ms,repair_wall_ms:wall,
       total_wall_ms:(p.report.cumulative_wall_ms??p.report.wall_ms)+wall,
       stopped,complete:stopped===null&&repaired.length===30,
+      status:stopped===null&&repaired.length===30?"diagnostic_complete":"diagnostic_incomplete",
       new_exports:0,production_sqlite_writes:0,openai_requests:0,speedup:null,acceptance_pass:false,
       ...summarizeSabyExportGapRepair(all)};
     await writePrivate(p.out,"report.json",report);
     emit("SABY_EXPORT_GAP_REPAIR_RESULT",report);
-    // Mixed-strategy original cohort is diagnostic, not acceptance.
-    process.exitCode=2;return;
+    // Exit zero means diagnostic completed, NOT quality/speed passed.
+    // Reserve exit 2 for an interrupted or blocked diagnostic.
+    if(!report.complete)process.exitCode=2;
+    return;
   }
   const compare=compareSabyExportAcceptance({ids:p.plan.references.map(r=>r.inn),baseline:rows,candidate:p.rows,
     baselineMs:wall,candidateMs:p.report.cumulative_wall_ms??p.report.wall_ms,

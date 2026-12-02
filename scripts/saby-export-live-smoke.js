@@ -7,7 +7,7 @@ import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
-import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,readSabyExportFirstEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
+import {withSabyBrowser,openSabyExportCard,readSabyExportFirstEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
 import {isSabyExportDeferredReason} from "../src/sabyExportDeferred.js";
 import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot,compareSabyExportCandidateFleet} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
@@ -19,7 +19,7 @@ import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
-import {readSabyExportEvidenceWithRecovery,freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
+import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
@@ -173,19 +173,12 @@ async function main(){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
           }else{
-            // A new 30-company pilot and the unsubmitted suffix of an
-            // existing extended pilot now use Excel FIRST. Recovery of
-            // an older exact receipt keeps its original evidence rules.
-            if(extended&&!recoveryTicket){
-              const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:log});
-              supplements.set(r.inn,{evidence,after:false});
-            }else{
-              const result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
-                reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),
-                readEvidence:(verified,opts)=>readSabyExportCardEvidence(page,verified,opts),onEvent:log});
-              card=result.card;
-              supplements.set(r.inn,{evidence:result.evidence,after:Boolean(recoveryTicket)});
-            }
+            // All new requests and fresh recovery observations are
+            // passive-only. Existing durable pre-submission supplements
+            // above remain unchanged. After-receipt evidence can never
+            // retroactively verify the historical inventory.
+            const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:log});
+            supplements.set(r.inn,{evidence,after:Boolean(recoveryTicket)});
           }
         }
         return card;

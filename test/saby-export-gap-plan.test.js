@@ -59,3 +59,8 @@ test("conflicting employee values and mismatched fleet totals stay visible",()=>
   assert.equal(c.fresh.revenue_rub,1000);assert.equal(c.fresh.employees,4);
   assert.deepEqual(c.sources.contacts,["xlsx"]);
 });
+
+test("unverified or missing card route cannot become a fresh source",()=>{
+  assert.throws(()=>merge(gap,{...card,owner:{...owner,source_url:null}}),/PROJECTION/);
+  assert.throws(()=>merge(gap,{...card,owner:{...owner,source_url:"https://example.test/"}}),/PROJECTION/);
+});

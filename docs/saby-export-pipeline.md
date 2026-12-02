@@ -868,3 +868,15 @@ no 5x acceptance claim and no automatic deployment. The standalone
 matched baseline command remains available for a future fresh
 cohort; the revised suite does not replay the full reference set
 just to produce a misleading mixed-strategy speed ratio.
+
+The final hardening applies passive-only evidence to every new pilot
+request and fresh receipt-recovery observation, not just 30-company
+runs. Test the exact observed 10+2+11+7 circuit manifest shape with
+legacy and new rejection diagnostics and disallow wrong/orphan receipt
+records. Test missing optional evidence and strict owner changes.
+Bind separate gap-repair output to both immutable export report and
+ledger hashes. The suite distinguishes diagnostic completion (exit 0)
+from incomplete/blocked (exit 2); acceptance_pass remains false for
+this mixed cohort. The standalone baseline cannot claim acceptance
+from a mixed-strategy observation set. No automatic rollback or
+production application; backup/saby-card-187 remains untouched.

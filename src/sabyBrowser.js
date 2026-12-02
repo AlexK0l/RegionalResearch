@@ -994,17 +994,18 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
 // export. An observed independent category total may reconcile the XLSX;
 // the annual finance reader supplies a fiscal year and exact rubles.
 // No old fleet drawer expansion, extra exported sections or new search.
-export async function readSabyExportFirstEvidence(page,card,{onEvent=()=>{}}={}){
+export async function readSabyExportFirstEvidence(page,card,{onEvent=()=>{},
+  readFleet=readSabyExportFleetIndex,readFinance=readSabyFinancials,wait=delay}={}){
   const route=page.url(),started=performance.now();
-  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
+  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait,onEvent});
   await guard("export_first_before_passive");
   // Only passive reads. Do not mount finance, open fleet, scroll, or
   // repeat a full-card collector before the spreadsheet is obtained.
   let index=null,navigation_total=null,financials=null;
   try{
-    const observed=await readSabyExportFleetIndex(page,{route,verifyOwner:card.verifyOwner,onEvent});
+    const observed=await readFleet(page,{route,verifyOwner:card.verifyOwner,onEvent});
     index=observed.index;navigation_total=observed.navigation_total;
-    financials=validSabyFinancialEvidence(await readSabyFinancials(page,{
+    financials=validSabyFinancialEvidence(await readFinance(page,{
       visibleOnly:true,sameCard:()=>page.url()===route
     }));
   }catch{

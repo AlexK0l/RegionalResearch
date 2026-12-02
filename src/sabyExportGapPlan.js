@@ -22,6 +22,7 @@ function checkProjection(p,inn){
   need(p.inn===inn&&["verified","review"].includes(p.status),"PROJECTION");
   if(!verified(p))return;
   need(p.owner?.inn===inn&&typeof p.owner.name==="string"&&p.owner.name.trim()&&
+    typeof p.owner.source_url==="string"&&p.owner.source_url.length>0&&
     safeSabyNavigationUrl(p.owner.source_url)===p.owner.source_url&&
     (p.owner.kpp===null||/^\d{9}$/.test(p.owner.kpp||""))&&hashes(p.phones)&&hashes(p.emails)&&
     [p.revenue_rub,p.revenue_year,p.employees].every(x=>x===null||known(x))&&
