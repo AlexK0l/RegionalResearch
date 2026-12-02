@@ -84,8 +84,8 @@ export async function readSabyMarkupSnapshot(page,{row,identity,originalUrl,sect
     // that all entries behind "Еще N" were disclosed. Missing fields
     // always go through the existing collector and retry policy.
     if((phones.length||emails.length)&&
-       (phones.length||parsePhoneEntries(row?.["Телефон"]).length)&&
-       (emails.length||companyEmailCell(row))){
+       (phones.length||sections?.freshContactFields?.phones!==true&&parsePhoneEntries(row?.["Телефон"]).length)&&
+       (emails.length||sections?.freshContactFields?.emails!==true&&companyEmailCell(row))){
       out.contacts={phones,phone_details:phoneDetails,emails,status:"collected"};
     }
   }

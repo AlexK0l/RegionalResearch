@@ -22,7 +22,7 @@ import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
 import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
-import {observeSabySameVisitFleetProof,observeSabySameVisitCategoryProof,
+import {observeSabySameVisitFleetProof,observeSabyIndependentCategoryProof,
   combineSabySameVisitCategoryProof} from "../src/sabyExportSameVisitFleet.js";
 import {observeSabyPendingFinance,attachSabyPendingFinance} from "../src/sabyExportPendingFinance.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
@@ -267,8 +267,11 @@ async function main(){
               const record=await collectSabySectionsOnExportCard(page,row,collectionSettings,{
                 contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
                 visibleContactsOnly:gaps.reasons.includes("contacts_visible_crosscheck"),
-                reconcileExportSummary:(summary,readOwner)=>observeSabySameVisitFleetProof({ticket,evidence,reference,summary,readOwner}),
-                reconcileExportCategories:(summary,readOwner)=>observeSabySameVisitCategoryProof({ticket,evidence,reference,summary,readOwner}),
+                freshContactFields:{phones:!candidate?.phones.length,emails:!candidate?.emails.length},
+                reconcileExportSummary:(summary,readOwner)=>observeSabySameVisitFleetProof({ticket,evidence,reference,summary,readOwner,
+                  onDiagnostic:d=>log({stage:"fleet_export_proof",inn,...d})}),
+                reconcileExportCategories:(summary,readOwner)=>observeSabyIndependentCategoryProof({ticket,evidence,reference,summary,readOwner,
+                  onDiagnostic:d=>log({stage:"fleet_export_proof",inn,...d})}),
                 optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
               },current);
               card=projectSaby187Acceptance(record,row,Math.max(1,Math.round(performance.now()-began)),{requireRepairOwner:true});

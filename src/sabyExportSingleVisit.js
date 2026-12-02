@@ -93,7 +93,7 @@ export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,
     proof:categoryProof,card}):null;
   need(!categoryProof||!fleetProof&&reconciledCategories&&repairStatus==="same_visit_attempted","CATEGORY_PROOF");
   const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:t.owner,gaps,repairStatus,
-    reconciledFleet,reconciledCategories});
+    reconciledFleet,reconciledCategories,categoryProofVersion:categoryProof?.version??2});
   return {version:2,ticket_id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,terminal_state:t.state,
     file_sha256:t.file_sha256??null,pilot_sha256:planSha,comparison_sha256:evidence.comparison_sha256,
     vehicle_sha256:evidence.vehicle_sha256,rejection_sha256:evidence.rejection_sha256,

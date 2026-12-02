@@ -114,3 +114,43 @@ test("historical replay counts only complete categories matching both independen
   baseline.fleet=structuredClone(whole);baseline.fleet.groups[0].model_year_sha256=h("changed");
   assert.equal(classifySabyExportReplay({...f,inline,baseline}).matching_complete_category_rows,0);
 });
+
+import {inspectSabyIndependentCategories,observeSabyIndependentCategoryProof} from "../src/sabyExportSameVisitFleet.js";
+test("v3 reconciles exact category independently of 67 surplus rows in a different category",async()=>{
+  const f=fixture(),g=f.evidence.vehicle.fleet.groups[1];
+  // Two real live trucks; the unrelated trailer XLSX category has 67
+  // extra rows. No publication-date inference or count trimming.
+  for(let i=0;i<67;i++)g.vehicles.push({label:"Schmitz S01",year:2018});
+  g.count+=67;g.model_rows+=67;
+  f.evidence.vehicle.fleet.exported_rows+=67;f.evidence.vehicle.fleet.model_rows+=67;
+  f.evidence.candidate.exported_rows+=67;
+  assert.equal(planSabySameVisitFleetCategories(f),null);
+  const d=inspectSabyIndependentCategories(f);
+  assert.equal(d.reason,"plan_valid");assert.deepEqual(d.plan.groups.map(x=>x.category),["Грузовые"]);
+  assert.equal(d.categories.find(x=>x.category==="Прицепы").reason,"category_count_conflict");
+  const proof=await observeSabyIndependentCategoryProof({...f,readOwner:async()=>freshOwner,now});
+  assert.equal(proof.version,3);
+  const merged=combineSabySameVisitCategoryProof({...f,proof});
+  assert.equal(merged.index_total,3);assert.equal(merged.full_inventory,true);
+  assert.equal(merged.groups.length,2);
+  const row=makeSabySingleVisitRow({...f,row:{"ИНН":inn,"Организация":name},planSha:h("plan"),
+    categoryProof:proof,repairStatus:"same_visit_attempted",elapsedMs:1000});
+  assert.deepEqual(row.fresh.fleet,merged);
+  assert.equal(row.export_full_inventory,false);
+  assert.ok(row.issues.includes("export_total_conflict"));
+  assert.equal(validateSabySameVisitCategoryProof({...f,proof:{...proof,version:2}}),null);
+  assert.equal(validateSabySameVisitCategoryProof({...f,proof:{...proof,selected_categories:["Прицепы"]}}),null);
+  f.evidence.candidate.live_positive_total=null;
+  assert.equal(inspectSabyIndependentCategories(f).reason,"live_total_unstable_or_unconfirmed");
+});
+test("v3 retains per-category prior and same-count preview vetoes, and rejects duplicate export groups",()=>{
+  const f=fixture();
+  f.reference.trucks={count:2,model_year_sha256:h("different")};
+  assert.equal(inspectSabyIndependentCategories(f).plan,null);
+  f.reference.trucks={count:null};
+  f.evidence.vehicle.fleet.groups[1].vehicles[0].label="Different model";
+  f.evidence.vehicle.fleet.groups[1].model_rows=1;f.evidence.vehicle.fleet.model_rows=3;
+  assert.equal(inspectSabyIndependentCategories(f).reason,"visible_preview_conflict");
+  f.evidence.vehicle.fleet.groups[1].category="Грузовые";
+  assert.equal(inspectSabyIndependentCategories(f).reason,"invalid_category_index");
+});

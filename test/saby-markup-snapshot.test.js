@@ -156,3 +156,19 @@ test("snapshot counters survive checkpoints, legacy/full fallback remains and op
   assert.match(source,/if\(fullCard&&allVehicles&&markup\?\.fleet&&sameCard\(\)&&/);
   assert.match(source,/await ownTrucks\(page,settings,fleetProgress/);
 });
+
+test("isolated fresh contact gaps cannot be satisfied by a historical CRM phone or email",async()=>{
+  const opt=options();
+  opt.row["Телефон"]="74951234567";
+  opt.row["Электронная почта"]="old@example.test";
+  const a=complete();a.contactText="Контакты\nsales@example.test";
+  const page={url:()=>URL,evaluate:async()=>a};
+  assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts.status,"collected");
+  opt.sections={contacts:true,freshContactFields:{phones:true,emails:false}};
+  assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts,null);
+  a.contactText="Контакты\n+7 (495) 123-45-67";
+  opt.sections.freshContactFields={phones:false,emails:true};
+  assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts,null);
+  a.contactText+="\nsales@example.test";
+  assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts.status,"collected");
+});

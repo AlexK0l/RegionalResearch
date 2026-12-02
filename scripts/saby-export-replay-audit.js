@@ -8,6 +8,7 @@ import {readSabyResumeFile} from "../src/sabyExportResume.js";
 import {loadSabySingleVisitJournal,readSabySingleVisitTicket} from "../src/sabyExportSingleVisit.js";
 import {compareSabySingleVisitAcceptance} from "../src/sabyExportSingleVisitAcceptance.js";
 import {classifySabyExportReplay,summarizeSabyExportReplay} from "../src/sabyExportReplayAudit.js";
+import {inspectSabyHistoricalCategoryDetails} from "../src/sabyExportReplayDetails.js";
 const BASE="fcc849f05bfc4089fcdd4775ff34dd72041269e0";
 const arg=k=>process.argv.slice(2).find(a=>a.startsWith("--"+k+"="))?.slice(k.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_REPLAY_"+c);};
@@ -38,6 +39,19 @@ function main(){
     ticket:journal.ledger.items.find(t=>t.owner.inn===inn),evidence:evidence.get(inn),
     reference:journal.pilot.references[i],inline:journal.inlineRows.find(x=>x.inn===inn),baseline:baseline[i].value
   }));
+  if(process.argv.includes("--detail")){
+    const details=ids.map((inn,i)=>inspectSabyHistoricalCategoryDetails({
+      ticket:journal.ledger.items.find(t=>t.owner.inn===inn),evidence:evidence.get(inn),
+      reference:journal.pilot.references[i],inline:journal.inlineRows.find(x=>x.inn===inn),baseline:baseline[i].value
+    }));
+    console.log("[SABY_EXPORT_CATEGORY_DETAIL_AUDIT] "+JSON.stringify({
+      stamp,scope:"historical_counterfactual_only",new_exports:0,production_sqlite_writes:0,openai_requests:0,
+      independent_category_matches:details.reduce((n,r)=>n+r.matched_categories,0),
+      independent_category_rows:details.reduce((n,r)=>n+r.matched_rows,0),
+      date_partition_matches:details.reduce((n,r)=>n+r.publication_partitions.filter(x=>x.matching_both_card_digests).length,0),
+      date_filter_authorized:false,rows:details
+    },null,2));
+  }
   console.log("[SABY_EXPORT_REPLAY_AUDIT] "+JSON.stringify({
     stamp,original_candidate_commit:journal.report.commit,original_baseline_ms:r.baseline_ms,
     original_candidate_ms:journal.report.wall_ms,original_acceptance_pass:r.acceptance_pass,

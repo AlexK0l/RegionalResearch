@@ -1219,3 +1219,44 @@ plan and produce no plan for an unsuitable source. The launcher
 revalidates the committed size plan before the production service stop.
 A relative no-regression diagnostic also requires complete matched
 per-owner timing coverage; absent baseline timings cannot turn it true.
+
+### 2026-12-02 optimized matched run and independent category repair
+
+The 30-company Tatarstan run 1796208943 at 7fe21bf completed both
+arms: 1,389,219 ms vs 1,094,325 ms for pinned 187. Fresh phones
+295 vs 24 and emails 354 vs 26, with one phone and two emails lost;
+23 verified companies in both arms. No acceptance. Historical replay
+confirmed 138 rows in five whole fleets and 181 rows in twelve other
+complete categories. Four workbooks had 74 surplus vehicle rows in
+total. No whole-fleet or category skip was realized live. A historical
+match does not establish that the real live preview or post-navigation
+fresh owner proof was available.
+
+Version 3 independent category proof permits matching complete groups
+even when another category has a count disagreement. It requires the
+current independent all-category index, agreement of any positive
+pre-Save total with that index (mandatory for discrepant workbooks),
+exact original receipt/workbook/sidecar/owner, complete same-count
+groups and their prior evidence controls. It preserves the current
+full-preview disagreement veto. Changed prior aggregate controls
+require corroboration of each selected category. Conflicting groups
+must still be collected on the actual card; export-only groups are
+not current inventory. The v2 validator remains available unchanged
+for historical journals. A discrepant workbook still reports
+export_total_conflict and cannot pass the unchanged strict gate.
+Detailed proof diagnostics distinguish model/preview/prior/index
+rejection from fresh scoped owner or proof timing failure.
+The fresh-contact gap path no longer treats a historical CRM phone
+or email as satisfying a missing freshly observed field. It allows
+at most two additional scoped passive reads if the ordinary contact
+collector still lacks that requested field. No second disclosure,
+historical promotion, new visit or production setting change.
+
+For the existing paired results only, add --detail to the replay
+audit. It checks each independently eligible category against BOTH
+complete historical card projections. It also reports counts by
+publication date in surplus categories and checks whether a unique
+whole-date newest prefix happens to match both independent model/year
+digests. This is diagnostic only. It never authorizes filtering by
+date, guessing which records are current, discarding surplus source
+rows, making a new export or changing the old quality/time verdict.

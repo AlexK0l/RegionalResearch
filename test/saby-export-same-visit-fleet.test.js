@@ -79,3 +79,17 @@ test("export callback avoids drawer only when evidence returned; normal collecto
     reconcileExportSummary:async()=>null});
   assert.equal(old.fleet.count,3);assert.equal(old.exportIndexProof,undefined);
 });
+
+import {diagnoseSabyFullFleetPlan} from "../src/sabyExportSameVisitFleet.js";
+test("historical exact match and live preview or scoped proof failure have distinct diagnostics",async()=>{
+  const f=fixture(),events=[];
+  assert.equal(diagnoseSabyFullFleetPlan(f),"plan_valid");
+  assert.equal(await observeSabySameVisitFleetProof({...f,readOwner:async()=>null,now,
+    onDiagnostic:e=>events.push(e)}),null);
+  assert.equal(events[0].reason,"fresh_owner_unavailable");
+  f.summary.groups[1].vehicles[0].model="Krone SD";
+  assert.equal(diagnoseSabyFullFleetPlan(f),"visible_preview_conflict");
+  f.summary.groups[1].vehicles=null;
+  f.reference.trucks={count:2,model_year_sha256:h("wrong")};
+  assert.equal(diagnoseSabyFullFleetPlan(f),"prior_evidence_conflict");
+});

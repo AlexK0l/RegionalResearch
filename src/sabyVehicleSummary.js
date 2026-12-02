@@ -488,7 +488,7 @@ export async function collectSabyVehicleInventory(page,{
     try{proof=await reconcileExportCategories(s);}catch{/* preserve original traversal */}
     if(!same())return missing;
     const names=proof?.selected_categories;
-    if(proof?.version===2&&Array.isArray(names)&&names.length>0&&
+    if([2,3].includes(proof?.version)&&Array.isArray(names)&&names.length>0&&
       new Set(names).size===names.length&&names.every(name=>s.groups.some(g=>g.category===name&&!g.vehicles))){
       categoryProof=proof;
       for(const name of names)skipped.add(name);

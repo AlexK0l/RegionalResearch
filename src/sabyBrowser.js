@@ -2073,7 +2073,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
   if(fullCard&&sections.contacts&&settings.markupFastPath!==false&&sameCard()&&!markup?.contacts){
     try{
       const refreshed=await timed("markup_ms",()=>readSabyMarkupSnapshot(page,{
-        row,identity,originalUrl:verifiedRoute,sections:{contacts:true},allVehicles:false
+        row,identity,originalUrl:verifiedRoute,sections:{contacts:true,freshContactFields:sections.freshContactFields},allVehicles:false
       }));
       timing.markup_scans=(timing.markup_scans||0)+1;
       if(refreshed){
@@ -2084,6 +2084,36 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     }catch{/* Preserve the existing fallback read. */}
   }
   if(optimized&&sections.contacts)await contactRead();
+  if(repairOwner&&sections?.freshContactFields&&contactPanelRestored&&sameCard()){
+    const needs=sections.freshContactFields;
+    const missing=()=>needs.phones&&!result.contacts?.phones?.length||needs.emails&&!result.contacts?.emails?.length;
+    if(missing()){
+      const before=result.contacts;
+      const began=performance.now();
+      let extra=null,attempts=0;
+      // Do not change the route or repeat an overlay disclosure. Wait
+      // for at most two scoped reads of the ordinary own-contact widget.
+      for(const ms of [350,500]){
+        if(!sameCard())break;
+        await delay(ms);attempts++;
+        if(!sameCard())break;
+        const next=await readSabyMarkupSnapshot(page,{row,identity,originalUrl:verifiedRoute,
+          sections:{contacts:true,freshContactFields:needs},allVehicles:false}).catch(()=>null);
+        if(next?.contacts?.status==="collected"&&sameCard()){extra=next.contacts;break;}
+      }
+      if(extra&&sameCard()){
+        const phones=[...new Set([...(before?.phones||[]),...extra.phones])],
+          emails=[...new Set([...(before?.emails||[]),...extra.emails])];
+        result.contacts={status:"collected",phones,emails,
+          phone_details:[...(before?.phone_details||[]),...(extra.phone_details||[])]};
+      }
+      timing.contacts_ms=(timing.contacts_ms||0)+Math.round(performance.now()-began);
+      console.info("[SABY_EXPORT_CONTACT_RECHECK] "+JSON.stringify({
+        inn:identity.inn,attempts,found:!!extra,phones:result.contacts?.phones?.length||0,
+        emails:result.contacts?.emails?.length||0
+      }));
+    }
+  }
   if(!contactPanelRestored){
     // Nov 30 regression: 110 vehicles and revenue were skipped when
     // Escape did not restore the owned card. Keep only the pre-disclosure
@@ -2190,7 +2220,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         const current=page.url();
         if(!repairOwner||!sameCard()||!safeSabyNavigationUrl(current))return null;
         const checked=await bindSabyExportCard(page,{identity,verifiedRoute:current},{
-          inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp]});
+          inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp],
+          onEvent:d=>console.info("[SABY_FLEET_EXPORT_OWNER] "+JSON.stringify({inn:identity.inn,...d}))});
         return checked&&sameCard()&&page.url()===current?checked.owner:null;
       };
       const collectAll=async(pollAfterHeading=false)=>{
