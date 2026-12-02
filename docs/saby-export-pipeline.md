@@ -1163,3 +1163,36 @@ of complete categories matching both historical card projections.
 The actual number of avoided traversals can be smaller if live
 previews were already complete. No production settings, baseline
 collector behavior or new export protocol is enabled.
+
+### Next matched run: size-stratified Excel optimization
+
+The first matched run included at most 19 vehicles per company.
+It is not a meaningful sole benchmark for long category traversal.
+The existing suite now has an explicit --optimized opt-in. Before
+any new Saby operation it runs offline regressions and replays the
+immutable first paired cohort (including the partial-category audit).
+It retains the original v2 stamp and uses a separate durable
+suite-single-visit-size-v1.stamp. An existing optimized stamp is
+reused; neither the old nor the new cohort is automatically replayed.
+
+The size-balanced planner reads at most twelve latest completed
+regional checkpoints, one bounded payload at a time, via SQLite
+readOnly/query_only. Prior completed export INNs and receipt hashes
+are excluded globally before selection. Existing verified all-fleet
+counts, validated partial category indices, or positive truck lower
+bounds determine three positive strata: 1-19, 20-99, 100+ vehicles.
+Unknown/review and zero-truck controls remain in the round-robin;
+a zero truck count is not interpreted as zero total vehicles. The
+fixed cohort must have 30 new legal entities, at least three
+known-20+ controls, a small positive control and an unknown/review/
+zero-truck control. A deterministic ranking chooses the available
+region with the strongest positive-band diversity, then large and
+medium coverage, before the service is stopped. No suitable source
+means STOP, no new exports. The plan binds the prior size evidence
+to each reference and includes aggregate availability. Both arms
+use exactly that same plan, not selected successful export rows.
+This deliberately tests different fleet sizes; it is not a random
+nationally representative sample or a guarantee of 5x speed.
+The independent pinned 187 baseline and strict existing quality
+and timing gates are unchanged. No production rollout or paid
+regional research is performed by this suite.

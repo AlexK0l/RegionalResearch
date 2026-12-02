@@ -98,10 +98,24 @@ export function auditSavedFleetCoverage(cp){
       }:null
     }};
 }
-export function buildFleetCohort(cp,{limit=12,sourceId="",excludedInns=[],legalEntitiesOnly=false}={}){
+// Trusted stored sizes are sampling controls only. A positive truck
+// count can be a lower bound for all vehicles, never an exact total.
+// A verified zero truck count does NOT mean a zero all-vehicle fleet.
+export const SABY_SIZE_POLICY="known_fleet_size_strata_v1";
+export const SABY_SIZE_ORDER=Object.freeze(["large","no_trusted_card","medium","fleet_review","small","fleet_missing","zero_control"]);
+export function sabyKnownSizeBand(count){
+  return Number.isSafeInteger(count)&&count>0?count>=100?"large":count>=20?"medium":"small":null;
+}
+function fleetSize(row){
+  const whole=sabyStoredVehicleFleet(row),partial=whole?null:sabyStoredVehiclePartial(row),trucks=fleet(row);
+  const count=whole?.count??partial?.announced_count??(trucks.status==="positive"?trucks.count:null);
+  return {size_band:sabyKnownSizeBand(count)??bucket(row),size_count:count,
+    size_basis:whole?"verified_all":partial?"verified_index":trucks.status==="positive"?"verified_truck_lower_bound":"no_positive_known"};
+}
+export function buildFleetCohort(cp,{limit=12,sourceId="",excludedInns=[],legalEntitiesOnly=false,sizeBalanced=false}={}){
   if(!Number.isSafeInteger(limit)||limit<1||limit>30||!str(sourceId)||
     !Array.isArray(excludedInns)||excludedInns.some(inn=>!/^(?:\d{10}|\d{12})$/.test(inn))||
-    typeof legalEntitiesOnly!=="boolean")
+    typeof legalEntitiesOnly!=="boolean"||typeof sizeBalanced!=="boolean")
     throw Error("FLEET_ACCEPTANCE_BAD_PLAN");
   const result=completedResult(cp),direct=new Set(result.direct_buyers);
   // Eligibility includes ALL commercial sheets when detecting shared INNs.
@@ -110,15 +124,19 @@ export function buildFleetCohort(cp,{limit=12,sourceId="",excludedInns=[],legalE
   const excluded=new Set(excludedInns);
   const candidates=plan.eligible.filter(e=>direct.has(e.row)&&safeRow(e.row)&&
     !excluded.has(sabyInn(e.row["ИНН"]))&&(!legalEntitiesOnly||sabyInn(e.row["ИНН"]).length===10));
-  const bins=Object.fromEntries(buckets.map(b=>[b,[]]));
-  // Deterministic INN ordering within each stratum, not a handpicked
-  // success-only sample. Positive/zero controls are forced to be reread.
-  for(const {row} of [...candidates].sort((a,b)=>sabyInn(a.row["ИНН"]).localeCompare(sabyInn(b.row["ИНН"]))))
-    bins[bucket(row)].push(row);
-  const available=Object.fromEntries(buckets.map(b=>[b,bins[b].length]));
+  const order=sizeBalanced?SABY_SIZE_ORDER:
+    ["positive_control","no_trusted_card","fleet_missing","fleet_review","zero_control"];
+  const bins=Object.fromEntries(order.map(b=>[b,[]]));
+  const available=Object.fromEntries(buckets.map(b=>[b,0]));
+  // Deterministic INN ordering; the optional size policy distinguishes
+  // expensive positive controls while retaining unknown/review/zero
+  // truck controls. No selection using new export outcomes.
+  for(const {row} of [...candidates].sort((a,b)=>sabyInn(a.row["ИНН"]).localeCompare(sabyInn(b.row["ИНН"])))){
+    available[bucket(row)]++;
+    bins[sizeBalanced?fleetSize(row).size_band:bucket(row)].push(row);
+  }
+  const sizeAvailable=sizeBalanced?Object.fromEntries(order.map(b=>[b,bins[b].length])):null;
   const picked=[];
-  // Put positive controls in the first round before missing/review repeats.
-  const order=["positive_control","no_trusted_card","fleet_missing","fleet_review","zero_control"];
   while(picked.length<limit){
     let any=false;
     for(const b of order){
@@ -137,25 +155,40 @@ export function buildFleetCohort(cp,{limit=12,sourceId="",excludedInns=[],legalE
       // Remove only the comparison copy's transport cell. Keep genuine
       // identity, saved-card hints, contacts and finance input identical.
       row["Наличие транспорта"]="";
-      picked.push({key:key(row),stratum:b,prior,row});any=true;
+      picked.push({key:key(row),stratum:bucket(source),prior,row,
+        ...(sizeBalanced?fleetSize(source):{})});any=true;
     }
     if(!any)break;
   }
   if(!picked.length)throw Error("FLEET_ACCEPTANCE_EMPTY_COHORT");
   return {version:1,region:cp.region,source_checkpoint:sourceId,scope:"direct_buyers",
-    available,selected:picked};
+    available,selected:picked,...(sizeBalanced?{size_policy:SABY_SIZE_POLICY,size_available:sizeAvailable}:{})};
 }
 export function validateFleetCohort(cohort){
   if(cohort?.version!==1||cohort.scope!=="direct_buyers"||!str(cohort.region)||
     !str(cohort.source_checkpoint)||!Array.isArray(cohort.selected)||
     cohort.selected.length<1||cohort.selected.length>30)
     throw Error("FLEET_ACCEPTANCE_BAD_COHORT");
-  const keys=new Set(),inns=new Set();
+  const sized=cohort.size_policy===SABY_SIZE_POLICY;
+  if(cohort.size_policy!==undefined&&!sized||
+    sized&&(!cohort.size_available||Object.keys(cohort.size_available).length!==SABY_SIZE_ORDER.length||
+      SABY_SIZE_ORDER.some(k=>int(cohort.size_available[k])===null)))
+    throw Error("FLEET_ACCEPTANCE_BAD_SIZE_POLICY");
+  const keys=new Set(),inns=new Set(),selectedSizes=Object.fromEntries(SABY_SIZE_ORDER.map(k=>[k,0]));
   for(const e of cohort.selected){
     const row=e?.row,inn=sabyInn(row?.["ИНН"]);
     if(!row||!safeRow(row)||e.key!==key(row)||keys.has(e.key)||inns.has(inn)||
       !buckets.includes(e.stratum)||!validPrior(e)||fleet(row).status!=="unknown")
       throw Error("FLEET_ACCEPTANCE_BAD_COHORT");
+    if(sized){
+      const positive=sabyKnownSizeBand(e.size_count);
+      if(!SABY_SIZE_ORDER.includes(e.size_band)||
+        e.size_band!==(positive??e.stratum)||
+        (positive?!["verified_all","verified_index","verified_truck_lower_bound"].includes(e.size_basis):
+          e.size_count!==null||e.size_basis!=="no_positive_known")||
+        ++selectedSizes[e.size_band]>cohort.size_available[e.size_band])
+        throw Error("FLEET_ACCEPTANCE_BAD_SIZE_POLICY");
+    }
     keys.add(e.key);inns.add(inn);
   }
   return cohort;

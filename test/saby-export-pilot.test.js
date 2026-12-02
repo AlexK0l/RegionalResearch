@@ -390,3 +390,68 @@ test("real 30-company stop pattern (10 parsed, 2 rejected, 11 deferred, 7 untouc
     assert.deepEqual(loadSabyExportResume(dir,pilotPath).remaining,ids.slice(23));
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
+
+import {describeSabySizePilot,chooseSabySizePilot} from "../src/sabyExportSizePilot.js";
+function sizeSource(region="Размерный тест"){
+  // Valid 10-digit INNs, never rely on arbitrary fabricated checksums.
+  const inn=i=>{
+    const first="770000"+String(i).padStart(3,"0");
+    const k=[2,4,10,3,5,9,4,6,8].reduce((s,w,j)=>s+w*Number(first[j]),0)%11%10;
+    return first+k;
+  };
+  const rows=Array.from({length:42},(_,i)=>company(inn(i+1),"ООО Компания "+(i+1)));
+  for(let i=0;i<24;i++){
+    const row=rows[i],count=i<8?125:i<16?35:3;
+    applySabyEnrichment(row,{source:"SABY",source_url:sourceUrl,
+      identity:{inn:row["ИНН"],name:row["Организация"],verified:true,kpp:"770101001"},
+      collected_at:timestamp,contacts:{status:"collected",phones:["74951234567"],emails:["sales@example.test"]},
+      trucks:{status:"verified",count,vehicles:Array.from({length:count},()=>({model:"КАМАЗ 5490",year:2020}))}
+    },{transport:true});
+  }
+  return {version:1,phase:"completed",source_mode:"full",region,
+    final_result:{direct_buyers:rows,intermediaries:[],leasing:[],statistics:[]}};
+}
+test("size-balanced pilot keeps small and unknown controls alongside large fleets and excludes old owners",()=>{
+  const cp=sizeSource(),original=structuredClone(cp),excluded=[cp.final_result.direct_buyers[0]["ИНН"]];
+  const plan=buildSabyExportPilot(cp,{sourceId:"size",limit:30,excluded,sizeBalanced:true});
+  const d=describeSabySizePilot(plan);
+  assert.equal(d.companies,30);assert.equal(d.suitable,true);
+  assert.ok(d.selected.large>0&&d.selected.medium>0&&d.selected.small>0&&d.unknown_or_zero_truck_controls>0);
+  assert.equal(plan.references.some(r=>excluded.includes(r.inn)),false);
+  assert.deepEqual(cp,original);
+  assert.deepEqual(buildSabyExportPilot(cp,{sourceId:"size",limit:30,excluded,sizeBalanced:true}),plan);
+  const e=plan.cohort.selected.findIndex(x=>x.size_band==="large");
+  const broken=structuredClone(plan);broken.cohort.selected[e].size_count++;
+  assert.throws(()=>validateSabyExportPilot(broken),/SIZE_REFERENCE/);
+});
+test("automatic selection stays deterministic and refuses a cohort without useful large controls",()=>{
+  const large=buildSabyExportPilot(sizeSource("Б"),{sourceId:"b",limit:30,sizeBalanced:true});
+  const same=buildSabyExportPilot(sizeSource("А"),{sourceId:"a",limit:30,sizeBalanced:true});
+  assert.equal(chooseSabySizePilot([large,same]).plan.cohort.region,"А");
+  assert.equal(chooseSabySizePilot([same,large]).plan.cohort.region,"А");
+  const tooSmall=buildSabyExportPilot(source(),{sourceId:"small",limit:30,sizeBalanced:true});
+  assert.equal(describeSabySizePilot(tooSmall).suitable,false);
+  assert.equal(chooseSabySizePilot([tooSmall]).plan,null);
+  assert.throws(()=>chooseSabySizePilot([large,large]),/DUPLICATE_REGION/);
+});
+test("automatic size-cohort scan uses only completed SQLite checkpoints and fails closed before live work",()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-size-pilot-"));
+  try{
+    // Reuse a completed two-owner legacy smoke as mandatory prior history.
+    // The full journal gate itself is covered by the existing planner test.
+    const dbfile=path.join(root,"checkpoints.sqlite"),db=new DatabaseSync(dbfile);
+    db.exec("CREATE TABLE research_checkpoints(id TEXT,region TEXT,phase TEXT,status TEXT,updated_at TEXT,payload TEXT)");
+    const cp=sizeSource("Большой регион");
+    db.prepare("INSERT INTO research_checkpoints VALUES(?,?,?,?,?,?)")
+      .run("size",cp.region,"completed","completed",timestamp,JSON.stringify(cp));
+    db.close();
+    const before=fs.readFileSync(dbfile),out=path.join(root,"pilot-123.json");
+    const script=fileURLToPath(new URL("../scripts/saby-export-pilot-plan.js",import.meta.url));
+    const r=spawnSync(process.execPath,[script,"--runroot="+root,"--db="+dbfile,"--region=auto",
+      "--size-balanced","--limit=30","--out="+out],{encoding:"utf8",timeout:20000,windowsHide:true});
+    assert.notEqual(r.status,0);
+    assert.match(r.stderr,/FIRST_SMOKE_REQUIRED/);
+    assert.equal(fs.existsSync(out),false);
+    assert.deepEqual(fs.readFileSync(dbfile),before);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

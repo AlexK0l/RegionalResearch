@@ -4,11 +4,14 @@
 set -Eeuo pipefail
 umask 077
 if [ "$#" = 1 ] && [ "$1" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA>"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--optimized]"
   echo "Fixed 30-company single-visit export then matched 187 baseline; no deployment."
+  echo "--optimized: new fixed size-balanced cohort; first validate historical replay without new exports."
   exit 0
 fi
-test "$#" = 1
+test "$#" = 1 || { test "$#" = 2 && test "$2" = "--optimized"; }
+OPTIMIZED=0
+if [ "$#" = 2 ]; then OPTIMIZED=1; fi
 REV="$1"
 [[ "$REV" =~ ^[a-f0-9]{40}$ ]]
 test "$(id -u)" = 0
@@ -39,6 +42,21 @@ cd "$CODE"
 echo "=== COMPLETE EXPORT OFFLINE REGRESSION ==="
 sudo -u regionalresearch "$NODE" --test --test-concurrency=1 test/saby-export-*.test.js
 MARKER="$RUNROOT/suite-single-visit-v2.stamp"
+BATCH_MODE=--single-visit-batch
+if [ "$OPTIMIZED" = 1 ]; then
+  # The completed first cohort remains immutable. Never delete or
+  # recycle its marker to permit an additional Save on those owners.
+  OLD="$MARKER"
+  test -f "$OLD"
+  test ! -L "$OLD"
+  test "$(stat -c %U "$OLD")" = regionalresearch
+  OLD_STAMP=$(cat "$OLD")
+  [[ "$OLD_STAMP" =~ ^[0-9]{9,12}$ ]]
+  echo "=== HISTORICAL REPLAY (NO NEW EXPORTS) ==="
+  sudo -u regionalresearch "$NODE" "$CODE/scripts/saby-export-replay-audit.js" --runroot="$RUNROOT" --stamp="$OLD_STAMP"
+  MARKER="$RUNROOT/suite-single-visit-size-v1.stamp"
+  BATCH_MODE=--single-visit-size-batch
+fi
 if [ ! -e "$MARKER" ]; then
   sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT" <<'JS'
 import {pathToFileURL} from "node:url";
@@ -67,15 +85,30 @@ PLAN="$RUNROOT/pilot-$STAMP.json"
 CANDIDATE="$RUNROOT/result-$STAMP"
 BASELINE="$RUNROOT/baseline-$STAMP"
 echo "SINGLE_VISIT_RUN_STAMP=$STAMP"
+if [ "$OPTIMIZED" = 1 ]; then
+  test "$STAMP" != "$OLD_STAMP"
+  echo "SINGLE_VISIT_SIZE_BALANCED=1"
+fi
 if [ ! -e "$CANDIDATE" ]; then
   test ! -e "$PLAN"
   RC=0
-  bash "$CODE/scripts/saby-export-vps-test.sh" "$REV" "--single-visit-batch=$STAMP" || RC=$?
+  bash "$CODE/scripts/saby-export-vps-test.sh" "$REV" "$BATCH_MODE=$STAMP" || RC=$?
   verify_production
   if [ "$RC" != 0 ]; then
     echo "SINGLE_VISIT_CANDIDATE_STOPPED=$RC"
     exit "$RC"
   fi
+fi
+if [ "$OPTIMIZED" = 1 ]; then
+  sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$PLAN" <<'JS'
+import {pathToFileURL} from "node:url";
+const [code,file]=process.argv.slice(2);
+const {readSabyResumeFile}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
+const {describeSabySizePilot}=await import(pathToFileURL(code+"/src/sabyExportSizePilot.js"));
+const description=describeSabySizePilot(readSabyResumeFile(file).value);
+if(!description.suitable)throw Error("SABY_EXPORT_SIZE_NO_SUITABLE_PLAN");
+console.log("SIZE_COHORT_VERIFIED",JSON.stringify(description));
+JS
 fi
 # Verify every receipt and sidecar, including the uninterrupted timing
 # requirement, before stopping production for the independent baseline.

@@ -2,7 +2,7 @@
 // of matched historical speed. Reuse the existing stratified cohort
 // validator. Keep hashes/counts, never log raw contacts or vehicle IDs.
 import {createHash} from "node:crypto";
-import {buildFleetCohort,validateFleetCohort} from "./sabyFleetAcceptance.js";
+import {buildFleetCohort,validateFleetCohort,SABY_SIZE_POLICY} from "./sabyFleetAcceptance.js";
 import {sabyInn,sabyNameMatches,sabyStoredSectionCoverage,sabyStoredVehicleFleet,
   sabyStoredVehiclePartial,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {parsePhoneEntries} from "./phoneExport.js";
@@ -55,13 +55,13 @@ function reference(row){
       partial?{status:"partial",count:partial.announced_count,categories:partial.categories,groups:wholeGroups(partial.groups)}:
         {status:"unknown",count:null,categories:[],groups:[]}};
 }
-export function buildSabyExportPilot(cp,{sourceId,excluded=[],excludedReceiptKeys=[],limit=8}={}){
+export function buildSabyExportPilot(cp,{sourceId,excluded=[],excludedReceiptKeys=[],limit=8,sizeBalanced=false}={}){
   need(Number.isInteger(limit)&&limit>=2&&limit<=30&&Array.isArray(excluded)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&excludedReceiptKeys.every(hex),"LIMIT");
   // Select from the established deterministic stratified direct-only
   // cohort, not a success-only set. Exclude completed earlier exports
   // and 12-digit INNs (not supported by the experimental adapter yet).
-  const base=buildFleetCohort(cp,{sourceId,limit,excludedInns:excluded,legalEntitiesOnly:true});
+  const base=buildFleetCohort(cp,{sourceId,limit,excludedInns:excluded,legalEntitiesOnly:true,sizeBalanced});
   const byInn=new Map(cp.final_result.direct_buyers.map(r=>[sabyInn(r["ИНН"]),r]));
   const selected=base.selected;
   need(selected.length>=2,"INSUFFICIENT_NEW_COMPANIES");
@@ -91,6 +91,12 @@ export function validateSabyExportPilot(p){
       ["verified","partial","unknown"].includes(r.fleet?.status)&&
       Array.isArray(r.fleet.categories)&&Array.isArray(r.fleet.groups)&&
       r.fleet.groups.every(g=>hex(g.model_year_sha256)),"REFERENCE");
+    if(c.size_policy===SABY_SIZE_POLICY){
+      const e=c.selected[i],count=r.fleet.count??(r.trucks.status==="positive"?r.trucks.count:null);
+      const basis=r.fleet.status==="verified"?"verified_all":r.fleet.status==="partial"?"verified_index":
+        r.trucks.status==="positive"?"verified_truck_lower_bound":"no_positive_known";
+      need(e.size_count===count&&e.size_basis===basis,"SIZE_REFERENCE");
+    }
   }
   return p;
 }

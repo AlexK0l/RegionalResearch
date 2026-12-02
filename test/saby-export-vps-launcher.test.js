@@ -19,6 +19,7 @@ test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   assert.match(help.stdout,/--gap-repair=RUN_STAMP/);
   assert.match(help.stdout,/--gap-repair-owner=RUN_STAMP/);
   assert.match(help.stdout,/--single-visit-batch=RUN_STAMP/);
+  assert.match(help.stdout,/--single-visit-size-batch=RUN_STAMP/);
   assert.match(help.stdout,/--resume-single-visit=RUN_STAMP/);
 });
 
@@ -36,4 +37,5 @@ test("single-visit matched suite has valid syntax and nonmutating help", {skip:p
   assert.equal(spawnSync("bash",["-n",single],{encoding:"utf8",timeout:10000}).status,0);
   const h=spawnSync("bash",[single,"--help"],{encoding:"utf8",timeout:10000});
   assert.equal(h.status,0,h.stderr);assert.match(h.stdout,/30-company/);assert.match(h.stdout,/187/);
+  assert.match(h.stdout,/--optimized/);
 });
