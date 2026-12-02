@@ -24,7 +24,7 @@ import { commercialEligibility, classifyCommercialEntity, statusProofFromFinalIn
 import { stagedRetentionReview } from "./stagedRetention.js";
 import { finalizeProductionResearch, selectedADirectBuyerIsOnlyInference, disclaimsSelectedTrailerEvidence } from "./productionFinalQuality.js";
 import { reuseIdentityObservedFacts } from "./identityFactReuse.js";
-import { fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits, validBatchContactItem, contactResearchPriority, planContactGroups, planPhoneGapRecovery, mergeRecoveredPhoneResult, protectedContactAllowance, previousContactCacheEnabled } from "./researchCostPolicy.js";
+import { fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits, validBatchContactItem, contactResearchPriority, planPriorityContactGroups, isPriorityPhoneGap, contactStageReserve, contactRequestReserve, runPriorityContactSchedule, planPhoneGapRecovery, mergeRecoveredPhoneResult, protectedContactAllowance, previousContactCacheEnabled } from "./researchCostPolicy.js";
 import { COLS, STAT_COLS, MODEL, STEPS } from "./constants.js";
 import { companyEmailCell, mergeCompanyEmail, formatEmailCell } from "./emailContact.js";
 import { runCheckpointedSabyStage12 } from "./sabyCheckpointIntegration.js";
@@ -4769,22 +4769,27 @@ function reserveWebBudgetBeforeCall(client, diagnosticLabel, requestedTools = 2)
     { webCalls: 0, estimatedUsd: 0 };
   const remainingContactPhase = Math.max(0, limitAvailable("contacts"));
   const protectedWebCalls = Math.min(contactHold.webCalls, remainingContactPhase);
-  const protectedCashSlots = Math.ceil(contactHold.estimatedUsd / price);
+  const protectedCashSlots = Math.max(protectedWebCalls,Math.ceil(contactHold.estimatedUsd / price));
+  const contactStageHold=budget?.kind==="full"?
+    contactRequestReserve(budget.contactStageHold,diagnosticLabel,scope):0;
   const hardCashAfterBuffer = cashAvailable - overcallBuffer;
   const hardTotalAfterBuffer = limitAvailable("total") - overcallBuffer;
-  const scopeAfterBuffer = limitAvailable(scope) - overcallBuffer;
-  const cashAfterBuffer = hardCashAfterBuffer - protectedCashSlots;
-  const totalAfterBuffer = hardTotalAfterBuffer - protectedWebCalls;
+  const hardScopeAfterBuffer = limitAvailable(scope) - overcallBuffer;
+  const scopeAfterBuffer = hardScopeAfterBuffer - contactStageHold;
+  const cashAfterBuffer = hardCashAfterBuffer - protectedCashSlots - contactStageHold;
+  const totalAfterBuffer = hardTotalAfterBuffer - protectedWebCalls - contactStageHold;
   const free = Math.min(requested, cashAfterBuffer,
     totalAfterBuffer, scopeAfterBuffer);
   if (free < 1) {
     const exhausted = hardCashAfterBuffer < 1 ? "estimated_cost_usd" :
       hardTotalAfterBuffer < 1 ? "total" :
-      scopeAfterBuffer < 1 ? scope : "contact_reservation";
+      hardScopeAfterBuffer < 1 ? scope :
+      contactStageHold>0 ? "contact_recovery_reservation" : "contact_reservation";
     console.error("[RESEARCH_WEB_BUDGET_DEFER] " + JSON.stringify({
       scope, reason: exhausted, cost_usd: spent, cost_cap_usd: limitUsd,
       contact_reserved_web: protectedWebCalls,
-      contact_reserved_estimated_usd: contactHold.estimatedUsd,
+      contact_reserved_estimated_usd: Math.max(contactHold.estimatedUsd,protectedWebCalls*price),
+      contact_stage_reserved_web:contactStageHold,
       used: budget?.used || {}, reserved: budget?.reserved || {}
     }));
     throw new WebBudgetStopError(
@@ -8706,8 +8711,19 @@ ${JSON.stringify(gaps)}
   let primaryProcessed = 0;
   // Initialized here because contactStatsSnapshot closes over these values
   // and may be called before the first batch starts.
-  let contactBatchCalls = 0, contactBatchMatched = 0, contactFallbackCalls = 0;
-  let contactBatchOmissions = 0, contactBudgetDeferred = 0;
+  const resumedCount=key=>Math.max(0,Math.floor(Number(resumedContactStats[key])||0));
+  let contactBatchCalls=resumedCount("batchModelCalls"),
+    contactBatchMatched=resumedCount("batchMatchedCompanies"),
+    contactFallbackCalls=resumedCount("individualFallbacks");
+  let contactBatchOmissions=resumedCount("batchOmissions"),
+    contactBudgetDeferred=resumedCount("budgetDeferred");
+  const omissionLimits=contactOmissionRecheckLimits();
+  const omissionRecheckIds=new Set((Array.isArray(resumedContactStats.omissionRecheckIds)?
+    resumedContactStats.omissionRecheckIds:[]).map(String));
+  let omissionRecheckModelCalls=resumedCount("omissionRecheckModelCalls");
+  let omissionRecheckResearched=resumedCount("omissionRecheckResearched");
+  let omissionRecheckBudgetStopped=false;
+  let phoneRecoveryCandidates=0;
   const phoneRetryIds=new Set((Array.isArray(resumeCheckpoint?.contact_phone_retry_ids)?
     resumeCheckpoint.contact_phone_retry_ids:[]).map(String));
   const previousPhoneRetries=Math.max(phoneRetryIds.size,Number(resumedContactStats.phoneRetriesUsed)||0);
@@ -8738,6 +8754,9 @@ ${JSON.stringify(gaps)}
     phoneRetriesUsed: Math.max(previousPhoneRetries,CONTACT_BATCH_SETTINGS.phoneRetries-phoneRetryBudget.remaining),
     phoneRetryRecovered,
     batchOmissions: contactBatchOmissions,
+    omissionRecheckIds:[...omissionRecheckIds],
+    omissionRecheckModelCalls,
+    omissionRecheckResearched,
     budgetDeferred: contactBudgetDeferred,
     browserCircuitOpen: false,
     unsearched: contactUnsearched.size
@@ -8787,8 +8806,10 @@ ${JSON.stringify(gaps)}
 
   const batchEnabled = String(process.env.OPENAI_CONTACT_BATCH_ENABLED || "true").toLowerCase() !== "false";
   const groupSize = batchEnabled ? CONTACT_BATCH_SETTINGS.batchSize : 1;
-  const {phoneGroups,otherGroups}=planContactGroups(contactPending,groupSize);
-  const contactFallbackBudget = { remaining: CONTACT_BATCH_SETTINGS.individualFallbacks };
+  const {priorityPhoneGroups,phoneGroups,otherGroups}=planPriorityContactGroups(contactPending,groupSize);
+  const contactFallbackBudget = {
+    remaining:Math.max(0,CONTACT_BATCH_SETTINGS.individualFallbacks-contactFallbackCalls)
+  };
   const contactUnsearched = restoredDeferredContactIds(
     resumeCheckpoint,
     googleCompanies.map(checkpointRowId),
@@ -8797,8 +8818,9 @@ ${JSON.stringify(gaps)}
 
   console.log("[CONTACT_BATCH_PLAN] " + JSON.stringify({
     pending: contactPending.length,
-    batches: phoneGroups.length+otherGroups.length,
-    phone_batches:phoneGroups.length,secondary_batches:otherGroups.length,
+    batches: priorityPhoneGroups.length+phoneGroups.length+otherGroups.length,
+    priority_phone_batches:priorityPhoneGroups.length,
+    phone_batches:priorityPhoneGroups.length+phoneGroups.length,secondary_batches:otherGroups.length,
     batch_enabled: batchEnabled,
     batch_size: groupSize,
     max_web_tools_per_batch: CONTACT_BATCH_SETTINGS.batchWebCalls,
@@ -8853,7 +8875,7 @@ ${JSON.stringify(gaps)}
         const rowId = checkpointRowId(row);
         let result = answers.get(rowId) || null;
         const priority = safeSearchPriority(row);
-        const mayFallback = !budgetStop && !result &&
+        const mayFallback = batch.length>1 && !budgetStop && !result &&
           (!hasConfirmedPhone(row)||priority>=2) &&
           contactFallbackBudget.remaining > 0 &&
           deadlineRemaining(stage11DeadlineAt) > 8000;
@@ -8925,167 +8947,207 @@ ${JSON.stringify(gaps)}
       throw error;
     }
   };
-  await runContactGroups(phoneGroups);
-  if(pauseRequested("contacts")){
-    await contactCheckpointBatcher.request({force:true});
-    await memorySafePoint();
-    throw Error("MEMORY_PAUSE_NOT_COMMITTED");
-  }
-  // In the 05-Nov paid run 92 companies had no attributable batch response
-  // after exhausting 30 individual fallbacks, despite 33 contacts web slots
-  // remaining. Retry a small high-priority sample in groups of three, never
-  // entries with a completed source-backed "not_found" result.
-  const omissionLimits = contactOmissionRecheckLimits();
-  const omissionPlan = planContactOmissionRechecks(
-    googleCompanies.filter(row=>!hasConfirmedPhone(row)), contactUnsearched, contactCompleted,
-    checkpointRowId, contactResearchPriority, omissionLimits
-  );
-  const reservedPhoneRetries=Math.min(6,phoneRetryBudget.remaining,
-    planPhoneGapRecovery(googleCompanies,primaryResults,contactCompleted,phoneRetryIds,checkpointRowId).length);
-  let omissionRecheckModelCalls = 0;
-  let omissionRecheckResearched = 0;
-  let omissionRecheckBudgetStopped = false;
-  console.log("[CONTACT_OMISSION_RECHECK_PLAN] " + JSON.stringify({
-    eligible: omissionPlan.eligible, selected: omissionPlan.selected,
-    batches: omissionPlan.groups.length,
-    deferred_without_recheck: omissionPlan.deferredWithoutRecheck
-  }));
-  for (const batch of omissionPlan.groups) {
-    await assertNotCancelled();
-    const budget = client.__webBudget;
-    const availableContacts = Number(budget.limits.contacts) -
-      Number(budget.used.contacts || 0) -
-      Number(budget.reserved?.contacts || 0);
-    const availableTotal = Number(budget.limits.total) -
-      Number(budget.used.total || 0) -
-      Number(budget.reserved?.total || 0);
-    if (availableContacts <= CONTACT_BATCH_SETTINGS.batchWebCalls + 1 +
-        omissionLimits.reservedWebForPhoneConflicts + reservedPhoneRetries ||
-        availableTotal <= CONTACT_BATCH_SETTINGS.batchWebCalls + 1 +
-        omissionLimits.reservedWebForPhoneConflicts + reservedPhoneRetries ||
-        costEnvLimitUsd() - estimatedApiCostUsd(client) < 0.5 ||
-        deadlineRemaining(stage11DeadlineAt) <= 12000) {
-      console.log("[CONTACT_OMISSION_RECHECK_DEFER] " + JSON.stringify({
-        reason: "protect_residual_phone_and_cost_budget",
-        available_contacts: availableContacts, available_total: availableTotal,
-        reserved_phone_retry_calls:reservedPhoneRetries
-      }));
-      break;
-    }
-    try {
-      omissionRecheckModelCalls++;
-      const items = await searchContactBatchWithWeb({
-        client, rows: batch, region, deadlineAt: stage11DeadlineAt
-      });
-      let researched = 0;
-      for (const item of items) {
-        if (!item.result || !contactUnsearched.has(item.id)) continue;
-        const row = batch.find(candidate => checkpointRowId(candidate) === item.id);
-        if (!row) continue;
-        recordContactAttempt(item.id, true, contactCompleted, contactUnsearched);
-        primaryResults.set(item.id, {
-          ...item.result,
-          __needPhone: !hasConfirmedPhone(row),
-          __needEmail: !companyEmailCell(row),
-          __needLeader: !hasConfirmedLeader(row)
-        });
-        if (item.result.status === "ok") webOk++;
-        else webNotFound++;
-        const evidence = row.__evidence || {};
-        if (item.result.source_urls?.length) {
-          row.__evidence = { ...evidence,
-            source_urls: [...new Set([...(evidence.source_urls || []),
-              ...item.result.source_urls])] };
-        }
-        researched++;
-        contactBatchMatched++;
-      }
-      omissionRecheckResearched += researched;
-      console.log("[CONTACT_OMISSION_RECHECK_BATCH] " + JSON.stringify({
-        requested: batch.length, researched,
-        remaining_unsearched: contactUnsearched.size
-      }));
-    } catch (error) {
-      if (jobSignal?.aborted || error?.message === "JOB_CANCELLED") throw error;
-      if(isOpenAIBillingStop(error)){
-        try{await contactCheckpointBatcher.request({force:true});}
-        catch(saveError){error.checkpointFlushFailed=true;}
-        throw error;
-      }
-      omissionRecheckBudgetStopped = isWebBudgetStop(error);
-      console.warn("[CONTACT_OMISSION_RECHECK_ERROR] " + JSON.stringify({
-        error: error?.message || String(error),
-        budget_stop: omissionRecheckBudgetStopped
-      }));
-      if (omissionRecheckBudgetStopped) break;
-    }
-    await contactCheckpointBatcher.request({ force: true });
+  // Paid contacts share one hard web and estimated-dollar budget. Reserve
+  // a bounded slice before dispatching concurrent primary calls, so the
+  // late omission/phone-retry checks cannot be starved by primary batches.
+  const contactWebBudget=client.__webBudget;
+  const availableContactCalls=()=>{
+    const available=key=>Number(contactWebBudget.limits[key])-Number(contactWebBudget.used[key]||0)-
+      Number(contactWebBudget.reserved?.[key]||0);
+    const price=OPENAI_WEB_SEARCH_COST_PER_CALL||0.01;
+    const cash=Math.floor(Math.max(0,costEnvLimitUsd()-estimatedApiCostUsd(client)-
+      Number(contactWebBudget.reserved?.total||0)*price-0.15)/price);
+    return Math.max(0,Math.min(available("contacts"),available("total"),cash));
+  };
+  const uncommittedPhoneRows=googleCompanies.filter(row=>!contactCompleted.has(checkpointRowId(row))&&
+    !hasConfirmedPhone(row));
+  const priorityPhoneRows=uncommittedPhoneRows.filter(isPriorityPhoneGap);
+  const remainingPhoneRows=uncommittedPhoneRows.filter(row=>!isPriorityPhoneGap(row));
+  const conflictReserve=contactStageReserve(availableContactCalls(),{
+    hasPhoneGaps:uncommittedPhoneRows.length>0,conflictLimit:omissionLimits.reservedWebForPhoneConflicts
+  }).conflictWebCalls;
+  const holdPrimaryRecovery=(cohort,rows)=>{
+    const recoveryWebCalls=contactStageReserve(Math.max(0,availableContactCalls()-conflictReserve),{
+      hasRecoveryCandidates:rows.length>0,
+      phoneRetries:phoneRetryBudget.remaining,
+      omissionBatches:Math.max(0,omissionLimits.batches-omissionRecheckModelCalls),
+      batchWebCalls:CONTACT_BATCH_SETTINGS.batchWebCalls
+    }).recoveryWebCalls;
+    contactWebBudget.contactStageHold={conflictWebCalls:conflictReserve,recoveryWebCalls};
+    console.info("[CONTACT_PRIORITY_BUDGET_PLAN] "+JSON.stringify({
+      cohort,phone_gaps:rows.length,available_web:availableContactCalls(),
+      conflict_reserve:conflictReserve,recovery_reserve:recoveryWebCalls
+    }));
+  };
+  const releaseRecoveryHold=()=>{
+    contactWebBudget.contactStageHold={conflictWebCalls:conflictReserve,recoveryWebCalls:0};
+  };
+  const contactSafePoint=async()=>{
     if(pauseRequested("contacts")){
+      await contactCheckpointBatcher.request({force:true});
       await memorySafePoint();
       throw Error("MEMORY_PAUSE_NOT_COMMITTED");
     }
-  }
-  // The old singleton-only retry allowance was rarely used in batched
-  // research. Spend only its remaining slots on exact-INN phone gaps before
-  // email/leader-only batches. No increase to the study/web/dollar caps.
-  const phoneRecovery=planPhoneGapRecovery(googleCompanies,primaryResults,
-    contactCompleted,phoneRetryIds,checkpointRowId);
-  console.info("[CONTACT_PHONE_RECOVERY_PLAN] "+JSON.stringify({
-    eligible:phoneRecovery.length,remaining_retries:phoneRetryBudget.remaining
-  }));
-  for(const row of phoneRecovery){
-    await assertNotCancelled();
-    const budget=client.__webBudget;
-    const available=key=>Number(budget.limits[key])-Number(budget.used[key]||0)-
-      Number(budget.reserved?.[key]||0);
-    // Reserve the existing conflict-check allowance and overcall buffer.
-    const remainingCalls=Math.min(available("contacts"),available("total"));
-    const remainingCost=costEnvLimitUsd()-estimatedApiCostUsd(client);
-    if(phoneRetryBudget.remaining<=0||deadlineRemaining(stage11DeadlineAt)<=12000||
-      remainingCost<0.5||remainingCalls<=omissionLimits.reservedWebForPhoneConflicts+2){
-      console.info("[CONTACT_PHONE_RECOVERY_LIMIT] "+JSON.stringify({
-        remaining_retries:phoneRetryBudget.remaining,remaining_calls:remainingCalls,
-        remaining_cost_usd:remainingCost,remaining_ms:deadlineRemaining(stage11DeadlineAt)
-      }));break;
-    }
-    const id=checkpointRowId(row),first=primaryResults.get(id);
-    phoneRetryIds.add(id);phoneRetryBudget.remaining--;
-    try{
-      const recovered=await searchMissingPhoneWithWeb({client,row,region,deadlineAt:stage11DeadlineAt,previous:first});
-      const merged=mergeRecoveredPhoneResult(first,recovered);
-      if(merged!==first){
-        primaryResults.set(id,merged);
-        if(merged.phones?.length)phoneRetryRecovered++;
-      }
-    }catch(error){
-      if(jobSignal?.aborted||error?.message==="JOB_CANCELLED")throw error;
-      if(isOpenAIBillingStop(error)){
-        phoneRetryIds.delete(id);phoneRetryBudget.remaining++;
-        try{await contactCheckpointBatcher.request({force:true});}
-        catch(saveError){error.checkpointFlushFailed=true;}
-        throw error;
-      }
-      console.warn("[CONTACT_PHONE_RECOVERY_DEFER] "+JSON.stringify({
-        id,budget_stop:isWebBudgetStop(error)}));
-      if(isWebBudgetStop(error)){
-        await contactCheckpointBatcher.request({force:true});
+  };
+  const runContactGapRecovery=async(cohortRows,cohort)=>{
+    const omissionPlan = planContactOmissionRechecks(
+      cohortRows.filter(row=>!hasConfirmedPhone(row)&&!primaryResults.has(checkpointRowId(row))&&
+        !omissionRecheckIds.has(checkpointRowId(row))), contactUnsearched, contactCompleted,
+      checkpointRowId, contactResearchPriority, {...omissionLimits,
+        batches:Math.max(0,omissionLimits.batches-omissionRecheckModelCalls)}
+    );
+    const eligiblePhoneRecovery=()=>planPhoneGapRecovery(
+      cohortRows.filter(row=>!contactCompleted.has(checkpointRowId(row))),
+      primaryResults,contactCompleted,phoneRetryIds,checkpointRowId);
+    const reservedPhoneRetries=Math.min(6,2*phoneRetryBudget.remaining,2*eligiblePhoneRecovery().length);
+    console.log("[CONTACT_OMISSION_RECHECK_PLAN] " + JSON.stringify({
+      cohort,eligible: omissionPlan.eligible, selected: omissionPlan.selected,
+      batches: omissionPlan.groups.length,
+      deferred_without_recheck: omissionPlan.deferredWithoutRecheck
+    }));
+    for (const batch of omissionPlan.groups) {
+      await assertNotCancelled();
+      const budget = client.__webBudget;
+      const availableContacts = Number(budget.limits.contacts) -
+        Number(budget.used.contacts || 0) -
+        Number(budget.reserved?.contacts || 0);
+      const availableTotal = Number(budget.limits.total) -
+        Number(budget.used.total || 0) -
+        Number(budget.reserved?.total || 0);
+      if (availableContacts < CONTACT_BATCH_SETTINGS.batchWebCalls + 1 +
+          conflictReserve + reservedPhoneRetries ||
+          availableTotal < CONTACT_BATCH_SETTINGS.batchWebCalls + 1 +
+          conflictReserve + reservedPhoneRetries ||
+          costEnvLimitUsd() - estimatedApiCostUsd(client) < 0.5 ||
+          deadlineRemaining(stage11DeadlineAt) <= 12000) {
+        console.log("[CONTACT_OMISSION_RECHECK_DEFER] " + JSON.stringify({
+          reason: "protect_residual_phone_and_cost_budget",
+          available_contacts: availableContacts, available_total: availableTotal,
+          reserved_phone_retry_calls:reservedPhoneRetries
+        }));
         break;
       }
+      try {
+        omissionRecheckModelCalls++;
+        for(const row of batch)omissionRecheckIds.add(checkpointRowId(row));
+        const items = await searchContactBatchWithWeb({
+          client, rows: batch, region, deadlineAt: stage11DeadlineAt
+        });
+        let researched = 0;
+        for (const item of items) {
+          if (!item.result || !contactUnsearched.has(item.id)) continue;
+          const row = batch.find(candidate => checkpointRowId(candidate) === item.id);
+          if (!row) continue;
+          recordContactAttempt(item.id, true, contactCompleted, contactUnsearched);
+          primaryResults.set(item.id, {
+            ...item.result,
+            __needPhone: !hasConfirmedPhone(row),
+            __needEmail: !companyEmailCell(row),
+            __needLeader: !hasConfirmedLeader(row)
+          });
+          if (item.result.status === "ok") webOk++;
+          else webNotFound++;
+          const evidence = row.__evidence || {};
+          if (item.result.source_urls?.length) {
+            row.__evidence = { ...evidence,
+              source_urls: [...new Set([...(evidence.source_urls || []),
+                ...item.result.source_urls])] };
+          }
+          researched++;
+          contactBatchMatched++;
+        }
+        omissionRecheckResearched += researched;
+        console.log("[CONTACT_OMISSION_RECHECK_BATCH] " + JSON.stringify({
+          requested: batch.length, researched,
+          remaining_unsearched: contactUnsearched.size
+        }));
+      } catch (error) {
+        if (jobSignal?.aborted || error?.message === "JOB_CANCELLED") throw error;
+        const billingStop=isOpenAIBillingStop(error),budgetStop=isWebBudgetStop(error);
+        if(billingStop||budgetStop){
+          omissionRecheckModelCalls--;
+          for(const row of batch)omissionRecheckIds.delete(checkpointRowId(row));
+        }
+        if(billingStop){
+          try{await contactCheckpointBatcher.request({force:true});}
+          catch(saveError){error.checkpointFlushFailed=true;}
+          throw error;
+        }
+        omissionRecheckBudgetStopped ||= budgetStop;
+        console.warn("[CONTACT_OMISSION_RECHECK_ERROR] " + JSON.stringify({
+          error: error?.message || String(error),
+          budget_stop: omissionRecheckBudgetStopped
+        }));
+        if (budgetStop) break;
+      }
+      await contactCheckpointBatcher.request({ force: true });
+      if(pauseRequested("contacts")){
+        await memorySafePoint();
+        throw Error("MEMORY_PAUSE_NOT_COMMITTED");
+      }
     }
-    await contactCheckpointBatcher.request({force:true});
-    if(pauseRequested("contacts")){
-      await memorySafePoint();
-      throw Error("MEMORY_PAUSE_NOT_COMMITTED");
+    // The old singleton-only retry allowance was rarely used in batched
+    // research. Spend only its remaining slots on exact-INN phone gaps before
+    // email/leader-only batches. No increase to the study/web/dollar caps.
+    const phoneRecovery=eligiblePhoneRecovery();
+    phoneRecoveryCandidates+=phoneRecovery.length;
+    console.info("[CONTACT_PHONE_RECOVERY_PLAN] "+JSON.stringify({
+      cohort,eligible:phoneRecovery.length,remaining_retries:phoneRetryBudget.remaining
+    }));
+    for(const row of phoneRecovery){
+      await assertNotCancelled();
+      const budget=client.__webBudget;
+      const available=key=>Number(budget.limits[key])-Number(budget.used[key]||0)-
+        Number(budget.reserved?.[key]||0);
+      // Reserve the existing conflict-check allowance and overcall buffer.
+      const remainingCalls=Math.min(available("contacts"),available("total"));
+      const remainingCost=costEnvLimitUsd()-estimatedApiCostUsd(client);
+      if(phoneRetryBudget.remaining<=0||deadlineRemaining(stage11DeadlineAt)<=12000||
+        remainingCost<0.5||remainingCalls<conflictReserve+2){
+        console.info("[CONTACT_PHONE_RECOVERY_LIMIT] "+JSON.stringify({
+          remaining_retries:phoneRetryBudget.remaining,remaining_calls:remainingCalls,
+          remaining_cost_usd:remainingCost,remaining_ms:deadlineRemaining(stage11DeadlineAt)
+        }));break;
+      }
+      const id=checkpointRowId(row),first=primaryResults.get(id);
+      phoneRetryIds.add(id);phoneRetryBudget.remaining--;
+      try{
+        const recovered=await searchMissingPhoneWithWeb({client,row,region,deadlineAt:stage11DeadlineAt,previous:first});
+        const merged=mergeRecoveredPhoneResult(first,recovered);
+        if(merged!==first){
+          primaryResults.set(id,merged);
+          if(merged.phones?.length)phoneRetryRecovered++;
+        }
+      }catch(error){
+        if(jobSignal?.aborted||error?.message==="JOB_CANCELLED")throw error;
+        if(isOpenAIBillingStop(error)){
+          phoneRetryIds.delete(id);phoneRetryBudget.remaining++;
+          try{await contactCheckpointBatcher.request({force:true});}
+          catch(saveError){error.checkpointFlushFailed=true;}
+          throw error;
+        }
+        console.warn("[CONTACT_PHONE_RECOVERY_DEFER] "+JSON.stringify({
+          id,budget_stop:isWebBudgetStop(error)}));
+        if(isWebBudgetStop(error)){
+          phoneRetryIds.delete(id);phoneRetryBudget.remaining++;
+          await contactCheckpointBatcher.request({force:true});
+          break;
+        }
+      }
+      await contactCheckpointBatcher.request({force:true});
+      if(pauseRequested("contacts")){
+        await memorySafePoint();
+        throw Error("MEMORY_PAUSE_NOT_COMMITTED");
+      }
     }
-  }
-  // Only after primary phone work, its bounded omission recovery and
-  // targeted retries, spend any remaining contact budget on other gaps.
-  await runContactGroups(otherGroups);
-  if(pauseRequested("contacts")){
-    await contactCheckpointBatcher.request({force:true});
-    await memorySafePoint();
-    throw Error("MEMORY_PAUSE_NOT_COMMITTED");
-  }
+  };
+  // Complete A/B phone recovery before spending the rest on lower grades.
+  // Both cohorts share the same durable omission and individual retry quotas.
+  await runPriorityContactSchedule({
+    priorityPhoneGroups,phoneGroups,otherGroups,priorityPhoneRows,remainingPhoneRows,
+    holdPrimaryRecovery,releaseRecoveryHold,runContactGroups,runContactGapRecovery,
+    contactSafePoint,clearHold:()=>{delete contactWebBudget.contactStageHold;}
+  });
   console.log("[CONTACT_BATCH_EFFICIENCY] " + JSON.stringify({
     batch_model_calls: contactBatchCalls,
     batch_matched_companies: contactBatchMatched,
@@ -9093,7 +9155,7 @@ ${JSON.stringify(gaps)}
     omission_recheck_batches: omissionRecheckModelCalls,
     omission_recheck_researched: omissionRecheckResearched,
     phone_retries: Math.max(previousPhoneRetries,CONTACT_BATCH_SETTINGS.phoneRetries-phoneRetryBudget.remaining),
-    phone_recovery_candidates:phoneRecovery.length,phone_recovery_results:phoneRetryRecovered,
+    phone_recovery_candidates:phoneRecoveryCandidates,phone_recovery_results:phoneRetryRecovered,
     companies_deferred: contactUnsearched.size,
     budget_deferred: contactBudgetDeferred,
     recheck_budget_stopped: omissionRecheckBudgetStopped
