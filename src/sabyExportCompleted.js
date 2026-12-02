@@ -10,6 +10,7 @@ import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
 import {readSabyResumeFile} from "./sabyExportResume.js";
 import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
+import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal} from "./sabyExportSingleVisit.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -27,15 +28,23 @@ export function auditCompletedSabyExports(root){
     if(!fs.existsSync(ledgerPath)){
       // Legacy attempts before any reservation cannot have clicked Save.
       // Refuse to ignore a partial durable review/evidence write.
-      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-|rejected-)/.test(n)),
+      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-|rejected-|inline-repair-)/.test(n)),
         "PRIOR_ORPHAN_ARTIFACT");
       continue;
     }
     const ledger=createSabyExportQueue({snapshot:load(ledgerPath),maxPending:1,persist:async()=>{}}).snapshot();
-    const run=load(path.join(dir,"run.json")),report=load(path.join(dir,"report.json"));
-    // Until a dedicated inline manifest validator has been accepted,
-    // require explicit reconciliation before planning another cohort.
-    // Do not ignore a new strategy or its durable sidecars.
+    const run=load(path.join(dir,"run.json"));
+    if(run.strategy===SABY_SINGLE_VISIT){
+      const x=loadSabySingleVisitJournal(dir,path.join(root,"pilot-"+entry.name.slice(7)+".json"),{requireComplete:true});
+      for(const inn of x.run.companies){need(!excluded.has(inn),"PRIOR_DUPLICATE_OWNER");excluded.add(inn);}
+      for(const t of x.ledger.items){need(!receiptKeys.has(t.receipt_key),"PRIOR_DUPLICATE_RECEIPT");receiptKeys.add(t.receipt_key);}
+      const parsed=x.ledger.items.filter(t=>t.state==="parsed").length;
+      runs.push({run:entry.name,companies:x.run.companies.length,parsed,review:x.deferred.length,
+        fallback:x.ledger.items.length-parsed,strategy:SABY_SINGLE_VISIT});
+      continue;
+    }
+    const report=load(path.join(dir,"report.json"));
+    // Legacy v1 never had a complete journal contract.
     need(run.strategy!=="single_visit_gaps_v1","INLINE_RECONCILIATION_REQUIRED");
     const ids=run.companies,items=ledger.items;
     need(run.version===1&&report.version===1&&run.commit===(report.origin_commit??report.commit)&&

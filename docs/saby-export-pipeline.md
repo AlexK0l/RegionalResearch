@@ -959,3 +959,32 @@ work is not yet a live test. The next comparison needs to account
 for actual source availability and the 13 unresolved legal/search
 cases; the existing raw all-fields-present counter is not by itself
 a valid regression criterion.
+
+### Resumable single-visit journal v2 (offline acceptance required)
+
+The new opt-in strategy is single_visit_gaps_v2; v1 is deliberately not
+silently migrated. A separate read-only validator reconstructs the fixed
+30-company plan, exact ordered prefix of terminal receipts and durable
+local reviews, observation/comparison/vehicle/supplement hashes, rejected
+file diagnostics and every merged same-visit row. A fully terminal
+receipt with an interrupted final supplement is reconstructed from its
+accepted XLSX projection only, as same_visit_interrupted (or not_needed
+when no gap existed); it never authorizes another Save or claims fresh
+card evidence. All earlier partial or orphan artifacts, unresolved
+receipts, service-limit stops, inconsistent reports and altered hashes
+block continuation. The runner archives the previous report and removes
+the old report pointer before appending new work. A crash without a
+report loses timing completeness and can never produce a speed claim.
+Use --resume-single-visit=RUN_STAMP on the same isolated experiment,
+never --single-visit-batch with a new stamp to bypass reconciliation.
+
+Explicitly disabled Fleet plus no prior positive/zero truck evidence,
+no prior inventory and no positive live count/rows can skip active
+fleet traversal in v2. This stays unknown with an explicit
+fleet_section_unavailable finding, never zero or accepted full inventory.
+Any contradiction restores the normal gap collection. Legacy projections
+retain their original interpretation. Completion of diagnostic accounting
+(including local reviews and terminal rejected files) is distinct from
+quality and speed acceptance. The old paired benchmark cannot claim
+acceptance from v2; a separate matched protocol is still required.
+No production config, dependency, SQLite or backup-187 branch change.

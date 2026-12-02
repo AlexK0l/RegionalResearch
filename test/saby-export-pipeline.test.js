@@ -426,3 +426,19 @@ test("failed same-visit supplement preserves exact parsed receipt and prevents a
   await assert.rejects(runSabyExportPipeline({...h.opts,afterTerminal:async()=>{}}),/INLINE_CONFIG/);
   await assert.rejects(runSabyExportPipeline({...h.opts,maxPending:1,snapshot:out.ledger,afterTerminal:async()=>{}}),/INLINE_CONFIG/);
 });
+
+test("explicit validated-terminal continuation never reopens or submits earlier receipts",async()=>{
+  const h=harness();
+  const first=await runSabyExportPipeline({...h.opts,companies:companies.slice(0,1),maxPending:1,
+    afterTerminal:async()=>{}});
+  const resumed=harness(),called=[];
+  const out=await runSabyExportPipeline({...resumed.opts,maxPending:1,snapshot:first.ledger,
+    resumeTerminalSnapshot:true,afterTerminal:async t=>called.push(t.owner.inn)});
+  assert.equal(out.stopped,null);
+  assert.deepEqual(called,companies.slice(1).map(r=>r.inn));
+  assert.ok(!resumed.calls.includes("open:"+companies[0].inn));
+  assert.equal(resumed.calls.filter(x=>x.startsWith("submit:")).length,2);
+  const bad=structuredClone(first.ledger);bad.items[0].state="ready";delete bad.items[0].file_sha256;
+  await assert.rejects(runSabyExportPipeline({...resumed.opts,maxPending:1,snapshot:bad,
+    resumeTerminalSnapshot:true,afterTerminal:async()=>{}}),/INLINE_RESUME_RECEIPT/);
+});

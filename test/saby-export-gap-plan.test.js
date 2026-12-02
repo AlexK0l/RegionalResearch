@@ -132,3 +132,17 @@ test("handoff audit reconstructs previous rows, selects missing KPP only, reject
     put("row-1000000000.json",{});assert.throws(()=>auditSabyGapHandoff(args),/ROW_SET/);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("availability-aware disabled fleet with no independent evidence skips traversal but is not zero",()=>{
+  const ref={...reference,trucks:{count:null},fleet:{count:null,groups:[]}};
+  const disabled={...complete,fleet:unknownFleet,exported_rows:0,live_positive_total:null,fleet_section_unavailable:true};
+  const gaps=planSabyExportGaps(disabled,ref);
+  assert.equal(gaps.trucks,false);
+  const merged=mergeSabyExportGapEvidence({candidate:disabled,reference:ref,row,expectedOwner:owner,gaps,repairStatus:"not_needed"});
+  assert.equal(merged.fresh.fleet.truck_count,null);
+  assert.equal(merged.fresh.fleet.full_inventory,false);
+  assert.ok(merged.issues.includes("fleet_section_unavailable"));
+  assert.equal(planSabyExportGaps(disabled,reference).trucks,true);
+  assert.equal(planSabyExportGaps({...disabled,live_positive_total:1},ref).trucks,true);
+  assert.equal(planSabyExportGaps({...disabled,fleet_section_unavailable:false},ref).trucks,true);
+});

@@ -39,7 +39,7 @@ async function checked(){
     await fs.realpath(base)===base,"PATH");
   const p=readSabyResumeFile(planPath),plan=validateSabyExportPilot(p.value);
   const run=readSabyResumeFile(path.join(candidate,"run.json")).value,reportFile=readSabyResumeFile(path.join(candidate,"report.json")),report=reportFile.value;
-  need(run.strategy!=="single_visit_gaps_v1"&&report.strategy!=="single_visit_gaps_v1","INLINE_NOT_PAIRED_ACCEPTANCE");
+  need(![run.strategy,report.strategy].some(x=>["single_visit_gaps_v1","single_visit_gaps_v2"].includes(x)),"INLINE_NOT_PAIRED_ACCEPTANCE");
   let ledger;
   if(report.stopped===null){
     auditCompletedSabyExports(root);

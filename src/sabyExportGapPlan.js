@@ -41,12 +41,20 @@ export function planSabyExportGaps(candidate,reference){
   if(revenue)reasons.push("annual_revenue_missing");
   if(employees)reasons.push("employees_missing_or_conflicting");
   const f=candidate.fleet;
-  const trucks=!f.full_inventory||reference.trucks.count!==null&&
+  // A positively disabled Fleet control is not zero inventory. In the
+  // opt-in availability-aware projection only, avoid futile active
+  // traversal when neither live nor prior evidence indicates a fleet.
+  // Previously verified positive/zero truck evidence still gets checked.
+  const unavailable=candidate.fleet_section_unavailable===true&&candidate.exported_rows===0&&
+    (candidate.live_positive_total===null||candidate.live_positive_total===0)&&
+    f.index_total===null&&f.truck_count===null&&reference.trucks.count===null&&
+    reference.fleet.count===null&&reference.fleet.groups.length===0;
+  const trucks=!unavailable&&(!f.full_inventory||reference.trucks.count!==null&&
     (f.truck_count!==reference.trucks.count||reference.trucks.count>0&&
       f.truck_model_sha256!==reference.trucks.model_year_sha256)||
     groupLoss(reference.fleet.groups,f.groups)>0||
     reference.fleet.count!==null&&reference.fleet.count!==f.index_total||
-    candidate.live_positive_total>0&&candidate.live_positive_total!==candidate.exported_rows;
+    candidate.live_positive_total>0&&candidate.live_positive_total!==candidate.exported_rows);
   if(trucks)reasons.push("fleet_missing_or_unreconciled");
   return {contacts,financials:revenue||employees,trucks,revenue,employees,reasons};
 }
@@ -117,6 +125,8 @@ export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,r
   if(revenue===null)issues.push("annual_revenue_unknown");
   if(staff===null)issues.push("employees_unknown");
   if(!fleet?.full_inventory)issues.push("full_fleet_unverified");
+  if(x?.fleet_section_unavailable===true&&!gaps.trucks&&!fleet?.full_inventory)
+    issues.push("fleet_section_unavailable");
   if(reference.trucks.count!==null&&
     (fleet?.truck_count!==reference.trucks.count||reference.trucks.count>0&&fleet?.truck_model_sha256!==reference.trucks.model_year_sha256))
     issues.push("prior_trucks_unresolved_or_changed");

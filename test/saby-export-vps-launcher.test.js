@@ -19,6 +19,7 @@ test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   assert.match(help.stdout,/--gap-repair=RUN_STAMP/);
   assert.match(help.stdout,/--gap-repair-owner=RUN_STAMP/);
   assert.match(help.stdout,/--single-visit-batch=RUN_STAMP/);
+  assert.match(help.stdout,/--resume-single-visit=RUN_STAMP/);
 });
 
 test("single acceptance suite has valid Bash syntax, nonmutating help and explicit 30-company scope",

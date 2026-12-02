@@ -18,7 +18,7 @@ export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
-  maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,afterTerminal=null,
+  maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,afterTerminal=null,resumeTerminalSnapshot=false,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -29,14 +29,20 @@ export async function runSabyExportPipeline({
   // Concrete serial adapter is intentionally capped independently of
   // the generic experimental two-slot scheduler.
   need(adapter.maxPending===undefined||(Number.isInteger(adapter.maxPending)&&maxPending<=adapter.maxPending),"ADAPTER_CAPACITY");
-  // A post-terminal same-card continuation cannot safely be combined
-  // with multiple pending exports, old receipts, or resumed runs.
-  need(afterTerminal===null||typeof afterTerminal==="function"&&maxPending===1&&
-    snapshot===null&&!recoverDownload&&operatorRecovery===null,"INLINE_CONFIG");
+  // A resumed same-visit pilot may continue only after the external
+  // journal validator has checked every terminal receipt and sidecar.
+  // Never poll/download an old receipt through the same-card callback.
+  need(typeof resumeTerminalSnapshot==="boolean"&&
+    (!resumeTerminalSnapshot||afterTerminal!==null&&snapshot!==null)&&
+    (afterTerminal===null||typeof afterTerminal==="function"&&maxPending===1&&
+      (snapshot===null||resumeTerminalSnapshot)&&!recoverDownload&&operatorRecovery===null),"INLINE_CONFIG");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
   need(plan.every(r=>r.inn.length===10&&r.name)&&
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
   const queue=createSabyExportQueue({snapshot,maxPending,persist:persistLedger});
+  need(!resumeTerminalSnapshot||queue.snapshot().items.every(t=>t.receipt_key&&
+    (t.state==="parsed"||t.state==="fallback"&&["parse_failed","file_mismatch"].includes(t.reason))),
+    "INLINE_RESUME_RECEIPT");
   need(queue.snapshot().items.every(t=>plan.some(r=>r.inn===t.owner.inn&&sabyNameMatches(r.name,t.owner.name))),"RESUME_PLAN");
   need(operatorRecovery===null||(
     recoverDownload===false&&maxPending===1&&queue.recoveryRequired()&&

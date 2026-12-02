@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -33,6 +33,7 @@ case "$#" in
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair=*) PILOT=1; REPAIR="${2#--gap-repair=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair-owner=*) PILOT=1; HANDOFF=1; REPAIR="${2#--gap-repair-owner=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
+      --resume-single-visit=*) PILOT=1; ISOLATED=1; INLINE=1; RESUME="${2#--resume-single-visit=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
@@ -187,9 +188,11 @@ elif [ -n "$BASELINE" ]; then
 elif [ -n "$RESUME" ]; then
   echo "=== VERIFY EXISTING PILOT AND DURABLE RECEIPTS ==="
   PLAN="$RUNROOT/pilot-$RESUME.json"
-  sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" \
-    --run="$OUT" --pilot="$PLAN"
+  CHECK_ARGS=(--run="$OUT" --pilot="$PLAN")
+  if [ "$INLINE" = 1 ]; then CHECK_ARGS+=(--inline); fi
+  sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" "${CHECK_ARGS[@]}"
   PILOT_ARGS=(--pilot-file="$PLAN" --resume-existing --resume-stamp="$STAMP")
+  if [ "$INLINE" = 1 ]; then PILOT_ARGS+=(--single-visit-gaps); fi
   if [ "$ISOLATED" = 1 ]; then
     echo "ISOLATED_PROFILE_OPT_IN_NORMAL_LOGIN"
     PILOT_ARGS+=(--isolated-profile)

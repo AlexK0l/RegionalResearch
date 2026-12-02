@@ -21,7 +21,9 @@ import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
-import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "../src/sabyExportGapPlan.js";
+import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
+import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
+  summarizeSabySingleVisit} from "../src/sabyExportSingleVisit.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -64,14 +66,15 @@ async function main(){
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile"),inline=has("single-visit-gaps");
-  need(!inline||!resuming&&isolated&&Boolean(pilotPath),"INLINE_OPT_IN");
+  need(!inline||isolated&&Boolean(pilotPath),"INLINE_OPT_IN");
   need(!isolated||resuming||Boolean(pilotPath),"ISOLATED_PROFILE_REQUIRES_PILOT");
   const manual=has("operator-confirm-existing"),operatorFile=arg("operator-file"),operatorSha=arg("operator-sha256");
-  need(manual?isolated&&resuming&&operatorFile&&operatorSha:!operatorFile&&!operatorSha,"OPERATOR_FILE_ARGS");
+  need(manual?!inline&&isolated&&resuming&&operatorFile&&operatorSha:!operatorFile&&!operatorSha,"OPERATOR_FILE_ARGS");
   let resume=null,pilot=null,pilotSha=null,operatorRecovery=null;
   if(resuming){
     need(pilotPath&&/^\d{9,12}$/.test(arg("resume-stamp")||""),"RESUME_ARGS");
-    resume=loadSabyExportResume(dest,pilotPath);
+    resume=inline?loadSabySingleVisitJournal(dest,pilotPath):loadSabyExportResume(dest,pilotPath);
+    need(!inline||!resume.complete,"INLINE_ALREADY_COMPLETE");
     pilot=resume.pilot;pilotSha=resume.pilotSha;
     need(resume.mode!=="continue_unsubmitted"||isolated&&!manual,"CONTINUATION_REQUIRES_ISOLATED");
     need(!manual||resume.mode==="recover_download","OPERATOR_FILE_ALREADY_RECONCILED");
@@ -84,6 +87,17 @@ async function main(){
         source:"operator_supplied",same_receipt_attested_by_operator:true}}:{}),
       original_hashes:resume.originalHashes,previous_report:resume.report,previous_ledger:resume.ledger
     },{exclusive:true});
+    if(inline){
+      // Archive before clearing an old report. After a later crash the
+      // journal is authoritative; never compare a stale report to new receipts.
+      if(resume.reportPresent){
+        need(readSabyResumeFile(path.join(dest,"report.json")).sha===resume.originalHashes.report,"INLINE_REPORT_CHANGED");
+        await fs.unlink(path.join(dest,"report.json"));
+        const d=await fs.open(dest,"r");try{await d.sync();}finally{await d.close();}
+      }
+      for(const row of resume.missingRows)
+        await atomicJson(dest,"inline-repair-"+row.ticket_id+".json",row,{exclusive:true});
+    }
   }else await fs.mkdir(dest,{mode:0o700});
   if(pilotPath&&!resuming){
     need(path.isAbsolute(pilotPath)&&path.dirname(await fs.realpath(pilotPath))===parent&&
@@ -99,13 +113,13 @@ async function main(){
   const supplements=new Map();
   const extended=pilot?.references.length===30;
   need(!inline||extended,"INLINE_PLAN");
-  const inlineRows=new Map();
+  const inlineRows=new Map([...(resume?.inlineRows||[]),...(resume?.missingRows||[])].map(r=>[r.inn,r]));
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
   if(!resume){
     await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,
       companies:samples.map(x=>x.inn),pilot_sha256:pilotSha,
-      ...(inline?{strategy:"single_visit_gaps_v1"}:{})},{exclusive:true});
+      ...(inline?{strategy:SABY_SINGLE_VISIT}:{})},{exclusive:true});
     // Even an entirely reviewed plan must have a durable empty ledger.
     // If preflight fails, this is a stopped report, not a completed run.
     await atomicJson(dest,"ledger.json",createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),{exclusive:true});
@@ -114,10 +128,12 @@ async function main(){
   // Keep the default production browser launch and policies unchanged.
   const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
   await fs.chmod(downloadsPath,0o700);
-  let result,isolatedProfile=null;
+  let result=inline&&resume&&resume.remaining.length===0?
+    {stopped:null,ledger:resume.ledger,review:resume.deferred,unprocessed:[]}:null,isolatedProfile=null;
   // A failed preflight has not touched any company. Preserve the prior
   // pre-reservation review/stop reason so continuation stays possible.
-  const blocked=()=>resume?({stopped:resume.mode==="continue_unsubmitted"?resume.report.stopped:"reconciliation_required",ledger:resume.ledger,
+  const blocked=()=>inline&&resume?({stopped:"preflight_failed",ledger:resume.ledger,
+    review:resume.deferred,unprocessed:resume.remaining}):resume?({stopped:resume.mode==="continue_unsubmitted"?resume.report.stopped:"reconciliation_required",ledger:resume.ledger,
     review:resume.report.review,unprocessed:resume.report.unprocessed}):({
     stopped:"preflight_failed",ledger:createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),
     review:[],unprocessed:samples.map(x=>x.inn)
@@ -126,7 +142,7 @@ async function main(){
     // This opt-in uses a newly created private profile for both the
     // pre-login control and authenticated export session. Never copy or
     // open the production profile in this mode.
-    if(isolated){
+    if(isolated&&!result){
       isolatedProfile=await fs.mkdtemp(path.join(dest,"isolated-profile-"));
       await fs.chmod(isolatedProfile,0o700);
       need(await fs.realpath(isolatedProfile)===isolatedProfile&&
@@ -201,7 +217,8 @@ async function main(){
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
       ...(inline?{afterTerminal:async(ticket,o)=>{
         const inn=ticket.owner.inn,reference=references.get(inn),row=structuredClone(sourceRows.get(inn));
-        const candidate=o?projectSabyExportAcceptance(o,ticket,summarizeSabyExportPilot(o,reference)):null;
+        const evidence=readSabySingleVisitTicket(dest,ticket),candidate=evidence.candidate;
+        need(Boolean(o)===Boolean(candidate),"INLINE_CANDIDATE");
         const gaps=planSabyExportGaps(candidate,reference);
         let card=null,repairStatus="not_needed";
         const began=performance.now();
@@ -211,6 +228,7 @@ async function main(){
           const current=await adapter.takeCompletedCard(ticket);
           repairStatus="same_visit_unavailable";
           if(current){
+            repairStatus="same_visit_attempted";
             if(gaps.revenue)row["Выручка последнего подтвержденного года"]="";
             else if(candidate?.revenue_rub!=null)row["Выручка последнего подтвержденного года"]=candidate.revenue_rub;
             if(gaps.employees)row["Численность"]="";
@@ -230,14 +248,12 @@ async function main(){
             }
           }
         }
-        const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:ticket.owner,gaps,repairStatus});
-        const entry={version:1,ticket_id:ticket.id,inn,receipt_key:ticket.receipt_key,terminal_state:ticket.state,
-          file_sha256:ticket.file_sha256??null,elapsed_ms:Math.round(performance.now()-began),...merged,
-          ...(card?{card_evidence:card}:{})};
+        const entry=makeSabySingleVisitRow({ticket,evidence,reference,row,planSha:pilotSha,card,repairStatus,
+          elapsedMs:Math.round(performance.now()-began)});
         await atomicJson(dest,"inline-repair-"+ticket.id+".json",entry,{exclusive:true});
         inlineRows.set(inn,entry);
-        log({stage:"inline_repair",inn,repair_status:repairStatus,card_verified:merged.card_verified,
-          elapsed_ms:entry.elapsed_ms,issues:merged.issues,new_save:false});
+        log({stage:"inline_repair",inn,repair_status:repairStatus,card_verified:entry.card_verified,
+          elapsed_ms:entry.elapsed_ms,issues:entry.issues,new_save:false});
       }}:{}),
       ...(extended?{beforeCompany:async()=>{
         if(attemptedCompanies++)await sleep(settings.delayMs);
@@ -276,7 +292,8 @@ async function main(){
           version:1,pilot_sha256:pilotSha,review,new_save:false
         },{exclusive:true})
       }:{}),
-      ...(resume?{snapshot:resume.ledger,recoverDownload:resume.mode==="recover_download"&&!manual}:{}),
+      ...(resume?{snapshot:resume.ledger,recoverDownload:resume.mode==="recover_download"&&!manual,
+        ...(inline?{resumeTerminalSnapshot:true}:{})}:{}),
       ...(manual?{operatorRecovery:{...operatorRecovery,prepare:async t=>{
         const c=await openCard({inn:t.owner.inn,name:t.owner.name},{recoveryTicket:t});
         need(c.owner.inn===t.owner.inn&&c.owner.kpp===t.owner.kpp&&c.owner.source_url===t.owner.source_url&&
@@ -319,7 +336,11 @@ async function main(){
             live_evidence:o.live_evidence,fleet:o.fleet
           },{exclusive:true});
           if(extended){
-            const comparison=projectSabyExportAcceptance(o,ticket,summary.quality);
+            const comparison=projectSabyExportAcceptance(o,ticket,summary.quality,{availabilityAware:inline});
+            if(inline){
+              summary.vehicle_evidence_sha256=readSabyResumeFile(path.join(dest,"vehicle-evidence-"+ticket.id+".json")).sha;
+              summary.supplement_sha256=readSabyResumeFile(path.join(dest,"supplement-"+ticket.id+".json")).sha;
+            }
             summary.comparison_sha256=createHash("sha256").update(JSON.stringify(comparison,null,2)+"\n").digest("hex");
             await atomicJson(dest,"comparison-"+ticket.id+".json",comparison,{exclusive:true});
           }
@@ -357,21 +378,22 @@ async function main(){
   const wall=Math.round(performance.now()-started);
   const report={version:1,commit:arg("expected-sha"),
     ...(resume?{origin_commit:resume.run.commit,previous_commit:resume.report.commit,
-      resume_count:(resume.report.resume_count||0)+1,cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{}),
+      resume_count:(resume.report.resume_count||0)+1,
+      ...(!inline?{cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{})}:{}),
+    ...(inline?{timing_complete:!resume||resume.report.timing_complete===true,
+      cumulative_wall_ms:!resume?wall:resume.report.timing_complete===true?resume.report.cumulative_wall_ms+wall:null}:{}),
     wall_ms:wall,profile_mode:isolated?"new_isolated":"existing",
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason,...(t.file_source?{file_source:t.file_source}:{})})),
     review:result.review,unprocessed:result.unprocessed,observations,events,
     ...(pilot?{candidate_fleet_comparisons:candidateFleetComparisons}:{}),
-    ...(inline?{strategy:"single_visit_gaps_v1",inline_repair:{
-      ...summarizeSabyExportGapRepair([...inlineRows.values()]),
-      planned_companies:samples.length,receipt_rows:inlineRows.size,
-      not_repaired:samples.filter(x=>!inlineRows.has(x.inn)).map(x=>x.inn),
-      complete:result.stopped===null&&inlineRows.size===samples.length,
-      acceptance_pass:false}}:{}),
+    ...(inline?{strategy:SABY_SINGLE_VISIT,inline_repair:summarizeSabySingleVisit({
+      ids:samples.map(x=>x.inn),ledger:result.ledger,review:result.review,unprocessed:result.unprocessed,
+      stopped:result.stopped,rows:[...inlineRows.values()]})}:{}),
     production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:!resume});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));
-  if(result.stopped||observations.length!==samples.length||result.ledger.items.some(t=>t.state!=="parsed"))process.exitCode=2;
+  if(inline?!report.inline_repair.complete:
+    result.stopped||observations.length!==samples.length||result.ledger.items.some(t=>t.state!=="parsed"))process.exitCode=2;
 }
 main().catch(e=>{console.error("[SABY_EXPORT_SMOKE_FAILED] "+
   (/^SABY_EXPORT_[A-Z_]+$/.test(e?.message||"")?e.message:"REDACTED_FAILURE"));process.exitCode=2;});
