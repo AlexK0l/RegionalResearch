@@ -988,3 +988,35 @@ retain their original interpretation. Completion of diagnostic accounting
 quality and speed acceptance. The old paired benchmark cannot claim
 acceptance from v2; a separate matched protocol is still required.
 No production config, dependency, SQLite or backup-187 branch change.
+
+### Matched one-visit acceptance and scoped identity correction
+
+The export browser retains SMOKE_ONLY=true and Stage12 disabled for
+isolated transfers. The full-card gap collector previously inherited that
+setting and therefore silently lost the full-category fleet tree opt-in.
+The isolated, authenticated callback derives its own full-category
+collection settings; it does not change process env or enable production
+Stage12. It uses no tail probe or screenshot.
+
+The registered-name alias path may already have established strict
+independent public/private legal identity. The export owner binder now
+rechecks that established name link against the unique own private
+markup title/INN and a fresh scoped labelled INN/KPP pair, without
+re-running the external verifier or accepting a new fuzzy alias. Same-
+visit handoff retains the established in-memory proof. A prior explicit
+KPP conflict cannot be erased by discarding a saved route. Safe owner
+diagnostics identify missing scope, missing KPP, ambiguous/mismatching
+requisites and prior KPP conflict and are tagged to the exact pilot INN.
+The XLSX identity parser remains strict.
+
+The single-visit suite selects one fixed new 30-company plan, runs the
+single-visit experiment, then the pinned 187 full-card baseline on the
+same ordered cohort. A read-only validator checks both runs before
+reporting final fresh phone/email hashes, exact annual revenue, employees,
+truck counts and model-year multiset, category inventories and wall time.
+A rejected workbook may contribute ONLY independently verified card
+fields; it is marked card_only, not a parsed export. Historical-only
+contacts never count as fresh. Conflicts and prior losses block quality.
+The speed target is still 5x AND quality must pass. Resumed or missing-
+timing candidates are diagnostic only. The suite retains a fixed stamp;
+no automatic new cohort/replay on rerun, no production deployment.

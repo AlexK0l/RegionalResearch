@@ -15,6 +15,8 @@ import {auditSabyGapHandoff} from "../src/sabyExportGapHandoff.js";
 import {validateSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {projectSaby187Acceptance,compareSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
+import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal} from "../src/sabyExportSingleVisit.js";
+import {compareSabySingleVisitAcceptance} from "../src/sabyExportSingleVisitAcceptance.js";
 const BASE="fcc849f05bfc4089fcdd4775ff34dd72041269e0";
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x),arg=x=>argv.find(v=>v.startsWith("--"+x+"="))?.slice(x.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_BENCHMARK_"+c);};
@@ -39,9 +41,18 @@ async function checked(){
     await fs.realpath(base)===base,"PATH");
   const p=readSabyResumeFile(planPath),plan=validateSabyExportPilot(p.value);
   const run=readSabyResumeFile(path.join(candidate,"run.json")).value,reportFile=readSabyResumeFile(path.join(candidate,"report.json")),report=reportFile.value;
-  need(![run.strategy,report.strategy].some(x=>["single_visit_gaps_v1","single_visit_gaps_v2"].includes(x)),"INLINE_NOT_PAIRED_ACCEPTANCE");
-  let ledger;
-  if(report.stopped===null){
+  const inline=run.strategy===SABY_SINGLE_VISIT;
+  need(run.strategy!=="single_visit_gaps_v1"&&report.strategy!=="single_visit_gaps_v1"&&
+    (!inline||!repair),"INLINE_NOT_PAIRED_ACCEPTANCE");
+  let ledger,journal=null;
+  if(inline){
+    journal=loadSabySingleVisitJournal(candidate,planPath,{requireComplete:true});
+    need(journal.report.timing_complete===true&&journal.report.resume_count===undefined&&
+      journal.report.wall_ms===journal.report.cumulative_wall_ms&&journal.report.wall_ms>0&&
+      journal.inlineRows.every(x=>x.repair_status!=="same_visit_interrupted"),"INLINE_NOT_UNINTERRUPTED");
+    auditCompletedSabyExports(root);
+    ledger=journal.ledger;
+  }else if(report.stopped===null){
     auditCompletedSabyExports(root);
     ledger=createSabyExportQueue({snapshot:readSabyResumeFile(path.join(candidate,"ledger.json")).value,maxPending:1,persist:async()=>{}}).snapshot();
   }else{
@@ -77,10 +88,29 @@ async function checked(){
   const prior=handoff?auditSabyGapHandoff({dir:path.join(root,"repair-"+stamp),plan,planSha:p.sha,
     exportReport:report,exportReportSha:reportFile.sha,exportLedgerSha:ledgerSha,candidates:rows,ledger}):null;
   return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report,report_sha256:reportFile.sha,
-    ledger_sha256:ledgerSha,ledger,repair,handoff,prior};
+    ledger_sha256:ledgerSha,ledger,repair,handoff,prior,journal};
 }
 async function main(){
   const p=await checked();
+  if(has("verify-existing")){
+    need(p.journal&&!p.repair,"VERIFY_EXISTING_SCOPE");
+    const r=readSabyResumeFile(path.join(p.out,"report.json")).value;
+    const ids=p.plan.references.map(x=>x.inn);
+    const files=(await fs.readdir(p.out)).filter(n=>n.startsWith("row-"));
+    const baseline=ids.filter(inn=>files.includes("row-"+inn+".json")).map(inn=>
+      readSabyResumeFile(path.join(p.out,"row-"+inn+".json")));
+    need(files.length===baseline.length&&Array.isArray(r.baseline_row_hashes)&&
+      JSON.stringify(r.baseline_row_hashes)===JSON.stringify(baseline.map(x=>({inn:x.value.inn,sha256:x.sha})))&&
+      r.base_commit===BASE&&r.candidate_commit===p.report.commit&&r.pilot_sha256===p.sha&&
+      r.candidate_report_sha256===p.report_sha256&&r.candidate_ledger_sha256===p.ledger_sha256&&
+      r.production_sqlite_writes===0&&r.openai_requests===0,"EXISTING_REPORT");
+    const compare=compareSabySingleVisitAcceptance({journal:p.journal,baseline:baseline.map(x=>x.value),
+      candidates:p.rows,baselineMs:r.baseline_ms,baselineComplete:r.stopped===null&&baseline.length===ids.length});
+    need(Object.keys(compare).every(k=>JSON.stringify(compare[k])===JSON.stringify(r[k])),"EXISTING_COMPARISON");
+    emit("SABY_EXPORT_MATCHED_ACCEPTANCE",r);
+    if(!r.acceptance_pass)process.exitCode=2;
+    return;
+  }
   if(has("verify-only")){
     const needs=p.handoff?p.prior.retry.length:p.repair?p.plan.references.filter(r=>planSabyExportGaps(p.rows.find(x=>x.inn===r.inn)||null,r).reasons.length).length:null;
     emit(p.repair?"SABY_EXPORT_GAP_PLAN":"SABY_EXPORT_BENCHMARK_PLAN",{companies:30,plan_sha256:p.sha,base:BASE,
@@ -207,10 +237,14 @@ async function main(){
     if(!report.complete)process.exitCode=2;
     return;
   }
-  const compare=compareSabyExportAcceptance({ids:p.plan.references.map(r=>r.inn),baseline:rows,candidate:p.rows,
-    baselineMs:wall,candidateMs:p.report.cumulative_wall_ms??p.report.wall_ms,
-    baselineComplete:stopped===null&&rows.length===30,candidateComplete:p.report.stopped===null});
+  const compare=p.journal?compareSabySingleVisitAcceptance({journal:p.journal,baseline:rows,
+    candidates:p.rows,baselineMs:wall,baselineComplete:stopped===null&&rows.length===30}):
+    compareSabyExportAcceptance({ids:p.plan.references.map(r=>r.inn),baseline:rows,candidate:p.rows,
+      baselineMs:wall,candidateMs:p.report.cumulative_wall_ms??p.report.wall_ms,
+      baselineComplete:stopped===null&&rows.length===30,candidateComplete:p.report.stopped===null});
   const report={...compare,base_commit:BASE,candidate_commit:p.report.commit,pilot_sha256:p.sha,
+    ...(p.journal?{candidate_report_sha256:p.report_sha256,candidate_ledger_sha256:p.ledger_sha256,
+      baseline_row_hashes:rows.map(r=>({inn:r.inn,sha256:readSabyResumeFile(path.join(p.out,"row-"+r.inn+".json")).sha}))}:{}),
     stopped,production_sqlite_writes:0,openai_requests:0};
   await writePrivate(p.out,"report.json",report);
   emit("SABY_EXPORT_MATCHED_ACCEPTANCE",report);

@@ -30,3 +30,10 @@ test("single acceptance suite has valid Bash syntax, nonmutating help and explic
   const invalid=spawnSync("bash",[suite,"invalid","--resume=invalid"],{encoding:"utf8",timeout:10000});
   assert.notEqual(invalid.status,0);
 });
+
+test("single-visit matched suite has valid syntax and nonmutating help", {skip:process.platform==="win32"},()=>{
+  const single=fileURLToPath(new URL("../scripts/saby-export-vps-single-visit-suite.sh",import.meta.url));
+  assert.equal(spawnSync("bash",["-n",single],{encoding:"utf8",timeout:10000}).status,0);
+  const h=spawnSync("bash",[single,"--help"],{encoding:"utf8",timeout:10000});
+  assert.equal(h.status,0,h.stderr);assert.match(h.stdout,/30-company/);assert.match(h.stdout,/187/);
+});

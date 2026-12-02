@@ -89,7 +89,7 @@ function validRow(r){
     Array.isArray(r.fleet.categories)&&Array.isArray(r.fleet.groups)&&
     r.fleet.groups.every(g=>hex(g.model_year_sha256)&&integer(g.count)>0);
 }
-export function compareSabyExportAcceptance({ids,baseline,candidate,baselineMs,candidateMs,baselineComplete,candidateComplete}={}){
+export function compareSabyExportAcceptance({ids,baseline,candidate,baselineMs,candidateMs,baselineComplete,candidateComplete,singleVisit=false}={}){
   need(Array.isArray(ids)&&ids.length>=2&&ids.length<=30&&new Set(ids).size===ids.length&&
     ids.every(x=>/^\d{10}$/.test(x))&&Number.isSafeInteger(baselineMs)&&baselineMs>0&&
     Number.isSafeInteger(candidateMs)&&candidateMs>0&&typeof baselineComplete==="boolean"&&typeof candidateComplete==="boolean","CONFIG");
@@ -136,7 +136,8 @@ export function compareSabyExportAcceptance({ids,baseline,candidate,baselineMs,c
     if(prior?.unresolved_groups>0||prior?.changed_groups>0)issues.push("prior_verified_groups_unresolved");
     if(["unavailable","changed"].includes(prior?.truck_count)||["unavailable","changed"].includes(prior?.truck_models))
       issues.push("prior_verified_trucks_unresolved");
-    if(c.file_source!=="automated")issues.push("not_automated");
+    if(c.file_source!=="automated"&&!(singleVisit&&c.file_source==="card_only"))issues.push("not_automated");
+    if(singleVisit)for(const issue of c.single_visit_issues||[])if(!issues.includes(issue))issues.push(issue);
     return {inn,baseline:"verified",candidate:"verified",issues,lost_phones,lost_emails,
       added_phones:c.phones.filter(x=>!b.phones.includes(x)).length,
       added_emails:c.emails.filter(x=>!b.emails.includes(x)).length};
