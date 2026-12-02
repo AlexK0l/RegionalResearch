@@ -151,6 +151,12 @@ export function summarizeSabyExportPilot(o,r){
   const changed=oldGroups.filter(x=>verifiedGroups.some(y=>y.category===x.category&&
     (x.count!==y.count||x.model_year_sha256!==y.model_year_sha256)));
   const total=o.live_evidence?.index?.count??null;
+  const navTotal=navigationTotal(o.live_evidence);
+  const navComparison=navTotal===null?"unavailable":
+    o.live_evidence?.phase==="after_original_submission"?"not_contemporaneous":
+    o.fleet.sheet_status!=="visible"?"selection_conflict":
+    !["exported","index_reconciled","index_reconciled_partial"].includes(o.fleet.status)?"invalid_export":
+    comparison(navTotal,o.fleet.exported_rows);
   const fleetCount=r.fleet.count===null?"no_reference":total===null?"unavailable":comparison(r.fleet.count,total);
   const oldTrucks=r.trucks?.count??null;
   const liveTrucks=total===null?null:(o.live_evidence.index.categories||[]).find(g=>g.category==="Грузовые")?.count??0;
@@ -167,7 +173,8 @@ export function summarizeSabyExportPilot(o,r){
     employee_source_conflict:actualStaff!==null&&fin?.employees!=null&&actualStaff!==fin.employees,
     fleet:{status:o.fleet.status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows,
       year_rows:o.fleet.year_rows,live_index_total:total,
-      navigation_total:navigationTotal(o.live_evidence),groups,prior_status:r.fleet.status,
+      navigation_total:navTotal,navigation_row_comparison:navComparison,
+      groups,prior_status:r.fleet.status,
       prior_total:r.fleet.count,prior_count_comparison:fleetCount,
       prior_verified_groups:oldGroups.length,unresolved_prior_groups:unresolved.length,
       changed_prior_groups:changed.length,verified_groups:verifiedGroups.length,

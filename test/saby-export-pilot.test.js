@@ -286,3 +286,27 @@ test("raw historical truck comparison remains candidate-only even when counts an
   assert.equal(compareSabyExportCandidateFleet(fleet,ref).candidate_truck_rows,null);
   assert.equal(compareSabyExportCandidateFleet({status:"unknown",exported_rows:0,groups:[]},ref).truck_count_comparison,"unavailable");
 });
+
+test("stable passive navigation count can match export rows without proving full inventory",()=>{
+  const inn="7707083893";
+  const o={identity:{inn},contacts:{phones:[],emails:[]},financials:{employees:null},
+    fleet:{status:"exported",sheet_status:"visible",exported_rows:1,model_rows:1,year_rows:1,
+      groups:[{category:"Грузовые",count:1,model_rows:1,year_rows:1}],inventory:null,partial:null},
+    live_evidence:{index:null,navigation_total:1,financials:null}};
+  const r={inn,phones:[],emails:[],employees:null,revenue:null,trucks:{count:1},
+    fleet:{status:"unknown",count:null,groups:[]}};
+  const s=()=>summarizeSabyExportPilot(o,r).fleet;
+  assert.equal(s().navigation_row_comparison,"match");
+  assert.equal(s().live_index_total,null);
+  assert.equal(s().live_truck_count,null);
+  assert.equal(s().full_inventory_verified,false);
+  o.live_evidence.navigation_total=2;
+  assert.equal(s().navigation_row_comparison,"changed");
+  o.live_evidence.phase="after_original_submission";
+  assert.equal(s().navigation_row_comparison,"not_contemporaneous");
+  delete o.live_evidence.phase;
+  o.fleet.sheet_status="hidden";
+  assert.equal(s().navigation_row_comparison,"selection_conflict");
+  o.fleet.sheet_status="visible";o.fleet.status="duplicate_vehicle_id";
+  assert.equal(s().navigation_row_comparison,"invalid_export");
+});

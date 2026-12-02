@@ -680,3 +680,36 @@ not yet validated against the live export pilot. In the report, compute
 candidate-only historical truck/total comparisons from all previously
 persisted raw model/year evidence, without rereading an XLSX, reordering
 the plan, promoting unverified data or modifying prior observations.
+
+## Dec 2: successful local deferral; remove route-changing optional scroll
+
+The 087267e VPS run passed 79/79 targeted tests. Company 1000012456
+again lacked legal-name proof; the explicit company-local deferral
+was durably recorded and the runner advanced. The next company
+1001236956 verified its saved card and both annual financial fields.
+Its independent navigation counter showed exactly 1 vehicle. The
+optional fleet-heading scroll then triggered OWNER_CHANGED before
+reservation; no new Save/download occurred. The five existing parsed
+tickets and deferred review survived; one reviewed unsubmitted company
+and one unprocessed company remain. Production 187 restored, zero
+SQLite writes and OpenAI requests. Candidate comparisons now show
+2 vs 2 and 3 vs 3 prior truck rows for the two positive references;
+the latter also matches the model/year multiset, the former has an
+unknown model. This does not yet prove an independent category index.
+
+Remove the extra fleet-heading recovery entirely from the export
+supplement. Retain one early exact passive summary scan, normal annual
+finance and strict exact owner proof. If the summary is missing,
+perform one passive nav-counter read; only on a positive count,
+read the exact category summary once, then independently read the
+counter again. Verify ownership and exact route throughout. Conflicting
+or disappearing counters/categories are inconclusive; stable count
+without categories remains count-only. No scrolling, clicking or
+opening of the fleet drawer, no route guard relaxation. Report
+contemporaneous navigation-to-XLSX row comparison separately from
+full inventory; do not reinterpret a historical/post-submit count
+as contemporaneous or an empty/hidden sheet as verified zero.
+This intentionally prioritizes finishing the two remaining companies
+without further speculative UI actions. Positive full-category
+coverage still requires its own live acceptance; do not deploy
+the pilot or claim the requested speed/quality target is met.

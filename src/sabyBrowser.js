@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
 import {requireSabyExportOwnerProof} from "./sabyExportOwnerRecovery.js";
-import {recoverSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
+import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -982,17 +982,13 @@ export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visib
   const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
   await guard("before_index");
   const start=performance.now();
-  let index=null,navigation_total=null;
-  const readIndex=async attempt=>{
-    if(!same())throw Error("SABY_EXPORT_OWNER_CHANGED");
-    const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt,...d})});
-    if(s)index={count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))};
-  };
-  for(let n=0;n<(visibleOnly?1:3)&&!index;n++){
-    await readIndex(n+1);
-    if(!index&&!visibleOnly&&n<2)await delay(350);
-  }
+  // One early passive scan, not three identical waits on an unmounted
+  // widget. The existing summary validator independently reconciles
+  // the exact visible navigation total and categories.
+  const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt:1,...d})});
   await guard("after_index");
+  let index=s?{count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))}:null;
+  let navigation_total=index?.count??null;
   onEvent({stage:"export_live_index",status:index?"observed":"unknown",
     count:index?.count??null,elapsed_ms:Math.round(performance.now()-start)});
   const financeStart=performance.now();
@@ -1003,18 +999,16 @@ export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visib
   onEvent({stage:"export_live_finance",revenue_verified:financials?.revenue_rub!=null,
     employees_verified:financials?.employees!=null,mode:visibleOnly?"visible_only_recovery":"full",
     elapsed_ms:Math.round(performance.now()-financeStart)});
-  // Finance's existing bounded scroll can mount a previously absent
-  // summary. One read only; no extra scrolling/drawer action.
-  if(!index&&!visibleOnly){
-    await readIndex(4);
-    await guard("after_finance_index");
-    onEvent({stage:"export_live_index_after_finance",status:index?"observed":"unknown",count:index?.count??null});
+  if(!index){
+    // Finance has completed and exact ownership is still positively
+    // verified. The optional fleet supplement is now PASSIVE ONLY.
+    // 087267e proved additional heading scrolling can change the route;
+    // never trade a valid card/export for that optional UI operation.
+    const passive=await readSabyExportFleetIndex(page,{route,
+      verifyOwner:async()=>{await guard("fleet_index_passive");return true;},onEvent});
+    index=passive.index;navigation_total=passive.navigation_total;
   }
-  if(!index&&!visibleOnly){
-    const recovery=await recoverSabyExportFleetIndex(page,{route,
-      verifyOwner:async()=>{await guard("fleet_index_recovery");return true;},onEvent});
-    index=recovery.index;navigation_total=recovery.navigation_total;
-  }
+  await guard("before_export_evidence");
   return {owner:structuredClone(card.owner),index,navigation_total,financials,observed_at:new Date().toISOString(),
     mode:visibleOnly?"visible_only_recovery":"full"};
 }
