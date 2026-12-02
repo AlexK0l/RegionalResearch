@@ -38,6 +38,18 @@ function serialCost(journal){
   const prep=totals.prepare,save=totals.save_to_ready;
   if(prep.count!==journal.ledger.items.length||save.count!==prep.count||!prep.count)return null;
   const serialMs=prep.total_ms+save.total_ms,mean=serialMs/prep.count;
+  // In a size-timed run, each stage must belong to exactly one actual
+  // reserved owner, and the two operations must fit inside that owner's
+  // disjoint work interval. Old untimed logs only support aggregate
+  // arithmetic, never a per-owner or parallel scheduling claim.
+  if(journal.pilot?.cohort.size_policy==="known_fleet_size_strata_v1"){
+    const times=readSabySizeCompanyIntervals(journal);
+    for(const t of journal.ledger.items){
+      const p=rows.filter(e=>e.stage==="prepare"&&e.inn===t.owner.inn);
+      const s=rows.filter(e=>e.stage==="save_to_ready"&&e.inn===t.owner.inn);
+      if(p.length!==1||s.length!==1||p[0].elapsed_ms+s[0].elapsed_ms>times.get(t.owner.inn))return null;
+    }
+  }
   if(mean<=0||serialMs>journal.report.wall_ms)return null;
   const target=7*3600000/5;
   return {scope:"measured_serial_prep_and_generation_only",
@@ -116,7 +128,7 @@ export function auditSabyRegionalRouting({journal,baseline,candidates,comparison
       for(const key of r.phones){
         if(!claims.has(key))claims.set(key,new Set());
         claims.get(key).add(x.inn);
-        if([...oldClaims.get(key)||[]].some(inn=>inn!==x.inn))conflicts.add(key);
+        if([...(oldClaims.get(key)||[])].some(inn=>inn!==x.inn))conflicts.add(key);
       }
     }
     report.shared_fresh_phone_hashes=[...claims.values()].filter(x=>x.size>1).length;
