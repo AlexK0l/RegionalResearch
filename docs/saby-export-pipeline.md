@@ -1061,3 +1061,19 @@ New inline timing distinguishes contact, finance, readiness and fleet
 collection. Finance remains independently verified. Concurrent browser
 actions or multiple pending requests are not enabled. The full-card
 187 branch, existing production configuration and database are untouched.
+
+### Bounded early REVIEW for a demonstrably settled no-row search
+
+The matched pilot had six search_zero_unconfirmed outcomes with the
+global busy indicator already visible before submission and all
+observed exact-INN requests completed. For a new isolated Excel pilot
+ONLY, and only without a trusted saved-card hint, the search may end
+its original 18-second poll early after at least 10 seconds, at least
+three fresh exact-input/no-row observations, and 2.5 seconds of
+unchanged fully idle observed HTTP traffic. Any candidate, query/route
+change, new traffic, service error, uncertain transport, WebSocket
+dispatch or a stale gap resets the watch. The existing final two
+DOM samples and candidate rescan still run. The outcome remains
+search_zero_unconfirmed (review), never confirmed absence. This is
+not enabled for the production or baseline collector. Matched quality
+acceptance must detect any late-candidate regression before rollout.

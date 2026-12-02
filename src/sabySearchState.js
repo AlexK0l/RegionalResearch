@@ -100,3 +100,32 @@ export function isUnconfirmedSabyZeroResult(first,last,{
     first?.explicitEmpty!==true&&last?.explicitEmpty!==true&&
     first?.serviceError!==true&&last?.serviceError!==true;
 }
+
+// Experimental zero-row watch for the isolated XLSX pilot only.
+// It never proves absence. End the expensive poll window early only
+// after three fresh no-row readings spanning 2.5 seconds of positively
+// completed, unchanged and completely idle exact-INN HTTP traffic.
+// A previously busy global indicator is not itself a search stall.
+export function createSabySettledZeroWatch(){
+  let since=null,signature=null,reads=0,previousAt=null;
+  const reset=()=>{since=null;signature=null;reads=0;previousAt=null;};
+  return {reset,observe({at,elapsedMs,before,state,selection,settled,traffic,onListRoute}={}){
+    const empty=Number.isSafeInteger(at)&&Number.isSafeInteger(elapsedMs)&&elapsedMs>=7000&&
+      before?.inputExact===false&&before.spinnerVisible===true&&!before.serviceError&&
+      state?.inputExact===true&&state.spinnerVisible===true&&!state.explicitEmpty&&!state.serviceError&&
+      selection?.reason==="not_found"&&selection.observed===0&&!selection.row&&
+      settled===true&&onListRoute===true&&
+      Number.isSafeInteger(traffic?.exact_inn_async_requests)&&traffic.exact_inn_async_requests>0&&
+      traffic.exact_inn_async_requests===traffic.exact_inn_successful_responses&&
+      Number.isSafeInteger(traffic.first_party_async_requests)&&traffic.first_party_async_requests>0&&
+      traffic.first_party_async_requests===traffic.async_responses&&
+      ["exact_inn_ws_frames","failed_requests","http_401","http_403","http_429","http_5xx"].every(k=>traffic[k]===0);
+    if(!empty){reset();return false;}
+    const current=JSON.stringify([traffic.exact_inn_async_requests,traffic.first_party_async_requests]);
+    if(signature!==current||previousAt===null||at<=previousAt||at-previousAt>2200){
+      reset();since=at;signature=current;
+    }
+    previousAt=at;reads++;
+    return elapsedMs>=10000&&reads>=3&&at-since>=2500;
+  }};
+}

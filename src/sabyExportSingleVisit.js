@@ -212,5 +212,5 @@ export function sabySingleVisitCollectionSettings(settings,{isolated,ready,scope
   need(isolated===true&&ready===true&&settings?.headless===false&&settings.publicIdentityFallback===true,
     "COLLECTION_SCOPE");
   return {...settings,fleetTreeProductionOptIn:true,fleetTailClickOptIn:false,
-    fleetScreenshotPath:"",scopedSearchEmpty:scopedEmpty===true};
+    fleetScreenshotPath:"",scopedSearchEmpty:scopedEmpty===true,exportSettledZeroDefer:true};
 }

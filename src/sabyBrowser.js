@@ -20,7 +20,7 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
-  isUnconfirmedSabyZeroResult} from "./sabySearchState.js";
+  isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
 import {verifySabyCard,sabyCardRoute,safeCardDiagnostic,
   classifySabyCardReviewCode} from "./sabyCard.js";
 import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
@@ -465,6 +465,12 @@ async function openCompany(page, row, settings, timing=null) {
   console.info("[SABY_SEARCH] "+submitted.method);
   let until=Date.now()+Math.min(18000,settings.timeoutMs);
   let submissionAt=Date.now(),transportRecoveryUsed=false;
+  // Do not abbreviate a search for a company with a trusted saved-card
+  // hint, or any production/legacy search. The experimental defer is a
+  // review result and must still pass the independent matched quality gate.
+  const zeroWatch=publicFallback&&settings.exportSettledZeroDefer===true&&
+    !savedSabyFinanceCardUrl(row)?createSabySettledZeroWatch():null;
+  let nextZeroProbe=0;
   let rows=[],selection="not_found",lastSelected=null,nameRecovered=false;
   async function candidates() {
     // For optional fallback retain branch rows for Node-side
@@ -548,6 +554,27 @@ async function openCompany(page, row, settings, timing=null) {
         }
       }
     }
+    if(zeroWatch){
+      const eligible=selected.reason==="not_found"&&selected.observed===0&&!selected.row&&
+        beforeSearch?.spinnerVisible===true&&beforeSearch.inputExact===false&&
+        transport?.hasIdleCompletedExactInnQuery()===true&&isListRoute();
+      if(!eligible)zeroWatch.reset();
+      else if(Date.now()-submissionAt>=7000&&Date.now()>=nextZeroProbe){
+        nextZeroProbe=Date.now()+650;
+        const state=await readSabySearchState(page,inn).catch(()=>null);
+        const at=Date.now();
+        if(zeroWatch.observe({at,elapsedMs:at-submissionAt,before:beforeSearch,state,
+          selection:selected,settled:transport?.hasIdleCompletedExactInnQuery()===true,
+          traffic:transport?.summary(),onListRoute:isListRoute()})){
+          // Keep the existing final two DOM samples + exact-candidate
+          // re-scan below. Do not mark the company empty or change the
+          // legal identity checks, submit again, or suppress service errors.
+          console.info("[SABY_SEARCH_SETTLED_ZERO] "+JSON.stringify({
+            status:"early_review_only",elapsed_ms:at-submissionAt}));
+          break;
+        }
+      }
+    }
     if(publicFallback&&shouldRecoverSilentSabySearch({
       route:sabyCardRoute(page.url()),reason:selected.reason,
       observed:Number(selected.observed||0),
@@ -591,6 +618,7 @@ async function openCompany(page, row, settings, timing=null) {
             {code:"search_input_failed"});
         console.info("[SABY_SEARCH] "+second.method+"_after_hydration_recovery");
         submissionAt=Date.now();
+        zeroWatch?.reset();nextZeroProbe=0;
         until=submissionAt+Math.min(18000,settings.timeoutMs);
         lastSelected=null;
         selection="not_found";
