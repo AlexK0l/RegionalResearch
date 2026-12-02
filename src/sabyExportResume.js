@@ -29,6 +29,7 @@ export function loadSabyExportResume(dir,pilotPath){
     path.basename(pilotPath)==="pilot-"+path.basename(dir).slice(7)+".json","PATH");
   const plan=readSabyResumeFile(pilotPath),pilot=validateSabyExportPilot(plan.value);
   const manifest=readSabyResumeFile(path.join(dir,"run.json"));
+  need(manifest.value.strategy!=="single_visit_gaps_v1","INLINE_RECONCILIATION_REQUIRED");
   const old=readSabyResumeFile(path.join(dir,"report.json"));
   const saved=readSabyResumeFile(path.join(dir,"ledger.json"));
   const run=manifest.value,report=old.value;

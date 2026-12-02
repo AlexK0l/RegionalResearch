@@ -258,14 +258,14 @@ export function canRecoverSabyDownload(ticket){
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
-  resetCardUi=null,onEvent=()=>{}}={}){
+  resetCardUi=null,retainCompletedCard=false,onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
     excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||""))&&
-    (resetCardUi===null||typeof resetCardUi==="function"),"CONFIG");
+    (resetCardUi===null||typeof resetCardUi==="function")&&typeof retainCompletedCard==="boolean","CONFIG");
   const excludedKeys=[...new Set(excludedReceiptKeys)];
-  let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false;
+  let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false,completedCard=null;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
   const origin=()=>need(isSabyProfileUrl(page.url()),"ORIGIN");
   // Detect even an unfamiliar matching notification without title; the
@@ -368,6 +368,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     },
     async openVerified(row){
       need(!poisoned&&!active,"ACTIVE_OR_UNCERTAIN");
+      completedCard=null;
       // Reconcile visible old history before navigation. The same check
       // runs again after verified-card hydration, since Saby can restore
       // a persistent notification only after the card opens.
@@ -562,14 +563,32 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           await deadline(Promise.resolve().then(()=>d.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});
         }
       }
-      const key=active.key;active=null;card=null;poisoned=false;emit("download",started);
+      const key=active.key;
+      if(retainCompletedCard)completedCard={id:ticket.id,key,owner:structuredClone(active.owner),card};
+      active=null;card=null;poisoned=false;emit("download",started);
       return {receipt_key:key,bytes};
+    },
+    // The pipeline invokes this only AFTER the exact receipt has reached
+    // a durable terminal state. Clear known history/toast without Save,
+    // verify the original current card, and consume the handoff once.
+    async takeCompletedCard(ticket){
+      need(retainCompletedCard&&!poisoned&&!active&&completedCard&&
+        ["parsed","fallback"].includes(ticket?.state)&&completedCard.id===ticket.id&&
+        completedCard.key===ticket.receipt_key&&sameOwner(completedCard.owner,ticket.owner),"INLINE_TICKET");
+      const saved=completedCard;completedCard=null;
+      origin();
+      await reconcileOldNotifications(ticket.owner,onEvent);
+      need(await toasts().count()===0&&await histories().count()===0,"INLINE_HISTORY");
+      const c=saved.card;
+      if(page.url()!==ticket.owner.source_url||!c||!sameOwner(c.owner,ticket.owner)||
+        await c.verifyOwner()!==true||page.url()!==ticket.owner.source_url)return null;
+      return c;
     }
   };
   // Preserve the pipeline's existing stop/replay rules. Diagnostic events
   // distinguish failures without copying browser errors, selectors, URLs,
   // raw keys or company/contact text into the operator log.
-  for(const name of ["resetPreSubmit","openVerified","recoverReady","prepareExport","submit","poll","download"]){
+  for(const name of ["resetPreSubmit","openVerified","recoverReady","prepareExport","submit","poll","download","takeCompletedCard"]){
     const operation=adapter[name];
     adapter[name]=async(...args)=>{
       const started=performance.now();

@@ -1802,7 +1802,7 @@ export function quickSabyFleetFromPreview(preview,originalUrl,currentUrl){
   const verified=verifiedTrucks({trucks:{status:"verified",count:preview.count,vehicles:preview.rows}});
   return verified?{status:"verified",...verified}:{status:"missing"};
 }
-async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
+async function collectSabyCompanyAttempt(page, row, settings, sections=null,openedOverride=null) {
   const optimized=sections?.optimized===true,quick=optimized&&sections.quickDetails===true;
   const combined=optimized&&!quick&&sections.combinedDetails===true;
   const fullCard=combined&&sections.fullCard===true;
@@ -1813,9 +1813,9 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     const start=performance.now();
     try{return await fn();}finally{timing[key]=(timing[key]||0)+Math.round(performance.now()-start);}
   };
-  let opened;
+  let opened=openedOverride;
   try{
-    if(sections){
+    if(!opened&&sections){
       const hint=savedSabyFinanceCardUrl(row);
       if(hint){
         opened=await timed("saved_card_ms",()=>openSavedSabyFinanceCard(page,row,settings));
@@ -2301,6 +2301,21 @@ export async function collectSabyFinancialsOnly(page, row, settings = sabyBrowse
 // warranting a second full visit. The stage owns bounded gap recovery.
 export async function collectSabySections(page,row,settings,sections){
   return collectSabyCompanyAttempt(page,row,settings,sections);
+}
+
+// Experimental single-visit handoff. No new search or navigation is
+// permitted to get to the initial card. The normal collector may still
+// perform its original guarded disclosure/fleet restoration if needed.
+export async function collectSabySectionsOnExportCard(page,row,settings,sections,card){
+  const owner=card?.owner,inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim();
+  if(owner?.verified!==true||owner.inn!==inn||!sabyNameMatches(name,owner.name)||
+    !/^\d{9}$/.test(owner.kpp||"")||!safeSabyNavigationUrl(owner.source_url)||
+    page.url()!==owner.source_url||typeof card.verifyOwner!=="function"||
+    await card.verifyOwner()!==true||page.url()!==owner.source_url)
+    throw new SabyReview("Saby: same visit proof unavailable",{scope:"company",code:"card_changed"});
+  return collectSabyCompanyAttempt(page,row,settings,{...sections,strictRepairOwner:owner},{
+    identity:{inn,name:owner.name,kpp:owner.kpp,verified:true},verifiedRoute:owner.source_url
+  });
 }
 
 export async function collectSabyCompany(page, row, settings = sabyBrowserSettings()) {

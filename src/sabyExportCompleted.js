@@ -33,6 +33,10 @@ export function auditCompletedSabyExports(root){
     }
     const ledger=createSabyExportQueue({snapshot:load(ledgerPath),maxPending:1,persist:async()=>{}}).snapshot();
     const run=load(path.join(dir,"run.json")),report=load(path.join(dir,"report.json"));
+    // Until a dedicated inline manifest validator has been accepted,
+    // require explicit reconciliation before planning another cohort.
+    // Do not ignore a new strategy or its durable sidecars.
+    need(run.strategy!=="single_visit_gaps_v1","INLINE_RECONCILIATION_REQUIRED");
     const ids=run.companies,items=ledger.items;
     need(run.version===1&&report.version===1&&run.commit===(report.origin_commit??report.commit)&&
       /^[a-f0-9]{40}$/.test(run.commit)&&/^[a-f0-9]{40}$/.test(report.commit)&&

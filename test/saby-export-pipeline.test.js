@@ -399,3 +399,30 @@ test("rejected exact receipt is durably diagnosed before terminal fallback and n
   assert.match(rejected[0].file_sha256,/^[a-f0-9]{64}$/);
   assert.equal(h.calls.filter(c=>c==="submit:"+companies[0].inn).length,1);
 });
+
+test("single-visit callback is after durable terminal receipt, before next card, never on failed transfer",async()=>{
+  for(const rejection of [false,true]){
+    const h=harness();
+    if(rejection)h.opts.parse=(bytes,o)=>{if(o.inn===companies[0].inn)throw Error("SABY_EXPORT_IDENTITY_MISMATCH_KPP");return observation(bytes,o);};
+    const out=await runSabyExportPipeline({...h.opts,maxPending:1,afterTerminal:async(t,o)=>{
+      assert.equal(h.saved.items.find(x=>x.id===t.id).state,t.state);
+      assert.equal(t.state,o?"parsed":"fallback");
+      h.calls.push("supplement:"+t.owner.inn);
+    }});
+    assert.equal(out.stopped,null);
+    assert.ok(h.calls.indexOf("supplement:"+companies[0].inn)<h.calls.indexOf("open:"+companies[1].inn));
+    assert.equal(h.calls.filter(x=>x.startsWith("submit:")).length,3);
+  }
+  const h=harness();h.opts.adapter.download=async()=>{throw Error("transfer");};
+  let used=0;const stopped=await runSabyExportPipeline({...h.opts,maxPending:1,afterTerminal:async()=>used++});
+  assert.equal(used,0);assert.equal(stopped.stopped,"download_failed");
+});
+test("failed same-visit supplement preserves exact parsed receipt and prevents another Save",async()=>{
+  const h=harness();
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,afterTerminal:async()=>{throw Error("disk");}});
+  assert.equal(out.stopped,"post_terminal_error");assert.equal(out.ledger.items[0].state,"parsed");
+  assert.equal(h.calls.filter(x=>x.startsWith("submit:")).length,1);
+  assert.deepEqual(out.unprocessed,companies.slice(1).map(r=>r.inn));
+  await assert.rejects(runSabyExportPipeline({...h.opts,afterTerminal:async()=>{}}),/INLINE_CONFIG/);
+  await assert.rejects(runSabyExportPipeline({...h.opts,maxPending:1,snapshot:out.ledger,afterTerminal:async()=>{}}),/INLINE_CONFIG/);
+});

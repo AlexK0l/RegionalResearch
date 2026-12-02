@@ -920,3 +920,42 @@ excluding a genuine KPP mismatch from retry. The launcher prints the
 read-only reason histogram and the selected INNs BEFORE stopping the
 service; if there are zero safe retries, it exits without a browser
 or login. No automatic repeat of other review cases.
+
+### 2026-12-02 completed handoff and decision to change architecture
+
+Live 6328d23, 107/107 tests, prior handoff reconstruction identifies
+exactly 13 missing KPP fields and no other mismatch among these
+13. All 13 fresh scoped KPP checks and card projections succeeded.
+Final 17 verified identities, 14 accepted card projections, 11 full
+fleets, 15 annual revenues, 14 staff counts; 44 fresh phones across
+11 companies, 42 emails across 12, 46/47 retained including 2/5
+historical-only. 24 companies have findings, of which 13 have no
+verified identity and 11 have field gaps or conflicts. Missing data
+is not itself proof of a collector defect (e.g. unavailable fleet
+or contact); do not count unknown as zero. Only 6/30 have no
+findings, 3/30 did not require a separate repair visit. Handoff
+342279 ms, previous repair 829246 ms, export phase 1339850 ms,
+total diagnostic time 2511375 ms (not a fresh matched benchmark).
+Zero new exports, production SQLite writes or OpenAI calls; production
+restored fcc849f, service exit 0. No release acceptance.
+
+Do NOT rerun the previous 30-company experiment. In the proposed
+single-visit mode the independently observed receipt and XLSX must
+be durably terminal BEFORE the optional gap collection. Consume the
+already opened exact same card once, clear the existing verified
+notification/history, re-verify strict INN/KPP/name and original route,
+and run the existing section-scoped collector WITHOUT a second initial
+navigation. No automatic alternative navigation when the card is lost.
+A failed workbook may use fresh same-card evidence only, not its
+rejected data. A failure to persist the supplemental result stops
+before any new Save while preserving the previous parsed receipt.
+No concurrent pending exports, old receipt recovery, or resumed use
+in this experimental mode. No changes to the backup 187 branch.
+New explicit --single-visit-batch flag is diagnostic only; not a
+production deployment or 5x acceptance. New inline manifest and
+sidecars are deliberately blocked from older resume/planning and
+paired benchmarking until their separate validator is ready. This
+work is not yet a live test. The next comparison needs to account
+for actual source availability and the 13 unresolved legal/search
+cases; the existing raw all-fields-present counter is not by itself
+a valid regression criterion.

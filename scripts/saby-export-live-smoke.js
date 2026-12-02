@@ -7,7 +7,7 @@ import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
-import {withSabyBrowser,openSabyExportCard,readSabyExportFirstEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
+import {withSabyBrowser,openSabyExportCard,readSabyExportFirstEvidence,resetSabyExportCardUi,SabyReview,collectSabySectionsOnExportCard} from "../src/sabyBrowser.js";
 import {isSabyExportDeferredReason} from "../src/sabyExportDeferred.js";
 import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot,compareSabyExportCandidateFleet} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
@@ -20,7 +20,8 @@ import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExp
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
-import {projectSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
+import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
+import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "../src/sabyExportGapPlan.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -62,7 +63,8 @@ async function main(){
   const canonical=path.join(parent,path.basename(dest));
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
-  const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile");
+  const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile"),inline=has("single-visit-gaps");
+  need(!inline||!resuming&&isolated&&Boolean(pilotPath),"INLINE_OPT_IN");
   need(!isolated||resuming||Boolean(pilotPath),"ISOLATED_PROFILE_REQUIRES_PILOT");
   const manual=has("operator-confirm-existing"),operatorFile=arg("operator-file"),operatorSha=arg("operator-sha256");
   need(manual?isolated&&resuming&&operatorFile&&operatorSha:!operatorFile&&!operatorSha,"OPERATOR_FILE_ARGS");
@@ -96,11 +98,14 @@ async function main(){
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
   const supplements=new Map();
   const extended=pilot?.references.length===30;
+  need(!inline||extended,"INLINE_PLAN");
+  const inlineRows=new Map();
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
   if(!resume){
     await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,
-      companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
+      companies:samples.map(x=>x.inn),pilot_sha256:pilotSha,
+      ...(inline?{strategy:"single_visit_gaps_v1"}:{})},{exclusive:true});
     // Even an entirely reviewed plan must have a durable empty ledger.
     // If preflight fails, this is a stopped report, not a completed run.
     await atomicJson(dest,"ledger.json",createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),{exclusive:true});
@@ -183,7 +188,7 @@ async function main(){
         }
         return card;
     };
-    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,
+    const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,retainCompletedCard:inline,
       // In an explicitly isolated, exclusive first export after operator
       // recovery, a fresh history baseline may not exist. Use the same
       // bounded pending-to-ready correlation as the initial live smoke.
@@ -194,6 +199,46 @@ async function main(){
       openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
     let attemptedCompanies=0;
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+      ...(inline?{afterTerminal:async(ticket,o)=>{
+        const inn=ticket.owner.inn,reference=references.get(inn),row=structuredClone(sourceRows.get(inn));
+        const candidate=o?projectSabyExportAcceptance(o,ticket,summarizeSabyExportPilot(o,reference)):null;
+        const gaps=planSabyExportGaps(candidate,reference);
+        let card=null,repairStatus="not_needed";
+        const began=performance.now();
+        if(gaps.reasons.length){
+          // History cleanup must succeed before moving on. A missing
+          // owner after cleanup is local review, not another navigation.
+          const current=await adapter.takeCompletedCard(ticket);
+          repairStatus="same_visit_unavailable";
+          if(current){
+            if(gaps.revenue)row["Выручка последнего подтвержденного года"]="";
+            else if(candidate?.revenue_rub!=null)row["Выручка последнего подтвержденного года"]=candidate.revenue_rub;
+            if(gaps.employees)row["Численность"]="";
+            try{
+              const record=await collectSabySectionsOnExportCard(page,row,settings,{
+                contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
+                optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
+              },current);
+              card=projectSaby187Acceptance(record,row,Math.max(1,Math.round(performance.now()-began)),{requireRepairOwner:true});
+              repairStatus="same_visit_attempted";
+            }catch(error){
+              // Only explicit company-local owner loss can be skipped.
+              // A systemic browser error stops the next Save; the old
+              // terminal receipt and immutable projection remain valid.
+              if(!(error instanceof SabyReview&&error.scope==="company"))throw error;
+              card={inn,status:"review",reason:"same_visit_owner_unverified"};
+            }
+          }
+        }
+        const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:ticket.owner,gaps,repairStatus});
+        const entry={version:1,ticket_id:ticket.id,inn,receipt_key:ticket.receipt_key,terminal_state:ticket.state,
+          file_sha256:ticket.file_sha256??null,elapsed_ms:Math.round(performance.now()-began),...merged,
+          ...(card?{card_evidence:card}:{})};
+        await atomicJson(dest,"inline-repair-"+ticket.id+".json",entry,{exclusive:true});
+        inlineRows.set(inn,entry);
+        log({stage:"inline_repair",inn,repair_status:repairStatus,card_verified:merged.card_verified,
+          elapsed_ms:entry.elapsed_ms,issues:merged.issues,new_save:false});
+      }}:{}),
       ...(extended?{beforeCompany:async()=>{
         if(attemptedCompanies++)await sleep(settings.delayMs);
       }}:{}),
@@ -317,6 +362,12 @@ async function main(){
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason,...(t.file_source?{file_source:t.file_source}:{})})),
     review:result.review,unprocessed:result.unprocessed,observations,events,
     ...(pilot?{candidate_fleet_comparisons:candidateFleetComparisons}:{}),
+    ...(inline?{strategy:"single_visit_gaps_v1",inline_repair:{
+      ...summarizeSabyExportGapRepair([...inlineRows.values()]),
+      planned_companies:samples.length,receipt_rows:inlineRows.size,
+      not_repaired:samples.filter(x=>!inlineRows.has(x.inn)).map(x=>x.inn),
+      complete:result.stopped===null&&inlineRows.size===samples.length,
+      acceptance_pass:false}}:{}),
     production_sqlite_writes:0,openai_requests:0};
   await atomicJson(dest,"report.json",report,{exclusive:!resume});
   console.log("[SABY_EXPORT_SMOKE_RESULT] "+JSON.stringify(report));

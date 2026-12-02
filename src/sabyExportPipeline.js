@@ -18,7 +18,7 @@ export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
-  maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,
+  maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,afterTerminal=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -29,6 +29,10 @@ export async function runSabyExportPipeline({
   // Concrete serial adapter is intentionally capped independently of
   // the generic experimental two-slot scheduler.
   need(adapter.maxPending===undefined||(Number.isInteger(adapter.maxPending)&&maxPending<=adapter.maxPending),"ADAPTER_CAPACITY");
+  // A post-terminal same-card continuation cannot safely be combined
+  // with multiple pending exports, old receipts, or resumed runs.
+  need(afterTerminal===null||typeof afterTerminal==="function"&&maxPending===1&&
+    snapshot===null&&!recoverDownload&&operatorRecovery===null,"INLINE_CONFIG");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
   need(plan.every(r=>r.inn.length===10&&r.name)&&
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
@@ -113,6 +117,16 @@ export async function runSabyExportPipeline({
       await queue.reconcileDownloadReady(t.id,t.receipt_key,{verifiedReady:true});
     }
   }
+  const notifyTerminal=async(t,observation)=>{
+    if(!afterTerminal)return;
+    // The receipt and observation/fallback are already durable. A
+    // supplement failure never changes them into a failed download.
+    const committed=queue.snapshot().items.find(x=>x.id===t.id);
+    need(committed&&["parsed","fallback"].includes(committed.state)&&queue.pending()===0,"INLINE_TERMINAL");
+    try{await afterTerminal(committed,observation);}
+    catch{stopped="post_terminal_error";onDiagnostic({stage:"inline_repair_stopped",inn:t.owner.inn,
+      reason:"supplement_unavailable",new_save:false});}
+  };
   const finishReady=async(t)=>{
     let download,observation;
     try{download=await adapter.download(t);}
@@ -131,7 +145,7 @@ export async function runSabyExportPipeline({
       // terminal fallback. A failed write is fail-closed; never replay Save.
       if(persistRejected)await persistRejected(t,{reason:code,file_sha256:createHash("sha256").update(bytes).digest("hex"),
         byte_count:bytes.length});
-      await queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});return;
+      await queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});await notifyTerminal(t,null);return;
     }
     const identity=observation?.identity;
     if(identity?.status!=="matched_export"||identity.inn!==t.owner.inn||
@@ -140,13 +154,14 @@ export async function runSabyExportPipeline({
        queue.snapshot().items.some(x=>x.file_sha256===observation.file_sha256)){
       if(persistRejected)await persistRejected(t,{reason:"SABY_EXPORT_FILE_MISMATCH",
         file_sha256:createHash("sha256").update(bytes).digest("hex"),byte_count:bytes.length});
-      await queue.fallback(t.id,"file_mismatch",{confirmedTerminal:true});return;
+      await queue.fallback(t.id,"file_mismatch",{confirmedTerminal:true});await notifyTerminal(t,null);return;
     }
     // Must be durable/idempotent by ticket id and file SHA. If process
     // dies before ledger.parsed, resume downloads this same receipt, not
     // another export; no raw workbook contents enter the ledger.
     await persistObservation(t,observation);
     await queue.parsed(t.id,t.receipt_key,observation);
+    await notifyTerminal(t,observation);
   };
   while(!stopped){
     let progress=false;

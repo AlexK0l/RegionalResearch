@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -22,12 +22,14 @@ BATCH=""
 BASELINE=""
 REPAIR=""
 HANDOFF=0
+INLINE=0
 case "$#" in
   1) ;;
   2)
     case "$2" in
       --pilot) PILOT=1 ;;
       --pilot-batch=*) PILOT=1; ISOLATED=1; BATCH="${2#--pilot-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
+      --single-visit-batch=*) PILOT=1; ISOLATED=1; INLINE=1; BATCH="${2#--single-visit-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair=*) PILOT=1; REPAIR="${2#--gap-repair=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair-owner=*) PILOT=1; HANDOFF=1; REPAIR="${2#--gap-repair-owner=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
@@ -235,6 +237,7 @@ elif [ "$PILOT" = 1 ]; then
   RUNTIME=1800
   if [ -n "$BATCH" ]; then
     PILOT_ARGS+=(--isolated-profile)
+    if [ "$INLINE" = 1 ]; then PILOT_ARGS+=(--single-visit-gaps); fi
     RUNTIME=5400
   fi
 fi
