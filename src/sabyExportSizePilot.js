@@ -66,7 +66,9 @@ export function summarizeSabySizePerformance({journal,baseline,candidate,compari
   need(!active&&times.size===ids.length,"TIMING_COVERAGE");
   const bmap=new Map(baseline.map(r=>[r.inn,r])),cmap=new Map(candidate.map(r=>[r.inn,r])),
     qmap=new Map(comparison.rows.map(r=>[r.inn,r]));
-  need(cmap.size===ids.length&&qmap.size===ids.length,"TIMING_COMPARISON");
+  need(cmap.size===candidate.length&&cmap.size===ids.length&&qmap.size===comparison.rows.length&&qmap.size===ids.length&&
+    bmap.size===baseline.length&&baseline.every(b=>known.has(b.inn))&&ids.every(inn=>cmap.has(inn)&&qmap.has(inn)),
+    "TIMING_COMPARISON");
   const groups=[];
   for(const band of SABY_SIZE_ORDER){
     const members=cohort.selected.filter(e=>e.size_band===band);
@@ -100,7 +102,7 @@ export function summarizeSabySizePerformance({journal,baseline,candidate,compari
     candidate_other_wall_ms:report.wall_ms-company_work_ms,
     matched_baseline_companies:groups.reduce((n,g)=>n+g.matched_companies,0),
     relative_no_regression_on_verified_baseline:baseline.length===ids.length&&baseline.some(b=>b.status==="verified")&&
-      groups.every(g=>g.baseline_verified_with_issues===0),
+      groups.reduce((n,g)=>n+g.matched_companies,0)===ids.length&&groups.every(g=>g.baseline_verified_with_issues===0),
     jointly_unverified:groups.reduce((n,g)=>n+g.joint_review,0),
     fresh_verified_companies:count(c=>c.status==="verified"),
     full_xlsx_fleet:journal.inlineRows.filter(r=>r.sources.fleet==="xlsx_same_visit_index"||r.export_full_inventory).length,

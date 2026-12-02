@@ -241,6 +241,17 @@ elif [ "$PILOT" = 1 ]; then
     --db="$APP/data/checkpoints.sqlite" \
     --region="$REGION" \
     --out="$PLAN" --limit="$([ -n "$BATCH" ] && echo 30 || echo 8)" "${SIZE_ARGS[@]}"
+  if [ "$SIZED" = 1 ]; then
+    sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$PLAN" <<'JS'
+import {pathToFileURL} from "node:url";
+const [code,file]=process.argv.slice(2);
+const {readSabyResumeFile}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
+const {describeSabySizePilot}=await import(pathToFileURL(code+"/src/sabyExportSizePilot.js"));
+const p=describeSabySizePilot(readSabyResumeFile(file).value);
+if(!p.suitable)throw Error("SABY_EXPORT_SIZE_NO_SUITABLE_PLAN");
+console.log("SIZE_COHORT_PREFLIGHT_OK",JSON.stringify(p));
+JS
+  fi
   PILOT_ARGS=(--pilot-file="$PLAN")
   RUNTIME=1800
   if [ -n "$BATCH" ]; then

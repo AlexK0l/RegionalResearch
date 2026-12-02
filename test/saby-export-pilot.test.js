@@ -489,3 +489,57 @@ test("size report compares exact nonoverlapping same-owner intervals and retains
   const incomplete=structuredClone(journal);incomplete.report.events.pop();
   assert.throws(()=>summarizeSabySizePerformance({...args,journal:incomplete}),/TIMING_COVERAGE/);
 });
+
+test("real automatic planner selects the suitable completed source with prior history and leaves SQLite unchanged",async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"rr-saby-size-plan-"));
+  try{
+    const cp=sizeSource("Большой регион"),old=source();
+    const previous=path.join(root,"result-1");fs.mkdirSync(previous);
+    let ledger;const q=createSabyExportQueue({maxPending:1,persist:async s=>{ledger=s;},now:()=>timestamp});
+    const ids=[cp.final_result.direct_buyers[0]["ИНН"],"0275009544"],observations=[];
+    const put=(name,value)=>fs.writeFileSync(path.join(previous,name),JSON.stringify(value));
+    for(const inn of ids){
+      const o={inn,name:"ООО Тест",verified:true,kpp:"770101001",source_url:sourceUrl,verified_at:timestamp};
+      const t=await q.reserve(o,request),key=h("size-receipt"+inn);
+      await q.submitted(t.id,key);await q.ready(t.id,key);
+      const obs={identity:{status:"matched_export",inn,kpp:o.kpp,name:o.name},file_sha256:h("size-file"+inn)};
+      await q.parsed(t.id,key,obs);
+      const s={id:t.id,inn,file_sha256:obs.file_sha256,selected_request:request,identity:"matched_export"};
+      put("observation-"+t.id+".json",s);observations.push(s);
+    }
+    const rev="a".repeat(40);
+    put("ledger.json",ledger);
+    put("run.json",{version:1,commit:rev,max_pending:1,companies:ids});
+    put("report.json",{version:1,commit:rev,max_pending:1,stopped:null,
+      states:ids.map(inn=>({inn,state:"parsed"})),review:[],unprocessed:[],observations});
+    const dbfile=path.join(root,"checkpoints.sqlite"),db=new DatabaseSync(dbfile);
+    db.exec("CREATE TABLE research_checkpoints(id TEXT,region TEXT,phase TEXT,status TEXT,updated_at TEXT,payload TEXT)");
+    const add=(id,region,phase,status,date,payload)=>db.prepare("INSERT INTO research_checkpoints VALUES(?,?,?,?,?,?)")
+      .run(id,region,phase,status,date,JSON.stringify(payload));
+    add("size",cp.region,"completed","completed",timestamp,cp);
+    add("small",old.region,"completed","completed",timestamp,old);
+    add("unfinished",cp.region,"stage12","running","2026-12-02T10:00:00Z",sizeSource(cp.region));
+    db.close();
+    const before=fs.readFileSync(dbfile),out=path.join(root,"pilot-123.json");
+    const script=fileURLToPath(new URL("../scripts/saby-export-pilot-plan.js",import.meta.url));
+    const args=[script,"--runroot="+root,"--db="+dbfile,"--region=auto","--size-balanced","--limit=30"];
+    const r=spawnSync(process.execPath,[...args,"--out="+out],{encoding:"utf8",timeout:20000,windowsHide:true});
+    assert.equal(r.status,0,r.stdout+r.stderr);
+    assert.match(r.stdout,/SABY_EXPORT_SIZE_COHORT_SCAN/);
+    const plan=validateSabyExportPilot(JSON.parse(fs.readFileSync(out,"utf8")));
+    assert.equal(plan.cohort.source_checkpoint,"size");
+    assert.equal(plan.references.length,30);
+    assert.ok(plan.references.every(x=>!ids.includes(x.inn)));
+    assert.deepEqual(fs.readFileSync(dbfile),before);
+    const beforePlan=fs.readFileSync(out);
+    const repeated=spawnSync(process.execPath,[...args,"--out="+out],{encoding:"utf8",timeout:20000,windowsHide:true});
+    assert.notEqual(repeated.status,0);assert.deepEqual(fs.readFileSync(out),beforePlan);
+    const impossible=spawnSync(process.execPath,[script,"--runroot="+root,"--db="+dbfile,
+      "--region="+old.region,"--size-balanced","--limit=30","--out="+path.join(root,"pilot-124.json")],
+      {encoding:"utf8",timeout:20000,windowsHide:true});
+    assert.notEqual(impossible.status,0);
+    assert.match(impossible.stderr,/NO_SUITABLE_SIZE_COHORT/);
+    assert.equal(fs.existsSync(path.join(root,"pilot-124.json")),false);
+    assert.deepEqual(fs.readFileSync(dbfile),before);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

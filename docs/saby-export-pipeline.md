@@ -1210,3 +1210,12 @@ joint review never becomes a verified company or an acceptance pass.
 Old report/replay formats are unchanged. During auto selection only
 the winning bounded plan and the current checkpoint's candidate
 survive each iteration, rather than retaining all private plans.
+
+The actual optimized-plan CLI is tested against completed and unfinished
+SQLite checkpoints plus a durable preceding two-owner receipt history.
+It must choose the suitable completed source, exclude prior owners,
+preserve the database byte-for-byte, refuse overwriting an existing
+plan and produce no plan for an unsuitable source. The launcher
+revalidates the committed size plan before the production service stop.
+A relative no-regression diagnostic also requires complete matched
+per-owner timing coverage; absent baseline timings cannot turn it true.
