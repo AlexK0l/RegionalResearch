@@ -68,6 +68,12 @@ export function auditCompletedSabyExports(root){
         const e=load(path.join(dir,"vehicle-evidence-"+t.id+".json"));
         need(e.id===t.id&&e.inn===t.owner.inn&&e.file_sha256===t.file_sha256&&
           (e.file_source??null)===(t.file_source??null),"PRIOR_VEHICLE_EVIDENCE");
+        if(ids.length===30){
+          const c=load(path.join(dir,"comparison-"+t.id+".json"));
+          need(c.id===t.id&&c.inn===t.owner.inn&&c.file_sha256===t.file_sha256&&
+            c.owner?.kpp===t.owner.kpp&&c.owner?.source_url===t.owner.source_url&&
+            c.file_source===(t.file_source??"automated"),"PRIOR_COMPARISON");
+        }
       }
     }
     for(const review of reviews){

@@ -75,9 +75,14 @@ export async function collectSabyExportDrawerIndex(page,{card,evidence,row,reope
   const started=performance.now();
   if(!sameSabyExportVerifiedOwner(before,evidence.owner)||
     route!==before.source_url||await card.verifyOwner()!==true||page.url()!==route)throw fail();
+  let drawerTouched=false;
   const result=await navigate(page,{originalUrl:route,
     readSummary:()=>readSummary(page,route),
-    maxPolls:6,onDiagnostic:d=>onEvent({stage:"export_drawer_index_diagnostic",...d})});
+    maxPolls:6,onDiagnostic:d=>{
+      drawerTouched||=d.drawer_seen===true||d.navigation_attempted===true;
+      onEvent({stage:"export_drawer_index_diagnostic",...d});
+    }});
+
   const readAt=new Date().toISOString();
   if(!compareSabyVerifiedFleetDetail(route,page.url()).ok)throw fail();
   const validated=result?.summary?verifiedSabyVehiclePartial({
@@ -89,7 +94,7 @@ export async function collectSabyExportDrawerIndex(page,{card,evidence,row,reope
     {count:total,categories:validated.categories}:null;
   // Even a click which reveals no drawer can change the SPA route.
   // Never run the export toolbar while the panel remains open.
-  if(result?.navigationAttempted!==true&&result?.drawerOpened!==true&&page.url()===route){
+  if(!drawerTouched&&result?.navigationAttempted!==true&&result?.drawerOpened!==true&&page.url()===route){
     if(await card.verifyOwner()!==true||page.url()!==route)throw fail();
     // A summary that appeared passively is still independently validated.
     if(drawer)return {card,evidence:{...evidence,index:drawer,index_basis:"passive",

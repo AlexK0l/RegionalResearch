@@ -20,6 +20,7 @@ import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {readSabyExportEvidenceWithRecovery} from "../src/sabyExportOwnerRecovery.js";
 import {collectSabyExportDrawerIndex} from "../src/sabyExportFleetIndex.js";
+import {projectSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -271,6 +272,8 @@ async function main(){
             ...(o.file_source?{file_source:o.file_source}:{}),
             live_evidence:o.live_evidence,fleet:o.fleet
           },{exclusive:true});
+          if(extended)await atomicJson(dest,"comparison-"+ticket.id+".json",
+            projectSabyExportAcceptance(o,ticket),{exclusive:true});
           supplements.delete(ticket.owner.inn);
         }
         await atomicJson(dest,"observation-"+ticket.id+".json",summary,{exclusive:true});

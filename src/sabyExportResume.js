@@ -104,7 +104,7 @@ export function loadSabyExportResume(dir,pilotPath){
   // blocks continuation even if the old report otherwise looks complete.
   const parsedIds=new Set(parsed.map(t=>t.id)),ledgerIds=new Set(ledger.items.map(t=>t.id));
   for(const name of fs.readdirSync(dir)){
-    const match=name.match(/^(observation|vehicle-evidence|supplement)-([a-f0-9-]{36})\.json$/);
+    const match=name.match(/^(observation|vehicle-evidence|supplement|comparison)-([a-f0-9-]{36})\.json$/);
     if(!match)continue;
     need(ledgerIds.has(match[2]),"ORPHAN_ARTIFACT");
     if(match[1]!=="supplement")need(parsedIds.has(match[2]),"OBSERVATION_ALREADY_EXISTS");

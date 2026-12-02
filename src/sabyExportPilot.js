@@ -106,7 +106,11 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
     ticket.owner.kpp===owner.kpp&&ticket.owner.verified_at===owner.verified_at&&
     ticket.owner.source_url===owner.source_url,"SUPPLEMENT_OWNER");
   validateReopenedEvidence(evidence,owner);
-  const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,expectedFleetIndex:evidence.index});
+  // A positively disabled Fleet checkbox and a live positive index
+  // are contradictory evidence, not a reason to discard the exact own
+  // About contacts/finance. Keep both facts; never promote that fleet.
+  const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,
+    expectedFleetIndex:ticket.selected_request.fleet_unavailable?null:evidence.index});
   return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
     observed_at:evidence.observed_at,mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full",
     ...evidenceProvenance(evidence)}};
@@ -165,7 +169,9 @@ export function summarizeSabyExportPilot(o,r){
   const phones=distinct(o.contacts.phones.map(hash)),emails=distinct(o.contacts.emails.map(str).map(hash));
   const fin=o.live_evidence?.financials;
   const actualRevenue=fin?.revenue_rub??null;
-  const actualStaff=o.financials.employees;
+  const actualStaff=o.financials.employees??fin?.employees??null;
+  const staffConflict=o.financials.employees!==null&&o.financials.employees!==undefined&&
+    fin?.employees!=null&&o.financials.employees!==fin.employees;
   const groups=o.fleet.groups.map(g=>({category:g.category,count:g.count,
     model_rows:g.model_rows,year_rows:g.year_rows}));
   const freshVerified=o.fleet.inventory||o.fleet.partial;
@@ -194,7 +200,8 @@ export function summarizeSabyExportPilot(o,r){
     missing_prior_emails:r.emails.filter(x=>!emails.includes(x)).length,
     employees:actualStaff,revenue_rub:actualRevenue,revenue_year:fin?.revenue_year??null,
     employees_comparison:comparison(r.employees,actualStaff),revenue_comparison:comparison(r.revenue,actualRevenue),
-    employee_source_conflict:actualStaff!==null&&fin?.employees!=null&&actualStaff!==fin.employees,
+    employee_source:o.financials.employees!=null?"xlsx":fin?.employees!=null?"verified_card":null,
+    employee_source_conflict:staffConflict,
     fleet:{status:o.fleet.status,exported_rows:o.fleet.exported_rows,model_rows:o.fleet.model_rows,
       year_rows:o.fleet.year_rows,live_index_total:total,
       navigation_total:navTotal,navigation_row_comparison:navComparison,index_basis:o.live_evidence?.index_basis??null,

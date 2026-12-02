@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -19,12 +19,14 @@ RESUME=""
 ISOLATED=0
 OPERATOR_SHA=""
 BATCH=""
+BASELINE=""
 case "$#" in
   1) ;;
   2)
     case "$2" in
       --pilot) PILOT=1 ;;
       --pilot-batch=*) PILOT=1; ISOLATED=1; BATCH="${2#--pilot-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
+      --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
@@ -70,7 +72,10 @@ test -d "$CODE/node_modules"
 STAMP=${BATCH:-$(date +%s)}
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
-if [ -n "$RESUME" ]; then
+if [ -n "$BASELINE" ]; then
+  OUT="$RUNROOT/baseline-$BASELINE"
+  test ! -e "$OUT"
+elif [ -n "$RESUME" ]; then
   OUT="$RUNROOT/result-$RESUME"
   test -d "$OUT"
 else
@@ -136,7 +141,13 @@ check_queue
 
 PILOT_ARGS=()
 RUNTIME=480
-if [ -n "$RESUME" ]; then
+RUNNER="$CODE/scripts/saby-export-live-smoke.js"
+if [ -n "$BASELINE" ]; then
+  RUNNER="$CODE/scripts/saby-export-benchmark.js"
+  PILOT_ARGS=(--candidate="$RUNROOT/result-$BASELINE" --pilot="$RUNROOT/pilot-$BASELINE.json" --code-root="$APP")
+  sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}"
+  RUNTIME=7200
+elif [ -n "$RESUME" ]; then
   echo "=== VERIFY EXISTING PILOT AND DURABLE RECEIPTS ==="
   PLAN="$RUNROOT/pilot-$RESUME.json"
   sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-resume-check.js" \
@@ -274,7 +285,7 @@ systemd-run \
   --setenv=SABY_HEADLESS=false \
   "$NODE" \
   --env-file="$APP/.env" \
-  "$CODE/scripts/saby-export-live-smoke.js" \
+  "$RUNNER" \
   --live-confirmed \
   --idle-confirmed \
   --exclusive-session-confirmed \
