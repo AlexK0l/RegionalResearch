@@ -9,6 +9,7 @@ import {sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
 import {readSabyResumeFile} from "./sabyExportResume.js";
 import {validateSabyExportPilot} from "./sabyExportPilot.js";
+import {validateSabyExportRejections} from "./sabyExportRejection.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -26,7 +27,7 @@ export function auditCompletedSabyExports(root){
     if(!fs.existsSync(ledgerPath)){
       // Legacy attempts before any reservation cannot have clicked Save.
       // Refuse to ignore a partial durable review/evidence write.
-      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-)/.test(n)),
+      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-|rejected-)/.test(n)),
         "PRIOR_ORPHAN_ARTIFACT");
       continue;
     }
@@ -80,6 +81,7 @@ export function auditCompletedSabyExports(root){
       const r=load(path.join(dir,"review-"+review.inn+".json"));
       need(r.version===1&&r.pilot_sha256===planSha&&r.new_save===false&&same(r.review,review),"PRIOR_REVIEW");
     }
+    validateSabyExportRejections(dir,items,readSabyResumeFile);
     for(const name of files){
       const a=name.match(/^(observation|vehicle-evidence|supplement|comparison)-([a-f0-9-]{36})\.json$/);
       if(a)need(items.some(t=>t.id===a[2]&&(a[1]==="supplement"||t.state==="parsed")),"PRIOR_ORPHAN_ARTIFACT");

@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -20,6 +20,7 @@ ISOLATED=0
 OPERATOR_SHA=""
 BATCH=""
 BASELINE=""
+REPAIR=""
 case "$#" in
   1) ;;
   2)
@@ -27,6 +28,7 @@ case "$#" in
       --pilot) PILOT=1 ;;
       --pilot-batch=*) PILOT=1; ISOLATED=1; BATCH="${2#--pilot-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
+      --gap-repair=*) PILOT=1; REPAIR="${2#--gap-repair=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
@@ -72,7 +74,10 @@ test -d "$CODE/node_modules"
 STAMP=${BATCH:-$(date +%s)}
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
-if [ -n "$BASELINE" ]; then
+if [ -n "$REPAIR" ]; then
+  OUT="$RUNROOT/repair-$REPAIR"
+  test ! -e "$OUT"
+elif [ -n "$BASELINE" ]; then
   OUT="$RUNROOT/baseline-$BASELINE"
   test ! -e "$OUT"
 elif [ -n "$RESUME" ]; then
@@ -142,7 +147,12 @@ check_queue
 PILOT_ARGS=()
 RUNTIME=480
 RUNNER="$CODE/scripts/saby-export-live-smoke.js"
-if [ -n "$BASELINE" ]; then
+if [ -n "$REPAIR" ]; then
+  RUNNER="$CODE/scripts/saby-export-benchmark.js"
+  PILOT_ARGS=(--repair-gaps --candidate="$RUNROOT/result-$REPAIR" --pilot="$RUNROOT/pilot-$REPAIR.json" --code-root="$APP")
+  sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}"
+  RUNTIME=7200
+elif [ -n "$BASELINE" ]; then
   RUNNER="$CODE/scripts/saby-export-benchmark.js"
   PILOT_ARGS=(--candidate="$RUNROOT/result-$BASELINE" --pilot="$RUNROOT/pilot-$BASELINE.json" --code-root="$APP")
   sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --out="$OUT" "${PILOT_ARGS[@]}"

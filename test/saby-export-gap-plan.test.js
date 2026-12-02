@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "../src/sabyExportGapPlan.js";
+const h=x=>createHash("sha256").update(x).digest("hex");
+const inn="1000001084",row={"ИНН":inn,"Организация":"ООО Альфа"};
+const owner={inn,name:row["Организация"],kpp:"100001001",source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001"};
+const group={category:"Грузовые",count:1,model_year_sha256:h("truck")};
+const fleet={index_total:1,full_inventory:true,categories:[{category:"Грузовые",count:1}],groups:[group],
+  truck_count:1,truck_model_sha256:h("truck")};
+const unknownFleet={index_total:null,full_inventory:false,categories:[],groups:[],truck_count:null,truck_model_sha256:null};
+const reference={inn,phones:[h("old_phone")],emails:[h("old_email")],employees:4,revenue:1000,
+  trucks:{count:1,model_year_sha256:h("truck")},fleet:{count:1,groups:[group]}};
+const complete={inn,status:"verified",owner,phones:[h("old_phone")],emails:[h("old_email")],employees:4,
+  revenue_rub:1000,revenue_year:2025,employee_conflict:false,fleet,exported_rows:1,live_positive_total:1,file_sha256:h("file")};
+const gap={...complete,phones:[h("new_phone")],revenue_rub:null,revenue_year:null,fleet:unknownFleet};
+const card={...complete,phones:[h("old_phone"),h("more_phone")],emails:[h("old_email")],revenue_rub:1000};
+const merge=(candidate,card,extra={})=>mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:owner,
+  gaps:planSabyExportGaps(candidate,reference),repairStatus:"attempted",...extra});
+test("complete Excel projection needs no card visit; incomplete sections alone are requested",()=>{
+  assert.deepEqual(planSabyExportGaps(complete,reference),{contacts:false,financials:false,trucks:false,revenue:false,employees:false,reasons:[]});
+  const p=planSabyExportGaps(gap,reference);
+  assert.equal(p.contacts,true);assert.equal(p.financials,true);assert.equal(p.revenue,true);
+  assert.equal(p.employees,false);assert.equal(p.trucks,true);
+  assert.equal(planSabyExportGaps(null,reference).trucks,true);
+});
+test("targeted fresh card fills missing annual finance and complete fleet, keeps export and prior contacts",()=>{
+  const m=merge(gap,card);
+  assert.equal(m.fresh.phones.length,3);assert.equal(m.historical_only.phones.length,0);
+  assert.equal(m.fresh.revenue_rub,1000);assert.equal(m.sources.revenue,"card_187");
+  assert.equal(m.sources.fleet,"card_187");assert.equal(m.export_full_inventory,false);
+  assert.equal(m.fresh.fleet.full_inventory,true);assert.deepEqual(m.issues,[]);
+  assert.equal(summarizeSabyExportGapRepair([m]).fresh_phones,3);
+  assert.equal(summarizeSabyExportGapRepair([m]).complete_fleets,1);
+});
+test("prior-only contacts are retained but never counted as freshly observed",()=>{
+  const m=merge(gap,null);
+  assert.equal(m.fresh.phones.length,1);assert.equal(m.retained.phones.length,2);
+  assert.deepEqual(m.historical_only.phones,reference.phones);
+  assert.ok(m.issues.includes("prior_contacts_not_freshly_reconfirmed"));
+  assert.equal(m.fresh.fleet.full_inventory,false);
+  assert.equal(m.fresh.revenue_rub,null);
+});
+test("different branch or name cannot supplement or authorize rejected workbook",()=>{
+  for(const bad of [{...card,owner:{...owner,kpp:"100002001"}},{...card,owner:{...owner,name:"ООО Бета"}}]){
+    const m=merge(gap,bad);assert.equal(m.card_verified,false);
+    assert.ok(m.issues.includes("card_identity_conflict"));assert.equal(m.fresh.revenue_rub,null);
+    assert.equal(merge(null,bad).identity_verified,false);
+  }
+  const c=merge(null,card);
+  assert.equal(c.identity_verified,true);assert.equal(c.export_verified,false);
+  assert.equal(c.sources.fleet,"card_187");assert.equal(c.export_file_sha256,null);
+});
+test("conflicting employee values and mismatched fleet totals stay visible",()=>{
+  const m=merge({...gap,employee_conflict:true,live_positive_total:2},{...card,employees:5});
+  assert.equal(m.fresh.employees,4);assert.ok(m.issues.includes("fresh_employees_conflict"));
+  assert.ok(m.issues.includes("export_total_conflict"));
+  const c=merge(complete,{...card,revenue_rub:999,employees:99});
+  assert.equal(c.fresh.revenue_rub,1000);assert.equal(c.fresh.employees,4);
+  assert.deepEqual(c.sources.contacts,["xlsx"]);
+});

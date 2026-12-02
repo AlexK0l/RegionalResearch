@@ -7,7 +7,7 @@ set -Eeuo pipefail
 umask 077
 if [ "$#" = 1 ] && [ "$1" = "--help" ]; then
   echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> --resume=ORIGINAL_RUN_STAMP"
-  echo "Resume original pilot; new fixed 30-company isolated batch; paired 187 read-only benchmark; no deployment."
+  echo "Resume original pilot; fixed 30-company isolated batch; targeted read-only 187 gap repair; no deployment."
   exit 0
 fi
 test "$#" = 2
@@ -116,36 +116,39 @@ BATCH=$(cat "$MARKER")
 test "$BATCH" != "$ORIGINAL"
 CANDIDATE="$RUNROOT/result-$BATCH"
 STATE=$(run_state "$CANDIDATE")
-echo "=== PHASE 2: FIXED 30-COMPANY EXPORT ACCEPTANCE ==="
-if [ "$STATE" = new ]; then
+REPAIR="$RUNROOT/repair-$BATCH"
+echo "=== PHASE 2: FIXED 30-COMPANY SPREADSHEET-FIRST EXPORT ==="
+if [ -e "$REPAIR" ]; then
+  # A repair report is bound to the exact export report hash. Do not
+  # mutate the export phase or repeat card visits on rerun.
+  test -f "$REPAIR/report.json"
+elif [ "$STATE" = new ]; then
   audit_prior
   test ! -e "$RUNROOT/pilot-$BATCH.json"
   launch "--pilot-batch=$BATCH"
 elif [ "$STATE" = stopped ]; then
   launch "--resume-pilot-clean=$BATCH"
 fi
-if [ "$(run_state "$CANDIDATE")" != terminal ]; then
-  echo "SUITE_BLOCKED_CANDIDATE_NOT_TERMINAL"
-  exit 2
+echo "=== PHASE 3: READ-ONLY TARGETED CARD REPAIR (187) ==="
+# The launcher checks terminal receipts OR a proven pre-reservation
+# stop. Unknown/pending/uncertain receipts still prevent all new work.
+# No full baseline replay of a mixed-strategy cohort.
+if [ ! -e "$REPAIR" ]; then
+  launch "--gap-repair=$BATCH"
 fi
-audit_prior
-
-echo "=== PHASE 3: EXACT SAME 30 COMPANIES, VERSION 187 ==="
-BASELINE="$RUNROOT/baseline-$BATCH"
-if [ ! -e "$BASELINE" ]; then
-  launch "--benchmark-base=$BATCH"
-fi
-test -f "$BASELINE/report.json"
+test -f "$REPAIR/report.json"
 verify_production
-echo "=== MATCHED QUALITY AND SPEED GATE ==="
-sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT/pilot-$BATCH.json" "$CANDIDATE/report.json" "$BASELINE/report.json" <<'JS'
+echo "=== SPREADSHEET-FIRST DIAGNOSTIC RESULT ==="
+sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT/pilot-$BATCH.json" "$CANDIDATE/report.json" "$REPAIR/report.json" <<'JS'
 import {pathToFileURL} from "node:url";
-const [code,plan,exportReport,baseReport]=process.argv.slice(2);
+const [code,plan,exportReport,repairReport]=process.argv.slice(2);
 const {readSabyResumeFile}=await import(pathToFileURL(code+"/src/sabyExportResume.js"));
-const p=readSabyResumeFile(plan),e=readSabyResumeFile(exportReport).value,b=readSabyResumeFile(baseReport).value;
-if(b.version!==1||b.companies!==30||b.pilot_sha256!==p.sha||e.pilot_sha256!==p.sha||
-  b.candidate_commit!==e.commit||b.base_commit!=="fcc849f05bfc4089fcdd4775ff34dd72041269e0"||
-  b.production_sqlite_writes!==0||b.openai_requests!==0||typeof b.acceptance_pass!=="boolean")throw Error("SUITE_REPORT_MISMATCH");
-console.log("[SABY_EXPORT_SUITE_RESULT] "+JSON.stringify(b));
-if(!b.acceptance_pass)process.exitCode=2;
+const p=readSabyResumeFile(plan),e=readSabyResumeFile(exportReport),r=readSabyResumeFile(repairReport).value;
+if(r.version!==1||r.companies!==30||r.pilot_sha256!==p.sha||e.value.pilot_sha256!==p.sha||
+  r.candidate_commit!==e.value.commit||r.export_report_sha256!==e.sha||
+  r.base_commit!=="fcc849f05bfc4089fcdd4775ff34dd72041269e0"||r.new_exports!==0||
+  r.production_sqlite_writes!==0||r.openai_requests!==0||r.acceptance_pass!==false)throw Error("SUITE_REPAIR_REPORT_MISMATCH");
+console.log("[SABY_EXPORT_SUITE_DIAGNOSTIC] "+JSON.stringify(r));
+// The mixed original cohort cannot establish a fresh >=5x acceptance.
+process.exitCode=2;
 JS

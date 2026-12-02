@@ -8,7 +8,9 @@ import {spawnSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 import {setTimeout as sleep} from "node:timers/promises";
 import {auditCompletedSabyExports} from "../src/sabyExportCompleted.js";
-import {readSabyResumeFile} from "../src/sabyExportResume.js";
+import {readSabyResumeFile,loadSabyExportResume} from "../src/sabyExportResume.js";
+import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "../src/sabyExportGapPlan.js";
+import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {validateSabyExportPilot} from "../src/sabyExportPilot.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {projectSaby187Acceptance,compareSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
@@ -29,25 +31,40 @@ async function checked(){
   const candidate=arg("candidate"),planPath=arg("pilot"),out=arg("out"),base=arg("code-root");
   need([candidate,planPath,out,base].every(p=>path.isAbsolute(p||"")),"PATH");
   const root=await fs.realpath(path.dirname(candidate));
-  const stamp=path.basename(candidate).match(/^result-(\d+)$/)?.[1];
+  const stamp=path.basename(candidate).match(/^result-(\d+)$/)?.[1],repair=has("repair-gaps");
   need(stamp&&candidate===path.join(root,"result-"+stamp)&&planPath===path.join(root,"pilot-"+stamp+".json")&&
-    out===path.join(root,"baseline-"+stamp)&&base==="/opt/regionalresearch"&&
+    out===path.join(root,(repair?"repair-":"baseline-")+stamp)&&base==="/opt/regionalresearch"&&
     await fs.realpath(base)===base,"PATH");
-  auditCompletedSabyExports(root);
   const p=readSabyResumeFile(planPath),plan=validateSabyExportPilot(p.value);
-  const run=readSabyResumeFile(path.join(candidate,"run.json")).value,report=readSabyResumeFile(path.join(candidate,"report.json")).value;
-  need(plan.references.length===30&&run.pilot_sha256===p.sha&&report.pilot_sha256===p.sha&&report.stopped===null&&
+  const run=readSabyResumeFile(path.join(candidate,"run.json")).value,reportFile=readSabyResumeFile(path.join(candidate,"report.json")),report=reportFile.value;
+  let ledger;
+  if(report.stopped===null){
+    auditCompletedSabyExports(root);
+    ledger=createSabyExportQueue({snapshot:readSabyResumeFile(path.join(candidate,"ledger.json")).value,maxPending:1,persist:async()=>{}}).snapshot();
+  }else{
+    // A company-local circuit may end the export phase. A read-only
+    // card visit does not replay Save. Never proceed on an active or
+    // uncertain receipt, failed service/preflight, or unknown stop.
+    need(repair&&["company_review_circuit","card_open_error","selection_unverified"].includes(report.stopped),"EXPORT_STOP");
+    const resume=loadSabyExportResume(candidate,planPath);
+    need(resume.mode==="continue_unsubmitted"&&resume.ticket===null,"EXPORT_RECONCILIATION_REQUIRED");
+    ledger=resume.ledger;
+  }
+  need(plan.references.length===30&&run.pilot_sha256===p.sha&&report.pilot_sha256===p.sha&&
     Number.isSafeInteger(report.cumulative_wall_ms??report.wall_ms)&&(report.cumulative_wall_ms??report.wall_ms)>0,"PLAN");
-  const ledger=createSabyExportQueue({snapshot:readSabyResumeFile(path.join(candidate,"ledger.json")).value,maxPending:1,persist:async()=>{}}).snapshot();
   const rows=ledger.items.filter(t=>t.state==="parsed").map(t=>readSabyResumeFile(path.join(candidate,"comparison-"+t.id+".json")).value);
   need(rows.every(r=>r.file_source==="automated"),"OPERATOR_NOT_MATCHED_BENCHMARK");
   need(command("git",["-C",base,"rev-parse","HEAD"])===BASE&&
     command("git",["-C",base,"status","--porcelain","--untracked-files=normal","--","src","package.json","package-lock.json"])==="","BASE_CODE");
-  return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report};
+  return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report,report_sha256:reportFile.sha,ledger,repair};
 }
 async function main(){
   const p=await checked();
-  if(has("verify-only")){emit("SABY_EXPORT_BENCHMARK_PLAN",{companies:30,plan_sha256:p.sha,base:BASE});return;}
+  if(has("verify-only")){
+    const needs=p.repair?p.plan.references.filter(r=>planSabyExportGaps(p.rows.find(x=>x.inn===r.inn)||null,r).reasons.length).length:null;
+    emit(p.repair?"SABY_EXPORT_GAP_PLAN":"SABY_EXPORT_BENCHMARK_PLAN",{companies:30,plan_sha256:p.sha,base:BASE,
+      ...(p.repair?{targeted_card_visits:needs,new_exports:0}: {})});return;
+  }
   need(process.platform==="linux"&&has("idle-confirmed")&&has("exclusive-session-confirmed")&&has("live-confirmed")&&
     command("systemctl",["show","regionalresearch","-p","ActiveState","--value"])==="inactive","OPT_IN");
   await fs.mkdir(p.out,{mode:0o700});
@@ -60,7 +77,9 @@ async function main(){
     SABY_PUBLIC_IDENTITY_FALLBACK_ENABLED:"true",SABY_FLEET_TREE_PRODUCTION_ENABLED:"true",
     SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_REUSE_CATALOG_HISTORY_ENABLED:"true",
     SABY_FLEET_TAIL_CLICK_OPT_IN:"false",SABY_FLEET_SNAPSHOT_OPT_IN:"false"};
-  const start=performance.now(),rows=[];
+  const start=performance.now(),rows=[],repaired=[];
+  const candidates=new Map(p.rows.map(r=>[r.inn,r])),references=new Map(p.plan.references.map(r=>[r.inn,r])),
+    tickets=new Map(p.ledger.items.map(t=>[t.owner.inn,t]));
   let stopped=null;
   try{
     await browser.withSabyBrowser(async({page,settings})=>{
@@ -72,15 +91,28 @@ async function main(){
       let consecutive=0;
       for(const entry of p.plan.cohort.selected){
         const row=structuredClone(entry.row),inn=String(row["ИНН"]),began=performance.now();
-        // Force a fresh finance read; retain identical navigation hints
-        // and legal input. No historical value can masquerade as fresh.
-        row["Выручка последнего подтвержденного года"]="";
-        row["Численность"]="";
+        const candidate=candidates.get(inn)||null,reference=references.get(inn),ticket=tickets.get(inn);
+        const gaps=p.repair?planSabyExportGaps(candidate,reference):null;
+        if(p.repair&&!gaps.reasons.length){
+          const merged=mergeSabyExportGapEvidence({candidate,reference,row,expectedOwner:ticket?.owner,gaps,repairStatus:"not_needed"});
+          await writePrivate(p.out,"row-"+inn+".json",merged);repaired.push(merged);
+          continue;
+        }
+        // Only requested gaps trigger expensive reads. Existing annual
+        // evidence is used as a scheduling hint, not as fresh card data.
+        if(!gaps||gaps.revenue)row["Выручка последнего подтвержденного года"]="";
+        else if(candidate?.revenue_rub!==null&&candidate?.revenue_rub!==undefined)
+          row["Выручка последнего подтвержденного года"]=candidate.revenue_rub;
+        if(!gaps||gaps.employees)row["Численность"]="";
+        if(p.repair&&ticket){
+          const hint=freshSabyExportSourceRow({inn,name:row["Организация"]},{...ticket.owner,verified:true});
+          row.__evidence={...row.__evidence,...hint.__evidence};
+        }
         let observation;
         try{
           const record=await browser.collectSabySections(page,row,settings,{
-            contacts:true,financials:true,trucks:true,optimized:true,
-            combinedDetails:true,fullCard:true,allVehicleCategories:true
+            contacts:gaps?.contacts??true,financials:gaps?.financials??true,trucks:gaps?.trucks??true,
+            optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
           });
           observation=projectSaby187Acceptance(record,row,Math.max(1,Math.round(performance.now()-began)));
           consecutive=0;
@@ -88,17 +120,47 @@ async function main(){
           observation={inn,status:"review",reason:safeCode(error),elapsed_ms:Math.max(1,Math.round(performance.now()-began))};
           consecutive=error instanceof browser.SabyReview&&error.scope==="company"?0:consecutive+1;
         }
-        await writePrivate(p.out,"row-"+inn+".json",observation);
-        rows.push(observation);
-        emit("SABY_EXPORT_BASELINE_PROGRESS",{inn,status:observation.status,elapsed_ms:observation.elapsed_ms,
-          processed:rows.length,total:30});
-        if(page.isClosed()||consecutive>=3){stopped="collector_circuit";break;}
-        if(rows.length<30)await sleep(settings.delayMs);
+        if(p.repair){
+          const merged=mergeSabyExportGapEvidence({candidate,card:observation,reference,row:entry.row,
+            expectedOwner:ticket?.owner,gaps,repairStatus:"attempted"});
+          await writePrivate(p.out,"row-"+inn+".json",{...merged,card_evidence:observation});
+          repaired.push(merged);
+          emit("SABY_EXPORT_GAP_PROGRESS",{inn,status:observation.status,elapsed_ms:observation.elapsed_ms,
+            processed:repaired.length,total:30,issues:merged.issues,new_save:false});
+        }else{
+          await writePrivate(p.out,"row-"+inn+".json",observation);
+          rows.push(observation);
+          emit("SABY_EXPORT_BASELINE_PROGRESS",{inn,status:observation.status,elapsed_ms:observation.elapsed_ms,
+            processed:rows.length,total:30});
+        }
+        if(page.isClosed()||consecutive>=3||["search_service_unavailable","search_loading_stalled"].includes(observation.reason)){
+          stopped="collector_circuit";break;
+        }
+        if((p.repair?repaired.length:rows.length)<30)await sleep(settings.delayMs);
       }
     },{env,autoLogin:false});
   }catch{stopped="browser_unavailable";}
   finally{await fs.rm(profile,{recursive:true,force:true}).catch(()=>emit("SABY_EXPORT_BASELINE_CLEANUP_REQUIRED",{}));}
   const wall=Math.max(1,Math.round(performance.now()-start));
+  if(p.repair){
+    const done=new Map(repaired.map(r=>[r.inn,r]));
+    const all=p.plan.cohort.selected.map(({row})=>{
+      const inn=String(row["ИНН"]),reference=references.get(inn),candidate=candidates.get(inn)||null;
+      return done.get(inn)||mergeSabyExportGapEvidence({candidate,reference,row,expectedOwner:tickets.get(inn)?.owner,
+        gaps:planSabyExportGaps(candidate,reference),repairStatus:"unprocessed"});
+    });
+    const report={version:1,scope:"spreadsheet_first_targeted_card_repair_diagnostic",base_commit:BASE,
+      candidate_commit:p.report.commit,pilot_sha256:p.sha,export_report_sha256:p.report_sha256,
+      export_stopped:p.report.stopped,export_wall_ms:p.report.cumulative_wall_ms??p.report.wall_ms,repair_wall_ms:wall,
+      total_wall_ms:(p.report.cumulative_wall_ms??p.report.wall_ms)+wall,
+      stopped,complete:stopped===null&&repaired.length===30,
+      new_exports:0,production_sqlite_writes:0,openai_requests:0,speedup:null,acceptance_pass:false,
+      ...summarizeSabyExportGapRepair(all)};
+    await writePrivate(p.out,"report.json",report);
+    emit("SABY_EXPORT_GAP_REPAIR_RESULT",report);
+    // Mixed-strategy original cohort is diagnostic, not acceptance.
+    process.exitCode=2;return;
+  }
   const compare=compareSabyExportAcceptance({ids:p.plan.references.map(r=>r.inn),baseline:rows,candidate:p.rows,
     baselineMs:wall,candidateMs:p.report.cumulative_wall_ms??p.report.wall_ms,
     baselineComplete:stopped===null&&rows.length===30,candidateComplete:p.report.stopped===null});

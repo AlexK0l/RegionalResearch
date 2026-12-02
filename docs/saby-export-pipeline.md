@@ -827,3 +827,44 @@ literal equality with the source row). This removes one possible
 cause of unnecessary re-search without relaxing identity/KPP/route
 checks. Existing comparisons and plan remain immutable. Resume the
 same suite stamp; do not generate a new cohort or repeat prior files.
+
+## Dec 2: spreadsheet-first separation and preserved card-only branch
+
+The deployed card-only implementation is preserved verbatim on
+backup/saby-card-187 (fcc849f05bfc4089fcdd4775ff34dd72041269e0).
+PR190's latest live mixed test stopped on company_review_circuit, not
+the previous raw timeout: 10 parsed, 2 identity-rejected XLSX, 11
+company-local reviews, 7 unprocessed, 1,090,572 ms cumulative. Three
+positive full fleets, and several partial/unknown cases. Actual
+transfers worked, while finance and drawer reads before Save consumed
+time and sometimes changed the SPA route. No production writes.
+
+New extended visits now verify owner, perform passive count/visible
+finance observations only, then export. No active finance scroll,
+fleet disclosure, or full-card traversal before Save. The old
+receipt recovery path retains its provenance checks. Missing passive
+data is a gap; exact owner proof is mandatory. Distinct parser error
+codes identify INN, KPP, OGRN, full/short or expected-name mismatch,
+without logging private values. Rejected receipt hashes and bounded
+byte counts are durable; no rejected workbook can be imported, and
+orphan diagnostics block resumption. Legacy rejected files had no
+durable diagnostic beyond the general code.
+
+After the export phase, plan only the absent/inconsistent sections
+and read them using the exact pinned 187 collector in a separate
+private session (no new export). Incomplete or reviewed companies
+can receive full card-only recovery. No fallback on an unresolved
+Save or service/transfer stop. Card evidence requires the same
+verified owner/KPP/private route where known. Preserve candidate
+and historical contacts, report fresh and historical-only counts
+separately. Do not use prior evidence as a fresh observation, infer
+zero from disabled/hidden fleet or splice partial fleets from
+different visits. A complete independently verified card inventory
+is explicitly card-derived, not retroactive proof of the XLSX.
+Conflicts remain review issues. Targeted results are private,
+bound to the original export report SHA, with no production
+application. Existing mixed 30-company cohort is diagnostic only;
+no 5x acceptance claim and no automatic deployment. The standalone
+matched baseline command remains available for a future fresh
+cohort; the revised suite does not replay the full reference set
+just to produce a misleading mixed-strategy speed ratio.

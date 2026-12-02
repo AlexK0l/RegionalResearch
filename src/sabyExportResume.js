@@ -9,6 +9,7 @@ import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
+import {validateSabyExportRejections} from "./sabyExportRejection.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_RESUME_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const sha=x=>createHash("sha256").update(x).digest("hex");
@@ -108,6 +109,7 @@ export function loadSabyExportResume(dir,pilotPath){
   // overwriting the old observation or fabricating a second one.
   // A supplement is durably written before reserve: an orphan supplement
   // blocks continuation even if the old report otherwise looks complete.
+  validateSabyExportRejections(dir,ledger.items,readSabyResumeFile);
   const parsedIds=new Set(parsed.map(t=>t.id)),ledgerIds=new Set(ledger.items.map(t=>t.id));
   for(const name of fs.readdirSync(dir)){
     const match=name.match(/^(observation|vehicle-evidence|supplement|comparison)-([a-f0-9-]{36})\.json$/);

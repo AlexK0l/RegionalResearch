@@ -386,3 +386,16 @@ test("three consecutive company-local deferrals stop the circuit, retain every d
   assert.equal(result.stopped,"company_review_circuit");assert.equal(result.ledger.items.length,0);
   assert.deepEqual(result.review,deferred);assert.equal(deferred.length,3);assert.equal(h.calls.length,0);
 });
+
+test("rejected exact receipt is durably diagnosed before terminal fallback and never replayed",async()=>{
+  const h=harness(),rejected=[];
+  const r=await runSabyExportPipeline({...h.opts,maxPending:1,
+    parse:(bytes,o)=>{if(o.inn===companies[0].inn)throw Error("SABY_EXPORT_IDENTITY_MISMATCH_KPP");return observation(bytes,o);},
+    persistRejected:async(t,d)=>{assert.equal(t.state,"ready");rejected.push({id:t.id,...d});}});
+  assert.equal(r.stopped,null);
+  assert.equal(r.ledger.items[0].state,"fallback");
+  assert.equal(r.ledger.items[0].reason,"parse_failed");
+  assert.equal(rejected.length,1);assert.equal(rejected[0].reason,"SABY_EXPORT_IDENTITY_MISMATCH_KPP");
+  assert.match(rejected[0].file_sha256,/^[a-f0-9]{64}$/);
+  assert.equal(h.calls.filter(c=>c==="submit:"+companies[0].inn).length,1);
+});
