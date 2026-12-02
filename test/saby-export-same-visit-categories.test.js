@@ -138,6 +138,10 @@ test("v3 reconciles exact category independently of 67 surplus rows in a differe
   assert.deepEqual(row.fresh.fleet,merged);
   assert.equal(row.export_full_inventory,false);
   assert.ok(row.issues.includes("export_total_conflict"));
+  const out=await collectSabyVehicleInventory({url:()=>source_url,locator:()=>assert.fail("no drawer needed")},
+    {originalUrl:source_url,readSummary:async()=>f.summary,reconcileExportCategories:async()=>proof});
+  assert.equal(out.exportCategoryProof,proof);
+  assert.equal(out.fleet,null);assert.equal(out.partial.groups.length,1);
   assert.equal(validateSabySameVisitCategoryProof({...f,proof:{...proof,version:2}}),null);
   assert.equal(validateSabySameVisitCategoryProof({...f,proof:{...proof,selected_categories:["Прицепы"]}}),null);
   f.evidence.candidate.live_positive_total=null;

@@ -171,4 +171,11 @@ test("isolated fresh contact gaps cannot be satisfied by a historical CRM phone 
   assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts,null);
   a.contactText+="\nsales@example.test";
   assert.equal((await readSabyMarkupSnapshot(page,opt)).contacts.status,"collected");
+  opt.row["Телефон"]="";opt.row["Электронная почта"]="";
+  opt.sections.freshContactFields={phones:true,emails:false};
+  a.contactText="Контакты\n+7 (495) 123-45-67";
+  assert.deepEqual((await readSabyMarkupSnapshot(page,opt)).contacts.phones,["74951234567"]);
+  opt.sections.freshContactFields={phones:false,emails:true};
+  a.contactText="Контакты\nsales@example.test";
+  assert.deepEqual((await readSabyMarkupSnapshot(page,opt)).contacts.emails,["sales@example.test"]);
 });
