@@ -22,6 +22,7 @@ import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicle
 import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPassPhases}
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
+import {createSabySweepClock,summarizeSabySweepAttempts} from "./sabyStageTiming.js";
 
 const LEGACY_PHASES=SABY_LEGACY_PHASES;
 const PHASE_LABELS={
@@ -121,8 +122,10 @@ export async function runSabyContactFirst({
   sessionRunner=withSabyBrowser,collectSections=collectSabySections,
   acquireSabyBrowser,onProgress=async()=>{},persistCheckpoint=async()=>{},
   recoveryWait=ms=>sleep(ms,undefined,{signal:signal??undefined}),maxRestarts=2,
-  collectGarbage=typeof global.gc==="function"?()=>global.gc():null
+  collectGarbage=typeof global.gc==="function"?()=>global.gc():null,
+  monotonicNow=()=>performance.now()
 }={}){
+  const invocationStarted=monotonicNow();
   const settings=sabyStage12Settings(env);
   // This bounds browser lifetime, never the regional sweep. A rotation is
   // ordinary maintenance, not a failed task or a consumed retry.
@@ -156,6 +159,8 @@ export async function runSabyContactFirst({
   const ceased=new Set(entries.filter(entry=>acceptedLegalStatusProof(entry.row)));
   const state=safeState(passState,entries,settings.maxCompanies,env,fleetScope,gaps,ceased);
   state.fleet_categories=fleetCategories;
+  const sweepClock=createSabySweepClock({plannedInns:state.planned_inns,priorCursor:passState,
+    startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
@@ -193,11 +198,12 @@ export async function runSabyContactFirst({
   const reclaim=()=>{
     if(typeof collectGarbage==="function")try{collectGarbage();}catch{/* best effort */}
   };
-  const stateSnapshot=()=>({...state,timing:{...state.timing},attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
+  const stateSnapshot=regionalClock=>({...state,timing:{...state.timing},regional_clock:regionalClock,
+    attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
       scoped_empty_searches:{...scopedEmpty}}:{})});
-  const snapshot=()=>{
+  const snapshot=(returned=false)=>{
     const deferred=[],done=[],skipped=[];
     for(const entry of entries){
       const inn=sabyInn(entry.row["ИНН"]);
@@ -209,6 +215,7 @@ export async function runSabyContactFirst({
     const plannedSet=new Set(state.planned_inns);
     const unscheduled=deferred.filter(id=>!plannedSet.has(id)).length;
     const fullSweepCompleted=state.phase_index===PHASES.length&&!circuitOpen&&!browserError&&!unscheduled;
+    const regionalClock=sweepClock.snapshot(state.timing,{returned,sweepComplete:fullSweepCompleted,enabled:settings.enabled});
     return {
       stats:{enabled:settings.enabled,eligible:entries.length,invalidInnOrName:all.invalid.length,
         duplicateInn:all.duplicates.length,scheduled:planned.length,processed:visited.size,
@@ -221,6 +228,7 @@ export async function runSabyContactFirst({
         browserRotations:rotations,browserSessionTaskLimit:sessionLimit,
         visitStrategy:state.strategy,fleetScope:state.fleet_scope,
         fleetCategoryScope:fleetCategories,timing:{...state.timing},
+        regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
@@ -231,7 +239,7 @@ export async function runSabyContactFirst({
       completedInns:done,deferredInns:settings.enabled?deferred:[],
       skippedLegalCessationInns:skipped,
       attemptedInns:[...visited].filter(id=>deferred.includes(id)),
-      passState:stateSnapshot()
+      passState:stateSnapshot(regionalClock)
     };
   };
   const save=async()=>{
@@ -244,7 +252,7 @@ export async function runSabyContactFirst({
     sabyAddTiming(state.timing,"checkpoint_ms",performance.now()-start);
     return out;
   };
-  if(!settings.enabled)return snapshot();
+  if(!settings.enabled)return snapshot(true);
   abort();
   // Save the migrated cursor BEFORE acquiring Chromium. A memory pause
   // or crash after this boundary cannot migrate it again or erase attempts.
@@ -255,7 +263,7 @@ export async function runSabyContactFirst({
   // Skip entirely completed/empty plans without opening Chromium.
   if(!planned.length||state.phase_index===PHASES.length){
     state.phase_index=PHASES.length;
-    return save();
+    await save();return snapshot(true);
   }
   const circuit=Error("SABY_SECTION_CIRCUIT");
   const log=(event,payload)=>console.info("["+event+"] "+JSON.stringify(payload));
@@ -465,8 +473,9 @@ export async function runSabyContactFirst({
         sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
       }
     }
-    const out=await save();
-    log("SABY_SECTION_DONE",{...out.stats,remaining:out.deferredInns.length});
-    return out;
+    await save();
   }finally{releaseBrowser?.();}
+  const out=snapshot(true);
+  log("SABY_SECTION_DONE",{...out.stats,remaining:out.deferredInns.length});
+  return out;
 }

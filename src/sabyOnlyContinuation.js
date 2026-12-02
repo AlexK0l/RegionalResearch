@@ -12,6 +12,7 @@ import {classifyStage13UnknownModels} from "./priorityStage13AI.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
 import {sabyFleetTreeProductionEnabled} from "./sabyBrowser.js";
 import {runCheckpointedSabyStage12} from "./sabyCheckpointIntegration.js";
+import {startSabyStage12Timer} from "./sabyStageTiming.js";
 import {runSabyOnlyWithRecovery} from "./sabyOnlyRecovery.js";
 import {sabyEligibleRows,sabyInn,sabyStoredSectionCoverage,sabyWorkGaps,sabyHasWork} from "./sabyEnrichment.js";
 import {sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
@@ -248,6 +249,7 @@ export async function runSabyOnlyContinuation({
     return ()=>{};
   }:undefined;
   let outcome;
+  const stage12Timer=startSabyStage12Timer();
   if(contactFirst){
     // Explicit new continuation after an exhausted sweep may retry its gaps;
     // a memory resume preserves the exact per-section cursor.
@@ -288,6 +290,8 @@ export async function runSabyOnlyContinuation({
   }finally{releaseBrowser?.();}
   }
 
+  const stage12Timing=stage12Timer.stop();
+  if(outcome.passState)stage12Timing.saby_pass_state=outcome.passState;
   await onProgress({phase:"priority",step:13,percent:99,
     statuses:stageStatuses.map((s,i)=>i===11
       ?{...s,status:"done",detail:"Текущий проход Saby окончен"}:
@@ -311,7 +315,7 @@ export async function runSabyOnlyContinuation({
       onBatchComplete:aiState=>{
         stage13Cost=Number(aiState.estimated_cost_usd||0);
         return persist("priority",{
-          completed_stage:12,final_result:result,priority_ai_stats:aiState
+          completed_stage:12,final_result:result,priority_ai_stats:aiState,...stage12Timing
         });
       }
     });
@@ -333,7 +337,7 @@ export async function runSabyOnlyContinuation({
     saby_stats:outcome.stats,
     priority_stats:priorityStats,
     priority_ai_stats:priorityAIStats,
-    stage12_duration_ms:Date.now()-startedAt
+    ...stage12Timing
   });
   await report(outcome.stats,true,paused);
   return {

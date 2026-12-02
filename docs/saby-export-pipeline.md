@@ -1315,3 +1315,21 @@ phones, individual phone/email, year-specific finance and fleet).
 Do not approve production or claim fivefold improvement from a sample
 projection. Keep Excel as the principal experimental data source and
 the separately preserved 187 card branch as fallback.
+
+### True regional stage timing
+
+The experimental branch fixes stage12_duration_ms in full, late-resume
+and Saby-only paths: a monotonic timer stops at Stage12 return, before
+post-Saby contacts and Stage13. stage12_duration_scope identifies this
+invocation, not the entire history of a resumed job. Independent prepasses
+inside Stage12 are included; the browser sweep has its own regionalTiming
+clock. The scheduler records a frozen-plan digest, cumulative recorded
+active time, segment count and component times in the durable cursor.
+A checkpoint snapshot ends before its own write; the returned clock
+includes final checkpoint, browser closure and reservation release.
+Resumes mark unmeasured gaps; legacy cursors never acquire invented time.
+Only an uninterrupted returned completed sweep can set full_elapsed_measured;
+this is not completeness of individual fields or proof of the 648-company
+goal. Repeated-visit counts and section masks distinguish targeted retries
+from full reads. Existing retry budgets, pacing, identity checks and the
+pinned 187 release/backup are unchanged.

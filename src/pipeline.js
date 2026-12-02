@@ -28,6 +28,7 @@ import { fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits, validB
 import { COLS, STAT_COLS, MODEL, STEPS } from "./constants.js";
 import { companyEmailCell, mergeCompanyEmail, formatEmailCell } from "./emailContact.js";
 import { runCheckpointedSabyStage12 } from "./sabyCheckpointIntegration.js";
+import {startSabyStage12Timer} from "./sabyStageTiming.js";
 import { applyPriorityStage13 } from "./priorityStage13.js";
 import {finalizeStage13CommercialOutput} from "./priorityStage13Finalize.js";
 import {classifyStage13UnknownModels} from "./priorityStage13AI.js";
@@ -9564,7 +9565,7 @@ ${JSON.stringify(gaps)}
   // deterministic quality gate. Trucks never promote a sales grade to A and
   // contacts never overwrite already verified phone numbers. Disabled by
   // default on VPS, enabled explicitly for Windows testing.
-  const stage12StartedAt = Date.now();
+  const stage12StartedAt = Date.now(),stage12Timer=startSabyStage12Timer();
   startStep(statuses[11]);
   statuses[11].detail = "подготовка Saby · без OpenAI-запросов";
   await progress({phase:"saby", step:12, percent:96});
@@ -9600,6 +9601,7 @@ ${JSON.stringify(gaps)}
         sabyStats:stats});
     }
   });
+  const stage12Timing=stage12Timer.stop();
   const sabyStats=sabyOutcome.stats;
   const sabySystemicFailure = sabyStats.enabled && sabyStats.scheduled>0 &&
     (Boolean(sabyStats.browserError) || sabyStats.circuitOpen ||
@@ -9626,6 +9628,7 @@ ${JSON.stringify(gaps)}
   if(executionMode==="full"&&(publicContactEnabled(process.env)||fnsContactEnabled(process.env))){
     await persistCheckpoint("saby",{
       stage11_completed:true,public_contact_post_saby_ready:true,final_result:finalResult,
+      ...stage12Timing,...(sabyOutcome.passState?{saby_pass_state:sabyOutcome.passState}:{}),
       saby_stats:sabyStats,saby_completed_inns:sabyOutcome.completedInns,
       saby_deferred_inns:sabyOutcome.deferredInns,saby_attempted_inns:sabyOutcome.attemptedInns
     });
@@ -9709,7 +9712,8 @@ ${JSON.stringify(gaps)}
     stage13_duration_ms:statuses[12].completedAt-statuses[12].startedAt,
     stage10_duration_ms: Date.now() - stage10StartedAt,
     stage11_duration_ms: Date.now() - stage11StartedAt,
-    stage12_duration_ms: Date.now() - stage12StartedAt
+    ...stage12Timing,
+    ...(sabyOutcome.passState?{saby_pass_state:sabyOutcome.passState}:{})
   });
 
   return {
