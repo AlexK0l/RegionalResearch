@@ -1114,3 +1114,21 @@ verified_export_supplement and card_187. This is safe passive
 overlap only; active finance widget navigation during generation
 remains disabled until an independently proven UI mechanism can
 retain the receipt correlation and recover the same history.
+
+### Offline historical replay (no new Saby actions)
+
+Before requesting another matched browser run, use
+scripts/saby-export-replay-audit.js --runroot=<existing-private-runroot>
+--stamp=<completed-single-visit-stamp>. It validates the prior v2
+journal, the independent 187 baseline artifact hashes and the exact
+stored comparison. It then applies the new fleet reconciliation rule
+to the historical same-visit independently verified category index,
+and compares all model/year digests with both the original card
+supplement and the complete 187 baseline. A match is a possible
+traversal skip, NOT proof that the live index will be obtainable
+without that traversal, a new acceptance pass or a measured speedup.
+Unrecognized models, prior contradictions, mismatched totals,
+unverified ownership and differing model hashes are reported rather
+than promoted. The tool reads only existing private artifacts, writes
+no files, opens no browser, reads no production SQLite and makes no
+new exports or paid requests.
