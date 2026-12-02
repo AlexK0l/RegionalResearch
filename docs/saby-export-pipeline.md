@@ -713,3 +713,92 @@ This intentionally prioritizes finishing the two remaining companies
 without further speculative UI actions. Positive full-category
 coverage still requires its own live acceptance; do not deploy
 the pilot or claim the requested speed/quality target is met.
+
+## Consolidated acceptance package — 2026-12-02
+
+Audit baseline: deployed 187 (fcc849f), experimental PR190 originally
+40 commits / 34 changed files at 030db0d. Latest real eight-company
+pilot had five parsed receipts (one operator file, four automatic),
+one durable legal-name review and two remaining unsubmitted companies.
+Seven resumes, 548,493 ms cumulative wall time. This is diagnostic
+history, NOT a speed claim. Automated download proved viable only in
+the clean authenticated profile. The optional fleet scroll caused a
+route change; strict owner checks prevented any Save. Prior truck
+counts matched 2/2 and 3/3, and one model/year multiset matched; no
+complete positive fleet yet independently reconciled in that pilot.
+
+Audit decisions and implemented package:
+* Keep the serial exclusive browser, exact two requested sheets, strict
+  legal identity, durable reserve before Save and receipt/file identity.
+  Do not enable the generic two-slot scheduler with the serial UI
+  adapter. Browser policy/authentication unchanged; do not copy the
+  broken profile. No private endpoints or quota circumvention.
+* One bounded pre-reservation UI reset/retry on explicit owner or
+  selection errors, not on arbitrary history/auth/transport failures.
+  Typed company-local search/legal-name reviews are durable, with a
+  three-consecutive-review circuit. Repeated local identity failure
+  can defer only after a positively quiet reset. A reserved/uncertain
+  post-Save operation still stops the entire export pipeline. Existing
+  partial sink/orphan artifacts remain a hard reconciliation blocker.
+* The original plan and prior parsed receipts remain immutable; safely
+  complete only the two unsubmitted companies in the old pilot. A
+  terminal reviewed/failed company is not a quality pass. New plans
+  exclude every previously accounted company and known receipt key.
+  A completed run with reviews requires matching original plan,
+  manifest, ledger, private review records and parsed observations.
+  Filter exclusions before stratified sampling, require 30 new
+  checksum-valid legal entities for the extended test; do not silently
+  shrink or pick only successful companies.
+* No additional scroll to mount fleet summary. Passive exact nav
+  count remains count-only. For the extended 30-company test only,
+  one click on the existing exact fleet navigation control may expose
+  the already-supported drawer category index. No expansion of
+  individual vehicle rows. After any drawer interaction, reopen
+  original verified private route and verify legal owner again.
+  Keep separate original observation timestamps; require matching
+  independent total and strict category index. On a local failure,
+  the single safe pre-Save retry disables this optional drawer probe
+  for that company. Missing model, hidden fleet, contradictory count
+  or unresolved category are not verified zero or full inventory.
+  An About-only export with a contradictory positive live index
+  retains exact own contacts/finance, but fails fleet quality.
+* Staff can use a separately verified exact live card value if XLSX
+  has none; conflicting sources fail the quality gate. Rounded,
+  yearless XLSX revenue is never promoted. Keep new raw contact
+  hashes and group model/year multiset hashes only in private
+  comparison artifacts, bound by their SHA256 in each observation.
+* Run the actual pinned 187 full-card collector on the identical
+  fixed 30-company cohort, with a separate clean headed profile,
+  ordinary auth, all categories and a fresh finance read. Both
+  candidate and reference use configured inter-company pacing.
+  The benchmark is one full-card collector visit per company vs
+  the export pipeline, NOT a full Stage12 scheduler/end-to-end
+  regional benchmark. Candidate wall includes authentication,
+  preflight, export wait, writes and any resume time; baseline
+  includes its fresh login, collector and pacing. No comparison
+  of unequal/partial samples as a successful speedup. Require
+  exact company/card, preserved prior and fresh baseline contacts,
+  confirmed annual finance/staff, independently reconciled fleet
+  counts and matching verified model/year multisets. A full
+  acceptance requires quality pass AND measured >=5x ratio.
+* scripts/saby-export-vps-suite.sh runs the old continuation, the
+  new fixed 30-company pilot and the matched 187 collector in one
+  operator command. Each phase has the existing idle/exclusive
+  guard, private artifacts, bounded systemd unit and verified
+  production restoration before starting the next. A persistent
+  batch stamp prevents silently creating another cohort on rerun.
+  No production checkout update, DB write, OpenAI call or automatic
+  rollout, even if acceptance passes.
+
+Open limitations: the extended drawer-only index and 30-company
+suite have not yet had live VPS acceptance. The old profile exit
+root cause remains unknown; clean profile is the demonstrated
+alternative. Saby bulk quota is not established; use at most the
+explicit original remaining and 30 new ordinary UI exports in
+this suite, stop on service/limit/ambiguous receipt, do not replay.
+Candidate parser still has bounded ZIP/XML constraints; a rejected
+file needs explicit review, never a second Save. The direct 187
+reference does not measure scheduler retries or all commercial
+sheets; 12-digit INNs and production integration remain out of
+scope. Meeting the 5x goal is unproven; do not treat green offline
+tests as live speed/quality evidence.

@@ -5,6 +5,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
+import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
 import {isSabyExportDeferredReason} from "../src/sabyExportDeferred.js";
@@ -199,7 +200,11 @@ async function main(){
       excludedReceiptKeys:[...new Set([...(pilot?.excluded_receipt_keys||[]),
         ...(resume?.ledger.items.map(t=>t.receipt_key).filter(Boolean)||[])])],
       openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
+    let attemptedCompanies=0;
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+      ...(extended?{beforeCompany:async()=>{
+        if(attemptedCompanies++)await sleep(settings.delayMs);
+      }}:{}),
       // Do not classify arbitrary message text. Only the production
       // typed company-local legal-name review from openCompany qualifies.
       ...(pilot?{
@@ -272,8 +277,11 @@ async function main(){
             ...(o.file_source?{file_source:o.file_source}:{}),
             live_evidence:o.live_evidence,fleet:o.fleet
           },{exclusive:true});
-          if(extended)await atomicJson(dest,"comparison-"+ticket.id+".json",
-            projectSabyExportAcceptance(o,ticket),{exclusive:true});
+          if(extended){
+            const comparison=projectSabyExportAcceptance(o,ticket,summary.quality);
+            summary.comparison_sha256=createHash("sha256").update(JSON.stringify(comparison,null,2)+"\n").digest("hex");
+            await atomicJson(dest,"comparison-"+ticket.id+".json",comparison,{exclusive:true});
+          }
           supplements.delete(ticket.owner.inn);
         }
         await atomicJson(dest,"observation-"+ticket.id+".json",summary,{exclusive:true});
@@ -281,7 +289,7 @@ async function main(){
       }
     });
   },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
-    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"}:{}),
+    ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true",SABY_PUBLIC_IDENTITY_FALLBACK_ENABLED:"true"}:{}),
     ...(isolated?{SABY_PROFILE_DIR:isolatedProfile}:{})},
     autoLogin:!isolated,acceptDownloads:true,downloadsPath});
   }finally{

@@ -31,7 +31,7 @@ function fleetProjection(whole,partial,trucks){
     truck_model_sha256:trucks?groupDigest({category:"Грузовые",...trucks}).model_year_sha256:
       t?.model_year_sha256??(count===0?hash("[]"):null)};
 }
-export function projectSabyExportAcceptance(o,t){
+export function projectSabyExportAcceptance(o,t,quality=null){
   need(o?.identity?.status==="matched_export"&&o.identity.inn===t.owner.inn&&o.identity.kpp===t.owner.kpp&&
     sabyNameMatches(o.identity.name,t.owner.name)&&/^[a-f0-9]{64}$/.test(o.file_sha256||""),"EXPORT_OWNER");
   const fin=validSabyFinancialEvidence(o.live_evidence?.financials),staff=integer(o.financials?.employees);
@@ -41,7 +41,13 @@ export function projectSabyExportAcceptance(o,t){
     revenue_rub:fin?.revenue_rub??null,revenue_year:fin?.revenue_year??null,
     employees:staff??fin?.employees??null,employee_conflict:staff!==null&&fin?.employees!=null&&staff!==fin.employees,
     fleet:fleetProjection(whole,partial,null),exported_rows:integer(o.fleet?.exported_rows)??0,
-    file_source:o.file_source??"automated"};
+    file_source:o.file_source??"automated",
+    live_positive_total:integer(o.live_evidence?.navigation_total)??integer(o.live_evidence?.index?.count),
+    prior_quality:quality?{
+      missing_phones:quality.missing_prior_phones,missing_emails:quality.missing_prior_emails,
+      unresolved_groups:quality.fleet.unresolved_prior_groups,changed_groups:quality.fleet.changed_prior_groups,
+      truck_count:quality.fleet.truck_count_comparison,truck_models:quality.fleet.truck_model_comparison
+    }:null};
 }
 export function projectSaby187Acceptance(record,row,elapsed_ms){
   const inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
@@ -114,6 +120,13 @@ export function compareSabyExportAcceptance({ids,baseline,candidate,baselineMs,c
     // All positive exported rows must have their own contemporaneous
     // independent index; equal historical raw counts are not enough.
     if(c.exported_rows>0&&cf.index_total!==c.exported_rows)issues.push("export_inventory_not_independently_reconciled");
+    if(c.live_positive_total>0&&c.live_positive_total!==c.exported_rows)issues.push("live_total_export_conflict");
+    const prior=c.prior_quality;
+    if(prior?.missing_phones>0)issues.push("prior_phones_lost");
+    if(prior?.missing_emails>0)issues.push("prior_emails_lost");
+    if(prior?.unresolved_groups>0||prior?.changed_groups>0)issues.push("prior_verified_groups_unresolved");
+    if(["unavailable","changed"].includes(prior?.truck_count)||["unavailable","changed"].includes(prior?.truck_models))
+      issues.push("prior_verified_trucks_unresolved");
     if(c.file_source!=="automated")issues.push("not_automated");
     return {inn,baseline:"verified",candidate:"verified",issues,lost_phones,lost_emails,
       added_phones:c.phones.filter(x=>!b.phones.includes(x)).length,
@@ -133,9 +146,10 @@ export function compareSabyExportAcceptance({ids,baseline,candidate,baselineMs,c
   const complete=baselineComplete&&candidateComplete&&baseline.length===ids.length&&candidate.length===ids.length;
   const quality=complete&&rows.every(r=>r.issues.length===0);
   return {version:1,scope:"matched_single_full_card_visit_vs_export_pipeline",companies:ids.length,
-    baseline_ms:baselineMs,candidate_ms:candidateMs,speedup:Math.round(speedup*100)/100,
+    baseline_ms:baselineMs,candidate_ms:candidateMs,
+    raw_wall_ratio:Math.round(speedup*100)/100,speedup:complete?Math.round(speedup*100)/100:null,
     baseline:counts(baseline),candidate:counts(candidate),lost_phones:sum("lost_phones"),lost_emails:sum("lost_emails"),
     added_phones:sum("added_phones"),added_emails:sum("added_emails"),
-    complete,quality_pass:quality,target_5x_met:speedup>=5,
+    complete,quality_pass:quality,target_5x_met:complete&&speedup>=5,
     acceptance_pass:quality&&speedup>=5,rows};
 }

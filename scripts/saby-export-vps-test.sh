@@ -187,7 +187,7 @@ try{
 JS
     PILOT_ARGS+=(--operator-confirm-existing --operator-file="$OPERATOR_FILE" --operator-sha256="$OPERATOR_SHA")
   fi
-  RUNTIME=1800
+  RUNTIME=5400
 elif [ "$PILOT" = 1 ]; then
   echo "=== READ-ONLY PILOT PLAN ==="
   PLAN="$RUNROOT/pilot-$STAMP.json"

@@ -49,3 +49,16 @@ test("operator handoff, different branch and incomplete matched cohort cannot pa
   assert.ok(r.rows[0].issues.includes("not_automated"));assert.ok(r.rows[1].issues.includes("card_identity_not_comparable"));
   assert.equal(compareSabyExportAcceptance({...make(),candidate:make().candidate.slice(0,1)}).complete,false);
 });
+
+test("prior evidence loss and a positive live count conflicting with hidden/empty XLSX block acceptance",()=>{
+  const f=make(),c=f.candidate[0];
+  c.prior_quality={missing_phones:1,missing_emails:0,unresolved_groups:1,changed_groups:0,
+    truck_count:"unavailable",truck_models:"unavailable"};
+  c.live_positive_total=2;
+  const r=compareSabyExportAcceptance(f);
+  assert.equal(r.quality_pass,false);
+  for(const reason of ["prior_phones_lost","prior_verified_groups_unresolved","prior_verified_trucks_unresolved","live_total_export_conflict"])
+    assert.ok(r.rows[0].issues.includes(reason));
+  const short=compareSabyExportAcceptance({...make(),candidate:make().candidate.slice(0,1)});
+  assert.equal(short.speedup,null);assert.equal(short.target_5x_met,false);
+});

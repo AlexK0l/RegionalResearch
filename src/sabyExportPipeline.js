@@ -18,7 +18,7 @@ export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
-  maxConsecutiveDeferred=3,
+  maxConsecutiveDeferred=3,beforeCompany=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -48,7 +48,8 @@ export async function runSabyExportPipeline({
   need((classifyCardError===null&&persistDeferred===null&&priorDeferred.length===0)||
     (maxPending===1&&typeof classifyCardError==="function"&&typeof persistDeferred==="function"),"DEFERRED_CONFIG");
   need(recoverPreSubmit===null||(maxPending===1&&typeof recoverPreSubmit==="function"),"PRE_SUBMIT_RECOVERY_CONFIG");
-  need(Number.isInteger(maxConsecutiveDeferred)&&maxConsecutiveDeferred>=1&&maxConsecutiveDeferred<=10,"DEFERRED_CIRCUIT");
+  need(Number.isInteger(maxConsecutiveDeferred)&&maxConsecutiveDeferred>=1&&maxConsecutiveDeferred<=10&&
+    (beforeCompany===null||typeof beforeCompany==="function"),"DEFERRED_CIRCUIT");
   const review=structuredClone(priorDeferred);
   let idle=0,stopped=null,consecutiveDeferred=0;
   const summary=()=>({
@@ -169,6 +170,7 @@ export async function runSabyExportPipeline({
     while(queue.pending()<maxPending&&!stopped){
       const row=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
       if(!row)break;
+      if(beforeCompany)await beforeCompany(row);
       let owner,selected,preError=null,phase="open",retried=false;
       const prepare=async()=>{
         phase="open";

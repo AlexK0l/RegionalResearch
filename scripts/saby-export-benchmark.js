@@ -42,7 +42,7 @@ async function checked(){
   const rows=ledger.items.filter(t=>t.state==="parsed").map(t=>readSabyResumeFile(path.join(candidate,"comparison-"+t.id+".json")).value);
   need(rows.every(r=>r.file_source==="automated"),"OPERATOR_NOT_MATCHED_BENCHMARK");
   need(command("git",["-C",base,"rev-parse","HEAD"])===BASE&&
-    command("git",["-C",base,"status","--porcelain","--untracked-files=no","--","src","package.json","package-lock.json"])==="","BASE_CODE");
+    command("git",["-C",base,"status","--porcelain","--untracked-files=normal","--","src","package.json","package-lock.json"])==="","BASE_CODE");
   return {root,stamp,candidate,plan,sha:p.sha,out,base,rows,report};
 }
 async function main(){

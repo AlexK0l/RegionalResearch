@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 const script=fileURLToPath(new URL("../scripts/saby-export-vps-test.sh",import.meta.url));
+const suite=fileURLToPath(new URL("../scripts/saby-export-vps-suite.sh",import.meta.url));
 test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   {skip:process.platform==="win32"},()=>{
   const syntax=spawnSync("bash",["-n",script],{encoding:"utf8",timeout:10000});
@@ -15,4 +16,13 @@ test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   assert.match(help.stdout,/--resume-pilot-file=RUN_STAMP SHA256/);
   assert.match(help.stdout,/--pilot-batch=RUN_STAMP/);
   assert.match(help.stdout,/--benchmark-base=RUN_STAMP/);
+});
+
+test("single acceptance suite has valid Bash syntax, nonmutating help and explicit 30-company scope",
+  {skip:process.platform==="win32"},()=>{
+  assert.equal(spawnSync("bash",["-n",suite],{encoding:"utf8",timeout:10000}).status,0);
+  const h=spawnSync("bash",[suite,"--help"],{encoding:"utf8",timeout:10000});
+  assert.equal(h.status,0,h.stderr);assert.match(h.stdout,/30-company/);assert.match(h.stdout,/187/);
+  const invalid=spawnSync("bash",[suite,"invalid","--resume=invalid"],{encoding:"utf8",timeout:10000});
+  assert.notEqual(invalid.status,0);
 });

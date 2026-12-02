@@ -69,8 +69,8 @@ export function auditCompletedSabyExports(root){
         need(e.id===t.id&&e.inn===t.owner.inn&&e.file_sha256===t.file_sha256&&
           (e.file_source??null)===(t.file_source??null),"PRIOR_VEHICLE_EVIDENCE");
         if(ids.length===30){
-          const c=load(path.join(dir,"comparison-"+t.id+".json"));
-          need(c.id===t.id&&c.inn===t.owner.inn&&c.file_sha256===t.file_sha256&&
+          const comparison=readSabyResumeFile(path.join(dir,"comparison-"+t.id+".json")),c=comparison.value;
+          need(s.comparison_sha256===comparison.sha&&c.id===t.id&&c.inn===t.owner.inn&&c.file_sha256===t.file_sha256&&
             c.owner?.kpp===t.owner.kpp&&c.owner?.source_url===t.owner.source_url&&
             c.file_source===(t.file_source??"automated"),"PRIOR_COMPARISON");
         }

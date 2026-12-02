@@ -97,6 +97,12 @@ export function loadSabyExportResume(dir,pilotPath){
     need(obs.id===t.id&&obs.inn===t.owner.inn&&obs.file_sha256===t.file_sha256&&obs.identity==="matched_export"&&
       (obs.file_source??null)===(t.file_source??null)&&
       sameSabyExportSelection(obs.selected_request,t.selected_request)&&report.observations.some(x=>sameJson(x,obs)),"OBSERVATION");
+    if(ids.length===30){
+      const comparison=readSabyResumeFile(path.join(dir,"comparison-"+t.id+".json")),c=comparison.value;
+      need(obs.comparison_sha256===comparison.sha&&c.id===t.id&&c.inn===t.owner.inn&&c.file_sha256===t.file_sha256&&
+        c.owner?.kpp===t.owner.kpp&&c.owner?.source_url===t.owner.source_url&&
+        c.file_source===(t.file_source??"automated"),"COMPARISON_EVIDENCE");
+    }
   }
   // An interrupted sink write requires explicit reconciliation, not
   // overwriting the old observation or fabricating a second one.
