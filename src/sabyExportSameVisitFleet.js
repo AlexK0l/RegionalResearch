@@ -73,3 +73,124 @@ export async function observeSabySameVisitFleetProof({ticket,evidence,reference,
       vehicles:g.vehicles==null?null:g.vehicles.map(v=>({model:v.model,year:v.year??null}))}))}};
   return validateSabySameVisitFleetProof({ticket,evidence,reference,proof})?proof:null;
 }
+
+
+// Select only whole categories from an incomplete workbook. The live
+// index proves every category/count, not just the truck total. Incomplete
+// or conflicting categories remain on the actual card traversal list.
+// Do not modify the existing version-1 whole-workbook proof.
+const sameCategories=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&
+  new Set(a.map(g=>g.category)).size===a.length&&
+  new Set(b.map(g=>g.category)).size===b.length&&
+  a.every(g=>b.some(x=>x.category===g.category&&x.count===g.count));
+const digestGroup=g=>fleetProjection({status:"verified",count:g.count,groups:[g]},null,null).groups[0];
+export function planSabySameVisitFleetCategories({ticket,evidence,reference,summary}={}){
+  const c=evidence?.candidate,v=evidence?.vehicle,f=v?.fleet,owner=ticket?.owner;
+  if(ticket?.state!=="parsed"||!hex(ticket.file_sha256)||!hex(ticket.receipt_key)||
+    ticket.file_source==="operator_supplied"||c?.file_source!=="automated"||
+    c.status!=="verified"||c.id!==ticket.id||c.inn!==owner?.inn||
+    c.owner?.inn!==owner.inn||c.owner.kpp!==owner.kpp||
+    !sabyNameMatches(owner.name,c.owner.name)||c.owner.source_url!==owner.source_url||
+    c.file_sha256!==ticket.file_sha256||v?.id!==ticket.id||v?.inn!==owner.inn||
+    v?.file_sha256!==ticket.file_sha256||c.fleet_section_unavailable===true||
+    ticket.selected_request?.fleet_unavailable===true||c.fleet.full_inventory===true||
+    f?.sheet_status!=="visible"||!["exported","index_reconciled_partial"].includes(f.status)||
+    f.duplicate_vin_rows!==0||!Number.isSafeInteger(f.exported_rows)||f.exported_rows<1||f.exported_rows>=10000||
+    !Number.isSafeInteger(f.model_rows)||f.model_rows<1||f.model_rows>=f.exported_rows||
+    c.exported_rows!==f.exported_rows||
+    (c.live_positive_total!=null&&c.live_positive_total!==f.exported_rows)||
+    reference?.inn!==owner.inn||!Array.isArray(summary?.groups)||!Array.isArray(f.groups)||
+    summary.count!==f.exported_rows)return null;
+  const index=verifiedSabyVehiclePartial({status:"partial",announced_count:summary.count,
+    categories:summary.groups.map(g=>({category:g.category,count:g.count})),groups:[]});
+  if(!index||!sameCategories(index.categories,f.groups)||
+    f.groups.some(g=>!Array.isArray(g.vehicles)||g.vehicles.length!==g.count||
+      !Number.isSafeInteger(g.model_rows)||g.model_rows<0||g.model_rows>g.count||
+      g.model_rows!==g.vehicles.filter(x=>typeof x.label==="string"&&x.label.trim()).length)||
+    f.groups.reduce((n,g)=>n+g.model_rows,0)!==f.model_rows)return null;
+  const truckCount=index.categories.find(g=>g.category==="Грузовые")?.count??0;
+  if(reference.fleet.count!==null&&reference.fleet.count!==index.announced_count||
+    reference.trucks.count!==null&&reference.trucks.count!==truckCount||
+    (reference.fleet.categories||[]).some(g=>!index.categories.some(x=>x.category===g.category&&x.count===g.count)))
+    return null;
+  const complete=[];
+  for(const g of index.categories){
+    const live=summary.groups.find(x=>x.category===g.category);
+    const exported=f.groups.find(x=>x.category===g.category);
+    if(exported.model_rows!==g.count)continue;
+    const verified=verifiedSabyVehicleFleet({status:"verified",count:g.count,
+      groups:[{...g,vehicles:exported.vehicles.map(x=>({model:x.label,year:x.year??null}))}]});
+    if(!verified)continue;
+    const digest=digestGroup(verified.groups[0]);
+    if(live.vehicles!=null){
+      // A complete preview already costs no traversal. A disagreement
+      // with it is a warning against skipping ANY category in this visit.
+      const current=verifiedSabyVehicleFleet({status:"verified",count:g.count,groups:[live]});
+      if(!current||!groupsEqual(digest,digestGroup(current.groups[0])))return null;
+      continue;
+    }
+    const prior=reference.fleet.groups.find(x=>x.category===g.category);
+    if(prior&&!groupsEqual(prior,digest))continue;
+    if(g.category==="Грузовые"&&reference.trucks.count>0&&
+      reference.trucks.model_year_sha256!==digest.model_year_sha256)continue;
+    complete.push(digest);
+  }
+  if(!complete.length)return null;
+  return {index_total:index.announced_count,categories:index.categories,groups:complete};
+}
+export function validateSabySameVisitCategoryProof({ticket,evidence,reference,proof}={}){
+  if(proof?.version!==2||proof.ticket_id!==ticket?.id||proof.receipt_key!==ticket?.receipt_key||
+    proof.file_sha256!==ticket?.file_sha256||proof.vehicle_sha256!==evidence?.vehicle_sha256||
+    !hex(proof.vehicle_sha256)||!sameOwner(ticket.owner,proof.owner))return null;
+  const times=[ticket.owner.verified_at,ticket.updated_at,proof.owner.verified_at,proof.observed_at].map(Date.parse);
+  if(!times.every(Number.isFinite)||!times.every((n,i)=>i===0||n>=times[i-1])||
+    times[3]-times[0]>180000)return null;
+  const plan=planSabySameVisitFleetCategories({ticket,evidence,reference,summary:proof.summary});
+  return plan&&JSON.stringify(proof.selected_categories)===JSON.stringify(plan.groups.map(g=>g.category))?plan:null;
+}
+export async function observeSabySameVisitCategoryProof({ticket,evidence,reference,summary,readOwner,
+  now=()=>new Date().toISOString()}={}){
+  const plan=planSabySameVisitFleetCategories({ticket,evidence,reference,summary});
+  if(!plan)return null;
+  const owner=await readOwner();
+  if(!owner)return null;
+  const proof={version:2,ticket_id:ticket.id,receipt_key:ticket.receipt_key,
+    file_sha256:ticket.file_sha256,vehicle_sha256:evidence.vehicle_sha256,
+    owner:structuredClone(owner),observed_at:now(),
+    summary:{count:summary.count,groups:summary.groups.map(g=>({category:g.category,count:g.count,
+      vehicles:g.vehicles==null?null:g.vehicles.map(v=>({model:v.model,year:v.year??null}))}))},
+    selected_categories:plan.groups.map(g=>g.category)};
+  return validateSabySameVisitCategoryProof({ticket,evidence,reference,proof})?proof:null;
+}
+// Join only exact disjoint whole groups from the SAME visit. The card's
+// projection remains an independent partial; neither stored history nor
+// exported unknown models are promoted. Never fill gaps from another visit.
+export function combineSabySameVisitCategoryProof({ticket,evidence,reference,proof,card}={}){
+  const plan=validateSabySameVisitCategoryProof({ticket,evidence,reference,proof});
+  if(!plan||card?.status!=="verified"||card.owner_proof!=="fresh_scoped_owner"||
+    !sameOwner(ticket.owner,{...card.owner,verified:true})||
+    !Number.isFinite(Date.parse(card.owner_verified_at))||
+    Date.parse(card.owner_verified_at)<Date.parse(ticket.owner.verified_at)||
+    Date.parse(card.owner_verified_at)>Date.parse(proof.owner.verified_at))return null;
+  const cf=card.fleet;
+  if(!cf||cf.full_inventory||cf.index_total!==plan.index_total||!sameCategories(cf.categories,plan.categories)||
+    !Array.isArray(cf.groups)||new Set(cf.groups.map(g=>g.category)).size!==cf.groups.length||
+    cf.groups.some(g=>!hex(g.model_year_sha256)||
+      !plan.categories.some(x=>x.category===g.category&&x.count===g.count)))return null;
+  // A real card group can override a planned skip only if it agrees.
+  // Never claim a hybrid result if no workbook group was actually used.
+  if(plan.groups.some(g=>cf.groups.some(x=>x.category===g.category&&!groupsEqual(g,x))))return null;
+  const added=plan.groups.filter(g=>!cf.groups.some(x=>x.category===g.category));
+  if(!added.length)return null;
+  const groups=plan.categories.flatMap(g=>{
+    const verified=cf.groups.find(x=>x.category===g.category)||added.find(x=>x.category===g.category);
+    return verified?[verified]:[];
+  });
+  const truck_count=plan.categories.find(g=>g.category==="Грузовые")?.count??0;
+  const truck=groups.find(g=>g.category==="Грузовые");
+  if(cf.truck_count!==null&&cf.truck_count!==truck_count||
+    cf.truck_model_sha256!==null&&truck&&cf.truck_model_sha256!==truck.model_year_sha256)return null;
+  return {index_total:plan.index_total,full_inventory:groups.length===plan.categories.length,
+    categories:plan.categories,groups,truck_count,
+    truck_model_sha256:truck?.model_year_sha256??cf.truck_model_sha256};
+}

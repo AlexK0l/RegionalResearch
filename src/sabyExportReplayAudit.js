@@ -3,7 +3,7 @@
 // rule offline, but cannot prove that the index could have been obtained
 // without the full traversal in a future live visit. Never emit a new
 // receipt, live proof, quality acceptance or estimated wall-clock speed.
-import {reconcileSabySameVisitFleet} from "./sabyExportSameVisitFleet.js";
+import {reconcileSabySameVisitFleet,planSabySameVisitFleetCategories} from "./sabyExportSameVisitFleet.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 const sameGroup=(a,b)=>a.category===b.category&&a.count===b.count&&a.model_year_sha256===b.model_year_sha256;
@@ -37,7 +37,25 @@ export function classifySabyExportReplay({ticket,evidence,reference,inline,basel
   if(!row.exported_rows)return finish("no_positive_export_rows");
   if(f.status!=="exported"||f.sheet_status!=="visible"||f.duplicate_vin_rows!==0)
     return finish("invalid_or_partial_export");
-  if(f.model_rows!==f.exported_rows)return finish("incomplete_export_models");
+  if(f.model_rows!==f.exported_rows){
+    // Historical upper bound: assume the verified category index alone
+    // is available; complete live previews may already cost no traversal.
+    let matched=[];
+    if(card?.status==="verified"&&card.owner_proof==="fresh_scoped_owner"&&
+      compatibleOwner(ticket.owner,card.owner)&&card.owner.kpp===ticket.owner.kpp&&
+      card.fleet?.full_inventory===true&&baseline?.status==="verified"&&
+      compatibleOwner(ticket.owner,baseline.owner)&&baseline.fleet?.full_inventory===true&&
+      card.fleet.index_total===f.exported_rows&&baseline.fleet.index_total===f.exported_rows&&
+      card.fleet.categories.length===baseline.fleet.categories.length&&
+      card.fleet.categories.every(g=>baseline.fleet.categories.some(x=>sameCategory(g,x)))){
+      const summary={count:card.fleet.index_total,groups:card.fleet.categories.map(g=>({...g,vehicles:null}))};
+      const plan=planSabySameVisitFleetCategories({ticket,evidence,reference,summary});
+      matched=(plan?.groups||[]).filter(g=>card.fleet.groups.some(x=>sameGroup(g,x))&&
+        baseline.fleet.groups.some(x=>sameGroup(g,x)));
+    }
+    return finish("incomplete_export_models",{matching_complete_categories:matched.length,
+      matching_complete_category_rows:matched.reduce((n,g)=>n+g.count,0)});
+  }
   if(c.live_positive_total!=null&&c.live_positive_total!==f.exported_rows)
     return finish("pre_export_total_conflict");
   // Use only the historical SAME-VISIT independently checked card
@@ -69,6 +87,8 @@ export function summarizeSabyExportReplay(rows){
     companies:rows.length,reasons,exact_historical_matches:rows.filter(r=>r.eligible_for_live_probe).length,
     matching_rows:rows.filter(r=>r.eligible_for_live_probe).reduce((n,r)=>n+r.exported_rows,0),
     possible_traversal_skips:rows.filter(r=>r.eligible_for_live_probe&&r.full_card_requested).length,
+    matching_partial_categories:rows.reduce((n,r)=>n+(r.matching_complete_categories??0),0),
+    matching_partial_category_rows:rows.reduce((n,r)=>n+(r.matching_complete_category_rows??0),0),
     previously_lost_phones:rows.reduce((n,r)=>n+(r.baseline_lost_phones??0),0),
     previously_lost_emails:rows.reduce((n,r)=>n+(r.baseline_lost_emails??0),0),rows};
 }

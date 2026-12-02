@@ -2186,20 +2186,23 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       const verifiedCategories=new Set(priorPartial?.groups.map(g=>g.category)||[]);
       const retryPriorityCategories=priorPartial?.categories
         .filter(g=>!verifiedCategories.has(g.category)).map(g=>g.category)||[];
+      const readScopedFleetOwner=async()=>{
+        const current=page.url();
+        if(!repairOwner||!sameCard()||!safeSabyNavigationUrl(current))return null;
+        const checked=await bindSabyExportCard(page,{identity,verifiedRoute:current},{
+          inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp]});
+        return checked&&sameCard()&&page.url()===current?checked.owner:null;
+      };
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          // Both experimental paths rebind the actual current same-card
+          // owner. No navigation or inferred KPP is introduced here.
           ...(repairOwner&&typeof sections?.reconcileExportSummary==="function"?{
-            reconcileExportSummary:summary=>sections.reconcileExportSummary(summary,async()=>{
-              const current=page.url();
-              if(!sameCard()||!safeSabyNavigationUrl(current))return null;
-              // Rebind on the actual current approved same-card route.
-              // Do not reopen, infer a KPP from the file or accept a
-              // foreign contractor ID just because category counts agree.
-              const checked=await bindSabyExportCard(page,{identity,verifiedRoute:current},{
-                inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp]});
-              return checked&&sameCard()&&page.url()===current?checked.owner:null;
-            })
+            reconcileExportSummary:summary=>sections.reconcileExportSummary(summary,readScopedFleetOwner)
+          }:{}),
+          ...(repairOwner&&typeof sections?.reconcileExportCategories==="function"?{
+            reconcileExportCategories:summary=>sections.reconcileExportCategories(summary,readScopedFleetOwner)
           }:{}),
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
@@ -2213,6 +2216,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         if(!sameCard())throw new SabyReview("Saby card changed",{scope:"company",code:"card_changed"});
         if(all.navigationAttempted)fleetProgress.category_navigation_attempted=true;
         if(all.exportIndexProof)result.export_index_proof=all.exportIndexProof;
+        if(all.exportCategoryProof)result.export_category_proof=all.exportCategoryProof;
+        if(all.fleet)delete result.export_category_proof;
         if(all.fleet)result.vehicle_fleet=all.fleet;
         if(all.partial)result.vehicle_fleet_partial=all.partial;
         if(all.trucks)result.trucks=all.trucks;
@@ -2230,6 +2235,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       // An already attempted/encountered all-category drawer must not
       // trigger another independent truck-only opener in the same visit.
       const handled=all=>all.exportIndexProof||all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
+        all.exportCategoryProof?.selected_categories.includes("Грузовые")||
         all.partial&&!all.partial.categories.some(g=>g.category==="Грузовые");
       let afterHeading=null;
       if(allVehicles){

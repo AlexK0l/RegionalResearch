@@ -66,7 +66,7 @@ function sameOwner(a,b){
     compareSabyVerifiedFleetDetail(a.source_url,b.source_url).ok;
 }
 export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,row,expectedOwner=null,gaps,repairStatus,
-  reconciledFleet=null}={}){
+  reconciledFleet=null,reconciledCategories=null}={}){
   checkReference(reference);checkProjection(candidate,reference.inn);checkProjection(card,reference.inn);
   need(sabyInn(row?.["ИНН"])===reference.inn&&typeof row?.["Организация"]==="string","ROW");
   need(JSON.stringify(gaps)===JSON.stringify(planSabyExportGaps(candidate,reference)),"GAP_PLAN");
@@ -119,7 +119,12 @@ export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,r
     need(!cf?.full_inventory,"RECONCILED_CARD_CONFLICT");
     fleet=reconciledFleet;sources.fleet="xlsx_same_visit_index";
   }
-  if(cf&&(cf.full_inventory||cf.index_total!==null||cf.truck_count!==null)){
+  if(reconciledCategories){
+    need(!reconciledFleet&&x&&c&&gaps.trucks&&cf&&!cf.full_inventory&&
+      reconciledCategories.index_total===x.exported_rows,"RECONCILED_CATEGORIES");
+    fleet=reconciledCategories;sources.fleet="xlsx_card_same_visit_categories";
+  }
+  if(!reconciledCategories&&cf&&(cf.full_inventory||cf.index_total!==null||cf.truck_count!==null)){
     if(fleet?.full_inventory){
       if(cf.full_inventory&&(cf.index_total!==fleet.index_total||signature(cf.groups)!==signature(fleet.groups)))
         issues.push("fresh_fleet_conflict");

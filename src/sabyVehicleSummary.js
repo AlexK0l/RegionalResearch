@@ -422,7 +422,7 @@ export async function collectSabyVehicleInventory(page,{
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
   readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
-  reconcileExportSummary=null
+  reconcileExportSummary=null,reconcileExportCategories=null
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -481,6 +481,21 @@ export async function collectSabyVehicleInventory(page,{
       return {...missing,status:"xlsx_same_visit_index_reconciled",drawerOpened:opened,exportIndexProof:proof};
     }
   }
+  let categoryProof=null;
+  const skipped=new Set();
+  if(!quick&&typeof reconcileExportCategories==="function"&&s.groups.some(g=>!g.vehicles)){
+    let proof=null;
+    try{proof=await reconcileExportCategories(s);}catch{/* preserve original traversal */}
+    if(!same())return missing;
+    const names=proof?.selected_categories;
+    if(proof?.version===2&&Array.isArray(names)&&names.length>0&&
+      new Set(names).size===names.length&&names.every(name=>s.groups.some(g=>g.category===name&&!g.vehicles))){
+      categoryProof=proof;
+      for(const name of names)skipped.add(name);
+      notify(onDiagnostic,{reason:"xlsx_same_visit_categories_selected",groups:skipped.size,
+        vehicles:s.groups.filter(g=>skipped.has(g.category)).reduce((n,g)=>n+g.count,0)});
+    }
+  }
   const outcome=()=>{
     if(!same())return missing;
     const fleet=verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups});
@@ -492,10 +507,12 @@ export async function collectSabyVehicleInventory(page,{
       groups:s.groups.filter(g=>g.vehicles)
     });
     return {status:fleet?"verified":"partial",fleet,partial,trucks,drawerOpened:opened,
-      drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted};
+      drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted,
+      ...(categoryProof&&partial?{exportCategoryProof:categoryProof}:{})};
   };
   if(s.groups.every(g=>g.vehicles)||quick)return outcome();
-  const pending=s.groups.filter(g=>!g.vehicles);
+  const pending=s.groups.filter(g=>!g.vehicles&&!skipped.has(g.category));
+  if(!pending.length)return outcome();
   // A retry can have several large independently verified categories
   // already persisted. Re-read all categories for any fresh complete
   // fleet, but spend the bounded window on the unresolved ones FIRST.

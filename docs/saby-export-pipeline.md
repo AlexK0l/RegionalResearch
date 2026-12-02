@@ -1132,3 +1132,34 @@ unverified ownership and differing model hashes are reported rather
 than promoted. The tool reads only existing private artifacts, writes
 no files, opens no browser, reads no production SQLite and makes no
 new exports or paid requests.
+
+### Partial XLSX categories after the historical replay
+
+The actual offline replay of completed run 1796203123 confirmed
+11/17 positive workbooks, 39/103 vehicle rows, with exact independent
+full-card model/year digests. Six positive workbooks (64 rows) were
+blocked by incomplete model labels. No new export, production write
+or paid request was made. This is a historical counterfactual, not a
+measured speedup.
+
+A separate version-2 category proof now permits the isolated same-
+visit collector to skip a complete XLSX category while still collecting
+the other categories. Every count must reconcile with the full live
+index, the receipt/file/raw-evidence hashes and fresh scoped legal
+owner must match, and prior count/known-group controls are preserved.
+A disagreement with a complete live preview blocks the optimization.
+A missing or invalid model never authorizes skipping its category.
+The card collector keeps an independent partial result; it never
+injects XLSX models into the card's evidence. The journal recomputes
+both the category plan and the disjoint combined projection from
+the bound proof, actual card categories and immutable workbook.
+A whole combined fleet is reported only when every category is
+complete. Incomplete combined fleets stay partial; source
+xlsx_card_same_visit_categories is distinct from a whole XLSX,
+and export_full_inventory remains false for this hybrid. Old v2
+journal rows and reports retain their exact prior meaning.
+The offline replay tool also reports the theoretical maximum count
+of complete categories matching both historical card projections.
+The actual number of avoided traversals can be smaller if live
+previews were already complete. No production settings, baseline
+collector behavior or new export protocol is enabled.

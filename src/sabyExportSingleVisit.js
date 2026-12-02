@@ -10,7 +10,7 @@ import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "./sabyExportGapPlan.js";
-import {validateSabySameVisitFleetProof} from "./sabyExportSameVisitFleet.js";
+import {validateSabySameVisitFleetProof,combineSabySameVisitCategoryProof} from "./sabyExportSameVisitFleet.js";
 import {combineSabyPendingFinance} from "./sabyExportPendingFinance.js";
 
 export const SABY_SINGLE_VISIT="single_visit_gaps_v2";
@@ -75,7 +75,7 @@ export function readSabySingleVisitTicket(dir,t){
   return {candidate,observation,vehicle,comparison_sha256,vehicle_sha256,rejection_sha256,supplement_sha256:supplement.sha};
 }
 export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,card=null,repairStatus,elapsedMs,
-  fleetProof=null}){
+  fleetProof=null,categoryProof=null}){
   need(terminal(t)&&hex(planSha)&&ms(elapsedMs)&&
     sabyInn(row?.["ИНН"])===t.owner.inn&&reference?.inn===t.owner.inn,"ROW");
   const candidate=evidence.candidate,gaps=planSabyExportGaps(candidate,reference);
@@ -89,12 +89,17 @@ export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,
   const reconciledFleet=fleetProof?validateSabySameVisitFleetProof({ticket:t,evidence,reference,proof:fleetProof}):null;
   need(!fleetProof||reconciledFleet&&card?.status==="verified"&&repairStatus==="same_visit_attempted"&&
     Date.parse(fleetProof.owner.verified_at)>=Date.parse(card.owner_verified_at),"FLEET_PROOF");
-  const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:t.owner,gaps,repairStatus,reconciledFleet});
+  const reconciledCategories=categoryProof?combineSabySameVisitCategoryProof({ticket:t,evidence,reference,
+    proof:categoryProof,card}):null;
+  need(!categoryProof||!fleetProof&&reconciledCategories&&repairStatus==="same_visit_attempted","CATEGORY_PROOF");
+  const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:t.owner,gaps,repairStatus,
+    reconciledFleet,reconciledCategories});
   return {version:2,ticket_id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,terminal_state:t.state,
     file_sha256:t.file_sha256??null,pilot_sha256:planSha,comparison_sha256:evidence.comparison_sha256,
     vehicle_sha256:evidence.vehicle_sha256,rejection_sha256:evidence.rejection_sha256,
     supplement_sha256:evidence.supplement_sha256,elapsed_ms:elapsedMs,...merged,
-    ...(card?{card_evidence:card}:{}),...(fleetProof?{fleet_index_proof:fleetProof}:{})};
+    ...(card?{card_evidence:card}:{}),...(fleetProof?{fleet_index_proof:fleetProof}:{}),
+    ...(categoryProof?{fleet_category_proof:categoryProof}:{})};
 }
 export function summarizeSabySingleVisit({ids,ledger,review,unprocessed,stopped,rows}){
   const deferred=review.filter(validSabyExportDeferredReview);
@@ -164,7 +169,7 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
       const old=read(dir,filename).value;
       const rebuilt=makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha:plan.sha,
         card:old.card_evidence??null,repairStatus:old.repair_status,elapsedMs:old.elapsed_ms,
-        fleetProof:old.fleet_index_proof??null});
+        fleetProof:old.fleet_index_proof??null,categoryProof:old.fleet_category_proof??null});
       need(same(old,rebuilt),"ROW_PROJECTION");inlineRows.push(old);
     }else{
       // Only the very last accounted company may have committed the
