@@ -1260,3 +1260,58 @@ whole-date newest prefix happens to match both independent model/year
 digests. This is diagnostic only. It never authorizes filtering by
 date, guessing which records are current, discarding surplus source
 rows, making a new export or changing the old quality/time verdict.
+
+### Correct original regional speed objective (2026-12-02)
+
+The user's original reference was approximately seven hours for a
+648-company regional database, recorded before PR171 (archive
+Automation 24 pp146,148). Later discussion (pp193-195) estimated seven
+hours including two passes and expressly warned about restarts.
+Automation 25 pp325-326 established 5-10x relative to seven hours.
+The user has now clarified the reference range as seven to eight
+hours. The primary planning target is 84 minutes / 42 minutes for
+648 companies; the eight-hour sensitivity is 96 / 48 minutes.
+It is NOT five to ten times faster than the already revised 187
+single-visit pilot.
+
+The older archive audit (Automation 25 pp31,33-36,283-286) recorded
+Tatarstan 648 planned owners, 1494 attempts, 475 verified owners;
+12h32 of measured visits and 15h06 between the first Saby plan and
+completion. That run spans multiple versions, restarts and incomplete
+telemetry. Four later runs with durations of about 5-7h suffered
+serious card_changed data loss. Neither is an equivalent, controlled
+baseline. At pinned 187, src/pipeline.js still calculates
+stage12_duration_ms after Stage13, so that legacy field is not
+accepted as an independently measured Saby wall clock. Do not repair
+historic time values by guessing or subtracting another overlapping
+legacy counter.
+
+Two complete matched 30-owner December 2 single-visit reports:
+- Karelia stamp 1796203123: 918286 ms (187), 1304727 ms (Excel);
+  22 verified each; phones 17->49, emails 14->18, two emails lost.
+- Size-stratified Tatarstan stamp 1796208943: 1094325 ms (187),
+  1389219 ms (Excel); 23 verified each; phones 24->295,
+  emails 26->354, one phone and two emails lost.
+
+Linear scaling to 648 is only arithmetic illustration. It does not
+include the actual mix of first-time searches, repeated visits, IPs,
+the full pass schedule, memory interruptions and production checkpoint
+costs. The latest one-visit pilot must not be described as a completed
+regional stage. The new SABY_EXPORT_REGIONAL_GOAL companion is emitted
+by the paired benchmark and by read-only historical replay after
+validation. It labels the original planning reference, reports
+measured paired speed separately, and never claims the full-region
+goal has been measured or met. It does not modify the old persisted
+reports, receipt ledgers, quality gates, exit codes, or their strict
+legacy relative-to-187 acceptance fields. The latter are historical
+technical comparison criteria, not the user's regional target.
+
+For a real regional measurement, require a fixed eligible owner roster
+and documented workload/version, stage-specific elapsed wall time
+through completion of all required passes, repeated visits and
+checkpoint/delay/browser costs, explicit pause/restart accounting, and
+independent no-loss quality checks (owner, company coverage with
+phones, individual phone/email, year-specific finance and fleet).
+Do not approve production or claim fivefold improvement from a sample
+projection. Keep Excel as the principal experimental data source and
+the separately preserved 187 card branch as fallback.

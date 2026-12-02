@@ -9,6 +9,7 @@ import {loadSabySingleVisitJournal,readSabySingleVisitTicket} from "../src/sabyE
 import {compareSabySingleVisitAcceptance} from "../src/sabyExportSingleVisitAcceptance.js";
 import {classifySabyExportReplay,summarizeSabyExportReplay} from "../src/sabyExportReplayAudit.js";
 import {inspectSabyHistoricalCategoryDetails} from "../src/sabyExportReplayDetails.js";
+import {describeSabyRegionalGoal} from "../src/sabyRegionalGoal.js";
 const BASE="fcc849f05bfc4089fcdd4775ff34dd72041269e0";
 const arg=k=>process.argv.slice(2).find(a=>a.startsWith("--"+k+"="))?.slice(k.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_REPLAY_"+c);};
@@ -35,6 +36,7 @@ function main(){
   const original=compareSabySingleVisitAcceptance({journal,baseline:baseline.map(x=>x.value),
     candidates,baselineMs:r.baseline_ms,baselineComplete:true});
   need(Object.keys(original).every(k=>same(original[k],r[k])),"BASELINE_COMPARISON");
+  console.log("[SABY_EXPORT_REGIONAL_GOAL] "+JSON.stringify({stamp,...describeSabyRegionalGoal(original)},null,2));
   const rows=ids.map((inn,i)=>classifySabyExportReplay({
     ticket:journal.ledger.items.find(t=>t.owner.inn===inn),evidence:evidence.get(inn),
     reference:journal.pilot.references[i],inline:journal.inlineRows.find(x=>x.inn===inn),baseline:baseline[i].value

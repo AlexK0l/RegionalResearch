@@ -17,6 +17,7 @@ import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {projectSaby187Acceptance,compareSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal} from "../src/sabyExportSingleVisit.js";
 import {compareSabySingleVisitAcceptance} from "../src/sabyExportSingleVisitAcceptance.js";
+import {describeSabyRegionalGoal} from "../src/sabyRegionalGoal.js";
 const BASE="fcc849f05bfc4089fcdd4775ff34dd72041269e0";
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x),arg=x=>argv.find(v=>v.startsWith("--"+x+"="))?.slice(x.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_BENCHMARK_"+c);};
@@ -107,6 +108,7 @@ async function main(){
     const compare=compareSabySingleVisitAcceptance({journal:p.journal,baseline:baseline.map(x=>x.value),
       candidates:p.rows,baselineMs:r.baseline_ms,baselineComplete:r.stopped===null&&baseline.length===ids.length});
     need(Object.keys(compare).every(k=>JSON.stringify(compare[k])===JSON.stringify(r[k])),"EXISTING_COMPARISON");
+    emit("SABY_EXPORT_REGIONAL_GOAL",{stamp:p.stamp,...describeSabyRegionalGoal(compare)});
     emit("SABY_EXPORT_MATCHED_ACCEPTANCE",r);
     if(!r.acceptance_pass)process.exitCode=2;
     return;
@@ -247,6 +249,7 @@ async function main(){
       baseline_row_hashes:rows.map(r=>({inn:r.inn,sha256:readSabyResumeFile(path.join(p.out,"row-"+r.inn+".json")).sha}))}:{}),
     stopped,production_sqlite_writes:0,openai_requests:0};
   await writePrivate(p.out,"report.json",report);
+  emit("SABY_EXPORT_REGIONAL_GOAL",{stamp:p.stamp,...describeSabyRegionalGoal(compare)});
   emit("SABY_EXPORT_MATCHED_ACCEPTANCE",report);
   if(!report.acceptance_pass)process.exitCode=2;
 }
