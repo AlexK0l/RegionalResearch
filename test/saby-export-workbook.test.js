@@ -262,3 +262,16 @@ test("explicit unknown model remains a real vehicle with known make/year but can
   assert.equal(r.fleet.inventory,null);
   assert.ok(!r.fleet.partial.groups.some(g=>g.category==="Грузовые"));
 });
+
+test("identity mismatch diagnostic distinguishes each exact guard without exposing private values",()=>{
+  for(const [mutate,code] of [
+    [b=>b.Sheets["О компании"].B5.v="7702070139","INN"],
+    [b=>b.Sheets["О компании"].B6.v="770201001","KPP"],
+    [b=>b.Sheets["О компании"].B3.v="ООО Бета","FULL_SHORT_NAME"],
+    [b=>{b.Sheets["О компании"].B3.v="ООО Бета";b.Sheets["О компании"].B4.v="Бета, ООО";},"EXPECTED_NAME"],
+    [b=>{b.Sheets["О компании"].A21={t:"s",v:"ОГРН"};b.Sheets["О компании"].B21={t:"s",v:"1027700132196"};},"OGRN"]
+  ]){
+    const b=fixture();mutate(b);
+    assert.throws(()=>parseSabyExportWorkbook(b,owner),e=>e.message==="SABY_EXPORT_IDENTITY_MISMATCH_"+code);
+  }
+});

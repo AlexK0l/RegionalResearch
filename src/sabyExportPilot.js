@@ -33,6 +33,7 @@ function validateReopenedEvidence(e,owner){
     (e.index?["drawer_index_reopened","passive_after_reopen"].includes(e.index_basis)&&
       e.index.count===navigationTotal(e):e.index_basis===null),"REOPEN_PROVENANCE");
 }
+const evidenceMode=e=>["visible_only_recovery","export_first_passive"].includes(e?.mode)?e.mode:"full";
 const evidenceProvenance=e=>({
   index_basis:e.index?e.index_basis||"passive":null,
   ...(e.reopened_from?{reopened_from:structuredClone(e.reopened_from)}:{})
@@ -112,7 +113,7 @@ export function parseSabyExportPilot(bytes,owner,ticket,evidence){
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request,
     expectedFleetIndex:ticket.selected_request.fleet_unavailable?null:evidence.index});
   return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
-    observed_at:evidence.observed_at,mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full",
+    observed_at:evidence.observed_at,mode:evidenceMode(evidence),
     ...evidenceProvenance(evidence)}};
 }
 // A failed older runner did not durably save the pre-submit supplement.
@@ -131,7 +132,7 @@ export function parseSabyExportRecovered(bytes,owner,ticket,evidence){
   const o=parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request});
   return {...o,live_evidence:{index:evidence.index,navigation_total:navigationTotal(evidence),financials:validSabyFinancialEvidence(evidence.financials),
     observed_at:evidence.observed_at,phase:"after_original_submission",
-    mode:evidence.mode==="visible_only_recovery"?"visible_only_recovery":"full"}};
+    mode:evidenceMode(evidence)}};
 }
 const comparison=(prior,fresh)=>prior==null?"no_reference":fresh==null?"unavailable":prior===fresh?"match":"changed";
 // Raw XLSX rows can be compared with the historical reference without

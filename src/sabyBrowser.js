@@ -994,6 +994,32 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
 // export. An observed independent category total may reconcile the XLSX;
 // the annual finance reader supplies a fiscal year and exact rubles.
 // No old fleet drawer expansion, extra exported sections or new search.
+export async function readSabyExportFirstEvidence(page,card,{onEvent=()=>{}}={}){
+  const route=page.url(),started=performance.now();
+  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
+  await guard("export_first_before_passive");
+  // Only passive reads. Do not mount finance, open fleet, scroll, or
+  // repeat a full-card collector before the spreadsheet is obtained.
+  let index=null,navigation_total=null,financials=null;
+  try{
+    const observed=await readSabyExportFleetIndex(page,{route,verifyOwner:card.verifyOwner,onEvent});
+    index=observed.index;navigation_total=observed.navigation_total;
+    financials=validSabyFinancialEvidence(await readSabyFinancials(page,{
+      visibleOnly:true,sameCard:()=>page.url()===route
+    }));
+  }catch{
+    // Optional evidence is expendable, never owner proof. The final
+    // guard MUST still verify the exact same card before submission.
+    index=null;navigation_total=null;financials=null;
+  }
+  await guard("export_first_before_save");
+  onEvent({stage:"export_first_passive",index_count:index?.count??null,navigation_total,
+    annual_revenue:financials?.revenue_rub!=null,employees:financials?.employees!=null,
+    elapsed_ms:Math.round(performance.now()-started)});
+  return {owner:structuredClone(card.owner),index,navigation_total,financials,
+    observed_at:new Date().toISOString(),mode:"export_first_passive"};
+}
+
 export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visibleOnly=false}={}){
   const route=page.url(),same=()=>page.url()===route;
   const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});

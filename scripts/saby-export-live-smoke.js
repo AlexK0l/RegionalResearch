@@ -7,7 +7,7 @@ import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
-import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
+import {withSabyBrowser,openSabyExportCard,readSabyExportCardEvidence,readSabyExportFirstEvidence,resetSabyExportCardUi,SabyReview} from "../src/sabyBrowser.js";
 import {isSabyExportDeferredReason} from "../src/sabyExportDeferred.js";
 import {validateSabyExportPilot,parseSabyExportPilot,parseSabyExportRecovered,summarizeSabyExportPilot,compareSabyExportCandidateFleet} from "../src/sabyExportPilot.js";
 import {createHash} from "node:crypto";
@@ -20,7 +20,6 @@ import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExp
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {readSabyExportEvidenceWithRecovery,freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
-import {collectSabyExportDrawerIndex} from "../src/sabyExportFleetIndex.js";
 import {projectSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
@@ -95,7 +94,7 @@ async function main(){
   const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
-  const supplements=new Map(),skipDrawer=new Set();
+  const supplements=new Map();
   const extended=pilot?.references.length===30;
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
@@ -174,15 +173,19 @@ async function main(){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
           }else{
-            let result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
-              reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),
-              readEvidence:(verified,opts)=>readSabyExportCardEvidence(page,verified,opts),onEvent:log});
-            if(extended&&!recoveryTicket&&!skipDrawer.has(r.inn)){
-              result=await collectSabyExportDrawerIndex(page,{...result,row:r,
-                reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),onEvent:log});
+            // A new 30-company pilot and the unsubmitted suffix of an
+            // existing extended pilot now use Excel FIRST. Recovery of
+            // an older exact receipt keeps its original evidence rules.
+            if(extended&&!recoveryTicket){
+              const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:log});
+              supplements.set(r.inn,{evidence,after:false});
+            }else{
+              const result=await readSabyExportEvidenceWithRecovery({card,row:r,currentRoute:()=>page.url(),
+                reopen:(row,opts)=>openSabyExportCard(page,row,settings,opts),
+                readEvidence:(verified,opts)=>readSabyExportCardEvidence(page,verified,opts),onEvent:log});
+              card=result.card;
+              supplements.set(r.inn,{evidence:result.evidence,after:Boolean(recoveryTicket)});
             }
-            card=result.card;
-            supplements.set(r.inn,{evidence:result.evidence,after:Boolean(recoveryTicket)});
           }
         }
         return card;
@@ -227,9 +230,8 @@ async function main(){
           const ui=phase==="selection"&&typeof code==="string"&&
             /^SABY_EXPORT_UI_(?:SELECTION_(?:UNVERIFIED|CHANGED)|DIALOG_ALREADY_OPEN|MENU_ALREADY_OPEN|ACTION_LIMIT|(?:DIALOG|CONTROL|SAVE|MENU|MENU_ITEM|EXPAND)_WAIT_TIMEOUT)$/.test(code);
           if(!owner&&!ui)return false;
-          // A failed optional category probe must not block a valid
-          // export. The only retry is pre-reservation, passive-only.
-          skipDrawer.add(row.inn);
+          // Extended exports no longer execute active finance or drawer
+          // probes on either attempt. Reset only the known quiet UI.
           return adapter.resetPreSubmit(row);
         },
         persistDeferred:async review=>atomicJson(dest,"review-"+review.inn+".json",{
@@ -257,6 +259,9 @@ async function main(){
         }
         await atomicJson(dest,"ledger.json",ledger);
       },
+      persistRejected:async(ticket,diagnostic)=>atomicJson(dest,"rejected-"+ticket.id+".json",{
+        version:1,id:ticket.id,inn:ticket.owner.inn,receipt_key:ticket.receipt_key,...diagnostic
+      },{exclusive:true}),
       persistObservation:async(ticket,o)=>{
         const summary={id:ticket.id,inn:ticket.owner.inn,file_sha256:o.file_sha256,
           selected_request:ticket.selected_request,identity:o.identity.status,

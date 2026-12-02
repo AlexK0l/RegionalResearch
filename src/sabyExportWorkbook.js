@@ -254,9 +254,13 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   // OGRN into an export observation or consult an unrequested sheet.
   const ogrn=one(about,"ОГРН");
   const fullName=one(about,"Полное название",true),shortName=one(about,"Краткое название",true);
-  need(aInn===inn&&kpp===expected.kpp&&
-    (ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)))&&
-    sabyNameMatches(fullName,shortName)&&sabyNameMatches(name,shortName),"IDENTITY_MISMATCH");
+  // Distinguish invalid or contradictory fields without logging the
+  // actual name or registration numbers. No weakening of owner proof.
+  need(aInn===inn,"IDENTITY_MISMATCH_INN");
+  need(kpp===expected.kpp,"IDENTITY_MISMATCH_KPP");
+  need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
+  need(sabyNameMatches(fullName,shortName),"IDENTITY_MISMATCH_FULL_SHORT_NAME");
+  need(sabyNameMatches(name,shortName),"IDENTITY_MISMATCH_EXPECTED_NAME");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>
     /^[+78][\d ().-]{10,30}$/.test(v)&&v.replace(/\D/g,"").length===11?

@@ -18,7 +18,7 @@ export async function runSabyExportPipeline({
   companies,adapter,persistLedger,persistObservation,snapshot=null,maxPending=2,
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
-  maxConsecutiveDeferred=3,beforeCompany=null,
+  maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -49,7 +49,8 @@ export async function runSabyExportPipeline({
     (maxPending===1&&typeof classifyCardError==="function"&&typeof persistDeferred==="function"),"DEFERRED_CONFIG");
   need(recoverPreSubmit===null||(maxPending===1&&typeof recoverPreSubmit==="function"),"PRE_SUBMIT_RECOVERY_CONFIG");
   need(Number.isInteger(maxConsecutiveDeferred)&&maxConsecutiveDeferred>=1&&maxConsecutiveDeferred<=10&&
-    (beforeCompany===null||typeof beforeCompany==="function"),"DEFERRED_CIRCUIT");
+    (beforeCompany===null||typeof beforeCompany==="function")&&
+    (persistRejected===null||typeof persistRejected==="function"),"DEFERRED_CIRCUIT");
   const review=structuredClone(priorDeferred);
   let idle=0,stopped=null,consecutiveDeferred=0;
   const summary=()=>({
@@ -126,8 +127,10 @@ export async function runSabyExportPipeline({
         error.message:"REDACTED_FAILURE";
       try{onDiagnostic({stage:"export_parse_failed",inn:t.owner.inn,reason:code});}catch{/* preserve fallback */}
       // The completed source notification is already known, but its file
-      // is invalid. No second export for this company; old collector can
-      // be scheduled later on this terminal result.
+      // is invalid. Persist only bounded, privacy-safe diagnostics before
+      // terminal fallback. A failed write is fail-closed; never replay Save.
+      if(persistRejected)await persistRejected(t,{reason:code,file_sha256:createHash("sha256").update(bytes).digest("hex"),
+        byte_count:bytes.length});
       await queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});return;
     }
     const identity=observation?.identity;
@@ -135,6 +138,8 @@ export async function runSabyExportPipeline({
        identity.kpp!==t.owner.kpp||!sabyNameMatches(t.owner.name,identity.name)||
        !/^[a-f0-9]{64}$/.test(observation.file_sha256||"")||
        queue.snapshot().items.some(x=>x.file_sha256===observation.file_sha256)){
+      if(persistRejected)await persistRejected(t,{reason:"SABY_EXPORT_FILE_MISMATCH",
+        file_sha256:createHash("sha256").update(bytes).digest("hex"),byte_count:bytes.length});
       await queue.fallback(t.id,"file_mismatch",{confirmedTerminal:true});return;
     }
     // Must be durable/idempotent by ticket id and file SHA. If process
