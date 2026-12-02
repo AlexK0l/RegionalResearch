@@ -83,3 +83,18 @@ test("initial owner read never crosses route, substitutes KPP, or promotes missi
   n=0;await assert.rejects(readSabyExportInitialOwner({...opts,read:async()=>{n++;route=url+"&anchor=transport";return owner;}}),/OWNER_CHANGED/);
   assert.equal(n,1);
 });
+
+import {matchSabyVerifiedExportAlias} from "../src/sabyExportOwnerRecovery.js";
+test("strict registered alias recheck requires fresh own title and labelled KPP, never historical or conflicting branch",()=>{
+  const identity={...owner,name:"ООО Альфа Транспорт",registered_name:"ООО Альфа Транспорт",
+    public_title:"ООО АТ",verification:"registered_public_requisites"};
+  const evidence={inn:owner.inn,name:identity.name,privateTitle:"АТ, ООО",
+    pair:{kpp:owner.kpp,basis:"strict_private_block"}};
+  assert.equal(matchSabyVerifiedExportAlias(identity,evidence),true);
+  assert.equal(matchSabyVerifiedExportAlias(identity,{...evidence,privateTitle:"АО АТ"}),false);
+  assert.equal(matchSabyVerifiedExportAlias(identity,{...evidence,privateTitle:"ООО Другая"}),false);
+  assert.equal(matchSabyVerifiedExportAlias(identity,{...evidence,pair:{kpp:"100002001",basis:"strict_private_block"}}),false);
+  assert.equal(matchSabyVerifiedExportAlias(identity,{...evidence,pair:{kpp:owner.kpp}}),false);
+  assert.equal(matchSabyVerifiedExportAlias({...identity,verification:null},evidence),false);
+  assert.equal(matchSabyVerifiedExportAlias({...identity,verified:false},evidence),false);
+});

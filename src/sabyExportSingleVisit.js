@@ -198,3 +198,13 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
     inlineRows,missingRows,complete,mode:"inline_continue",priorSupplement:null,
     reportPresent:Boolean(persisted),originalHashes:{manifest:manifest.sha,report:persisted?.sha??null,ledger:saved.sha}};
 }
+
+// The browser must remain in SMOKE_ONLY for the isolated download guard.
+// The card collector must use the full-category algorithm, not silently
+// fall back to the legacy truck-only reader.
+export function sabySingleVisitCollectionSettings(settings,{isolated,ready,scopedEmpty=true}={}){
+  need(isolated===true&&ready===true&&settings?.headless===false&&settings.publicIdentityFallback===true,
+    "COLLECTION_SCOPE");
+  return {...settings,fleetTreeProductionOptIn:true,fleetTailClickOptIn:false,
+    fleetScreenshotPath:"",scopedSearchEmpty:scopedEmpty===true};
+}

@@ -72,7 +72,7 @@ export function auditCompletedSabyExports(root){
     for(const t of items){
       need(report.states.some(x=>x.inn===t.owner.inn&&x.state===t.state&&
         (x.reason??null)===(t.reason??null)&&(x.file_source??null)===(t.file_source??null)),"PRIOR_STATE");
-      if(t.receipt_key)receiptKeys.add(t.receipt_key);
+      if(t.receipt_key){need(!receiptKeys.has(t.receipt_key),"PRIOR_DUPLICATE_RECEIPT");receiptKeys.add(t.receipt_key);}
       if(t.state!=="parsed")continue;
       const s=load(path.join(dir,"observation-"+t.id+".json"));
       need(s.id===t.id&&s.inn===t.owner.inn&&s.file_sha256===t.file_sha256&&

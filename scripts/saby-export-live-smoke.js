@@ -23,7 +23,7 @@ import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
 import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
-  summarizeSabySingleVisit} from "../src/sabyExportSingleVisit.js";
+  summarizeSabySingleVisit,sabySingleVisitCollectionSettings} from "../src/sabyExportSingleVisit.js";
 
 const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_SMOKE_"+code);};
 const argv=process.argv.slice(2),has=x=>argv.includes("--"+x);
@@ -184,12 +184,15 @@ async function main(){
       }
       await page.bringToFront();
     }
+    const collectionSettings=inline?sabySingleVisitCollectionSettings(settings,{isolated,ready:true,
+      scopedEmpty:String(process.env.SABY_SCOPED_EMPTY_ENABLED??"true").toLowerCase()!=="false"}):settings;
     const openCard=async(r,{recoveryTicket=null}={})=>{
         // The persisted verified ticket's exact route is the navigation
         // hint for recovery, not an older hint from the checkpoint.
         const sourceRow=recoveryTicket?freshSabyExportSourceRow(r,{...recoveryTicket.owner,verified:true}):
           sourceRows.get(r.inn);
-        let card=await openSabyExportCard(page,r,settings,pilot?{sourceRow,onEvent:log}:{});
+        const event=e=>log({...e,inn:r.inn});
+        let card=await openSabyExportCard(page,r,collectionSettings,pilot?{sourceRow,onEvent:event}:{});
         if(pilot){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
@@ -198,7 +201,7 @@ async function main(){
             // passive-only. Existing durable pre-submission supplements
             // above remain unchanged. After-receipt evidence can never
             // retroactively verify the historical inventory.
-            const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:log});
+            const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:event});
             supplements.set(r.inn,{evidence,after:Boolean(recoveryTicket)});
           }
         }
@@ -209,7 +212,7 @@ async function main(){
       // recovery, a fresh history baseline may not exist. Use the same
       // bounded pending-to-ready correlation as the initial live smoke.
       // Never accept any persisted previous receipt key.
-      allowFirstUnbaselinedSmoke:(!resume||manual||resume.mode==="continue_unsubmitted")&&has("first-unbaselined-smoke"),
+      allowFirstUnbaselinedSmoke:(!resume||manual||["continue_unsubmitted","inline_continue"].includes(resume.mode))&&has("first-unbaselined-smoke"),
       excludedReceiptKeys:[...new Set([...(pilot?.excluded_receipt_keys||[]),
         ...(resume?.ledger.items.map(t=>t.receipt_key).filter(Boolean)||[])])],
       openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
@@ -233,7 +236,7 @@ async function main(){
             else if(candidate?.revenue_rub!=null)row["Выручка последнего подтвержденного года"]=candidate.revenue_rub;
             if(gaps.employees)row["Численность"]="";
             try{
-              const record=await collectSabySectionsOnExportCard(page,row,settings,{
+              const record=await collectSabySectionsOnExportCard(page,row,collectionSettings,{
                 contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
                 optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
               },current);

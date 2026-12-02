@@ -5,7 +5,7 @@ import path from "node:path";
 import { chromium,errors as playwrightErrors } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
-import {requireSabyExportOwnerProof,readSabyExportInitialOwner} from "./sabyExportOwnerRecovery.js";
+import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
@@ -29,7 +29,7 @@ import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
 import {selectSabyInnCandidate,verifySabyPublicNameFallback,
-  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair} from "./sabyPublicIdentityFallback.js";
+  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair,scanSabyPrivateRegistryOwner} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
   consolidateSabyResultRows} from "./sabySearchRows.js";
 import {auditSearchName} from "./sabyIdentityAudit.js";
@@ -942,13 +942,21 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     opened=await openCompany(page,source,settings);
     onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
   }
-  const priorKpps=usedHint&&sourceMatches?[
+  const priorKpps=sourceMatches?[
     sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
     sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
   ].filter(k=>/^\d{9}$/.test(k||"")):[];
   const bound=await bindSabyExportCard(page,opened,{inn,name,priorKpps,onEvent});
   if(bound)return bound;
-  if(usedHint)return openSabyExportCard(page,row,settings,{sourceRow:null,onEvent});
+  if(usedHint){
+    // A cold search can resolve stale navigation, but must never erase
+    // a known same-INN branch/KPP conflict from the original source row.
+    const start=performance.now();
+    const fresh=await openCompany(page,source,settings);
+    onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
+    const checked=await bindSabyExportCard(page,fresh,{inn,name,priorKpps,onEvent});
+    if(checked)return checked;
+  }
   throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
 }
 
@@ -956,20 +964,35 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
 // navigation, no copying a KPP from the checkpoint or expected ticket.
 async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=>{}}){
   const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
+  const lost=reason=>{onEvent({stage:"export_owner_proof_missing",reason});return null;};
   if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
     !sabyNameMatches(name,opened.identity.name)||page.url()!==url){
-    return null;
+    return lost("initial_owner_or_route_mismatch");
   }
   const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
   // The markup verifier binds the exact own INN/name and not a related
   // company. Extract only a bounded labelled requisite pair in this root.
-  const lost=reason=>{onEvent({stage:"export_owner_proof_missing",reason});return null;};
   const read=async()=>{
     if(page.url()!==url)return lost("route_changed");
     if(await root.count()!==1)return lost("content_root_not_unique");
     const assessment=await verifySabyCard(page,inn,name,{markupFirst:true});
     if(page.url()!==url)return lost("route_changed");
-    if(!assessment.ok||assessment.proof!=="scoped_markup")return lost("scoped_identity_missing");
+    if(!assessment.ok||assessment.proof!=="scoped_markup"){
+      // openCompany may already have established a strict independent
+      // full/short-name bridge. Re-read the unique exact own markup row
+      // and current private title, then demand the same labelled KPP.
+      // No new public query, fuzzy matching, or historical KPP copy.
+      const identity=opened.identity;
+      if(!["registered_public_requisites","registered_independent_private_requisites"].includes(identity?.verification))
+        return lost("scoped_identity_missing");
+      const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+      if(page.url()!==url)return lost("route_changed");
+      if(!scoped)return lost("registered_alias_scope_missing");
+      const pair=recoverSabyDetailRequisitePair(scoped.text,inn);
+      if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:scoped.title,pair}))
+        return lost("registered_alias_recheck_failed");
+      return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString()};
+    }
     const text=await root.innerText({timeout:3000});
     if(text.length>135000)return lost("content_bound_exceeded");
     const pair=recoverSabyDetailRequisitePair(text,inn);
@@ -979,7 +1002,11 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
     const accepted=String(opened.identity.kpp||"");
     const kpp=pair.kpp||(pair.reason==="no_scoped_inn_kpp"&&/^\d{9}$/.test(accepted)?accepted:"");
     if(page.url()!==url)return lost("route_changed");
-    if(!/^\d{9}$/.test(kpp))return lost("scoped_kpp_missing_or_ambiguous");
+    if(!/^\d{9}$/.test(kpp)){
+      const reason=new Set(["inn_conflict","kpp_ambiguous","multiple_requisites","audit_inn_conflict",
+        "audit_kpp_ambiguous","audit_section_ambiguous"]).has(pair.reason)?pair.reason:"scoped_kpp_missing";
+      return lost(reason);
+    }
     if(accepted&&kpp!==accepted)return lost("kpp_conflict");
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };
@@ -987,8 +1014,9 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
   // only its initial read, never a click or an unverified card route.
   const owner=await readSabyExportInitialOwner({route:url,currentRoute:()=>page.url(),read,
     isTimeout:error=>error instanceof playwrightErrors.TimeoutError,wait:delay,onEvent});
-  if(!owner||priorKpps.some(k=>k!==owner.kpp))return null;
-  return {owner,root,verifyOwner:async()=>{
+  if(!owner)return null;
+  if(priorKpps.some(k=>k!==owner.kpp))return lost("prior_kpp_conflict");
+  return {owner,root,openedIdentity:structuredClone(opened.identity),verifyOwner:async()=>{
     const current=await read().catch(()=>null);
     return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
       current.source_url===owner.source_url&&sabyNameMatches(owner.name,current.name));
@@ -2314,7 +2342,7 @@ export async function collectSabySectionsOnExportCard(page,row,settings,sections
     await card.verifyOwner()!==true||page.url()!==owner.source_url)
     throw new SabyReview("Saby: same visit proof unavailable",{scope:"company",code:"card_changed"});
   return collectSabyCompanyAttempt(page,row,settings,{...sections,strictRepairOwner:owner},{
-    identity:{inn,name:owner.name,kpp:owner.kpp,verified:true},verifiedRoute:owner.source_url
+    identity:{...(card.openedIdentity||{}),inn,name:owner.name,kpp:owner.kpp,verified:true},verifiedRoute:owner.source_url
   });
 }
 
