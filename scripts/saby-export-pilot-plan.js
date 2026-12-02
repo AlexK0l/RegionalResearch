@@ -40,20 +40,28 @@ function main(){
       // Bound the read-only scan; only one checkpoint payload is read
       // at a time. Never start a regional research job to make a plan.
       const regions=db.prepare("SELECT region,MAX(updated_at) AS latest FROM research_checkpoints WHERE phase='completed' AND status='completed' GROUP BY region ORDER BY latest DESC,region ASC LIMIT 12").all();
-      const plans=[],skipped=[];
+      const descriptions=[],skipped=[];
+      let best=null;
       for(const {region:r} of regions){
-        try{plans.push(readPlan(r));}
-        catch(e){
+        try{
+          const candidate=readPlan(r);
+          need(Buffer.byteLength(JSON.stringify(candidate,null,2))<=32*1024*1024-1,"PLAN_SIZE");
+          const d=describeSabySizePilot(candidate);
+          descriptions.push(d);
+          if(d.suitable)best=chooseSabySizePilot(best?[best,candidate]:[candidate]).plan;
+        }catch(e){
           const reason=e?.message;
           if(!["SABY_EXPORT_PILOT_INSUFFICIENT_NEW_COMPANIES","FLEET_ACCEPTANCE_EMPTY_COHORT",
-            "SABY_EXPORT_PILOT_CHECKPOINT_SIZE","FLEET_ACCEPTANCE_COMPLETED_SOURCE_REQUIRED"].includes(reason))throw e;
+            "SABY_EXPORT_PILOT_CHECKPOINT_SIZE","FLEET_ACCEPTANCE_COMPLETED_SOURCE_REQUIRED",
+            "SABY_EXPORT_PILOT_PLAN_SIZE"].includes(reason))throw e;
           skipped.push({region:r,reason});
         }
       }
-      const choice=chooseSabySizePilot(plans);
-      console.log("[SABY_EXPORT_SIZE_COHORT_SCAN] "+JSON.stringify({regions:choice.regions,skipped,sqlite_writes:0}));
-      need(choice.plan,"NO_SUITABLE_SIZE_COHORT");
-      plan=choice.plan;
+      // Only aggregate descriptions plus the current winning plan survive
+      // each iteration. Do not retain 12 potentially large private plans.
+      console.log("[SABY_EXPORT_SIZE_COHORT_SCAN] "+JSON.stringify({regions:descriptions,skipped,sqlite_writes:0}));
+      need(best,"NO_SUITABLE_SIZE_COHORT");
+      plan=best;
     }else{
       plan=readPlan(region);
       if(sizeBalanced)need(describeSabySizePilot(plan).suitable,"NO_SUITABLE_SIZE_COHORT");

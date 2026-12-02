@@ -1196,3 +1196,17 @@ nationally representative sample or a guarantee of 5x speed.
 The independent pinned 187 baseline and strict existing quality
 and timing gates are unchanged. No production rollout or paid
 regional research is performed by this suite.
+
+For the new size-stratified run only, per-company monotonic begin/end
+events span the full search, verified export, durable receipt, parse
+and same-card supplement or explicit deferred result. Inter-company
+throttle, login and other outer wall time are excluded from those
+diagnostic intervals, not from the unchanged strict wall-time gate.
+The paired report independently reconstructs disjoint intervals and
+aggregates work time, verified owners and contact losses by size band.
+Relative preservation of previously verified baseline rows and shared
+review outcomes are shown separately from strict quality acceptance;
+joint review never becomes a verified company or an acceptance pass.
+Old report/replay formats are unchanged. During auto selection only
+the winning bounded plan and the current checkpoint's candidate
+survive each iteration, rather than retaining all private plans.

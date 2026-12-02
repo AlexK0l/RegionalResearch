@@ -118,7 +118,23 @@ async function main(){
   need(!inline||extended,"INLINE_PLAN");
   const inlineRows=new Map([...(resume?.inlineRows||[]),...(resume?.missingRows||[])].map(r=>[r.inn,r]));
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
-  const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
+  // Keep the original aggregate timing, and add disjoint per-owner
+  // intervals only for the size-stratified comparison. Deliberate
+  // inter-company throttle and preflight are outside these intervals.
+  const sizeTiming=inline&&pilot?.cohort.size_policy==="known_fleet_size_strata_v1";
+  let companyClock=null;
+  const emitEvent=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
+  const log=e=>{
+    emitEvent(sizeTiming&&companyClock&&e.inn===undefined?{...e,inn:companyClock.inn}:e);
+    if(sizeTiming&&companyClock&&e.inn===companyClock.inn&&
+      ["inline_repair","export_company_deferred"].includes(e.stage)){
+      const offset_ms=Math.round(performance.now()-started);
+      emitEvent({stage:"size_company_end",inn:e.inn,offset_ms,
+        elapsed_ms:offset_ms-companyClock.offset_ms,
+        outcome:e.stage==="inline_repair"?"terminal":"deferred"});
+      companyClock=null;
+    }
+  };
   if(!resume){
     await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,
       companies:samples.map(x=>x.inn),pilot_sha256:pilotSha,
@@ -284,8 +300,13 @@ async function main(){
         log({stage:"inline_repair",inn,repair_status:repairStatus,card_verified:entry.card_verified,
           elapsed_ms:entry.elapsed_ms,issues:entry.issues,new_save:false});
       }}:{}),
-      ...(extended?{beforeCompany:async()=>{
+      ...(extended?{beforeCompany:async row=>{
         if(attemptedCompanies++)await sleep(settings.delayMs);
+        if(sizeTiming){
+          need(!companyClock,"SIZE_TIMING_OVERLAP");
+          companyClock={inn:row.inn,offset_ms:Math.round(performance.now()-started)};
+          emitEvent({stage:"size_company_begin",...companyClock});
+        }
       }}:{}),
       // Do not classify arbitrary message text. Only the production
       // typed company-local legal-name review from openCompany qualifies.

@@ -455,3 +455,37 @@ test("automatic size-cohort scan uses only completed SQLite checkpoints and fail
     assert.deepEqual(fs.readFileSync(dbfile),before);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+import {summarizeSabySizePerformance} from "../src/sabyExportSizePilot.js";
+test("size report compares exact nonoverlapping same-owner intervals and retains strict wall gate",()=>{
+  const plan=buildSabyExportPilot(sizeSource(),{sourceId:"size",limit:30,sizeBalanced:true});
+  const ids=plan.references.map(r=>r.inn);
+  const events=ids.flatMap((inn,i)=>[
+    {stage:"size_company_begin",inn,offset_ms:i*100+10},
+    {stage:"size_company_end",inn,offset_ms:i*100+50,elapsed_ms:40,outcome:i===0?"deferred":"terminal"}
+  ]);
+  const journal={pilot:plan,report:{events,wall_ms:3200},deferred:[{inn:ids[0]}],inlineRows:ids.slice(1).map(inn=>({
+    inn,export_full_inventory:false,sources:{fleet:"xlsx_card_same_visit_categories",revenue:"pending_same_visit"}
+  }))};
+  const baseline=ids.map((inn,i)=>({inn,status:i===0?"review":"verified",elapsed_ms:80}));
+  const candidate=ids.map((inn,i)=>({inn,status:i===0?"review":"verified"}));
+  const comparison={rows:ids.map((inn,i)=>({inn,issues:i===0?["candidate_unverified","baseline_unverified"]:[],
+    lost_phones:0,lost_emails:0}))};
+  const args={journal,baseline,candidate,comparison};
+  const result=summarizeSabySizePerformance(args);
+  assert.equal(result.candidate_company_work_ms,1200);
+  assert.equal(result.candidate_other_wall_ms,2000);
+  assert.equal(result.jointly_unverified,1);
+  assert.equal(result.relative_no_regression_on_verified_baseline,true);
+  assert.equal(result.hybrid_category_fleet,29);
+  assert.equal(result.pending_finance,29);
+  assert.equal(result.wall_acceptance_unchanged,true);
+  assert.ok(result.groups.every(g=>g.work_ratio===2));
+  comparison.rows[1].issues=["emails_lost"];comparison.rows[1].lost_emails=1;
+  assert.equal(summarizeSabySizePerformance(args).relative_no_regression_on_verified_baseline,false);
+  const invalid=structuredClone(journal);
+  invalid.report.events[1].elapsed_ms++;
+  assert.throws(()=>summarizeSabySizePerformance({...args,journal:invalid}),/TIMING_END/);
+  const incomplete=structuredClone(journal);incomplete.report.events.pop();
+  assert.throws(()=>summarizeSabySizePerformance({...args,journal:incomplete}),/TIMING_COVERAGE/);
+});
