@@ -2,10 +2,10 @@
 // single persistent Playwright session, bounded DOM polling, independent
 // contacts/truck recovery, and no Google Sheets or paid OpenAI dependencies.
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium,errors as playwrightErrors } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
 import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
-import {requireSabyExportOwnerProof} from "./sabyExportOwnerRecovery.js";
+import {requireSabyExportOwnerProof,readSabyExportInitialOwner} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
@@ -971,7 +971,10 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     if(accepted&&kpp!==accepted)return lost("kpp_conflict");
     return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
   };
-  const owner=await read();
+  // A scoped root can remount between count() and innerText(). Retry
+  // only its initial read, never a click or an unverified card route.
+  const owner=await readSabyExportInitialOwner({route:url,currentRoute:()=>page.url(),read,
+    isTimeout:error=>error instanceof playwrightErrors.TimeoutError,wait:delay,onEvent});
   const priorKpps=sourceMatches?[
     sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
     sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null

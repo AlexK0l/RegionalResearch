@@ -802,3 +802,28 @@ reference does not measure scheduler retries or all commercial
 sheets; 12-digit INNs and production integration remain out of
 scope. Meeting the 5x goal is unproven; do not treat green offline
 tests as live speed/quality evidence.
+
+### Actual VPS suite 4995f24 — 2026-12-02
+
+All 91 focused tests passed on VPS. Original eight-company plan is
+terminal: seven parsed (one operator file, six automatic), one
+durable legal-name review; no remaining requests. Two last exact
+receipt transfers took 618 and 698 ms. New isolated 30-company plan
+1796191432 is frozen (SHA c3fc93d4bbc819739fa0070555ef35cfbeb140b04f330fb13210a8e57ddea0b3).
+Two parsed, one durable legal-name review, one stopped pre-reservation
+1001297740 (PLAYWRIGHT_TIMEOUT after a saved-card hit), 26 untouched.
+The new drawer index reconciled all eight rows and three complete
+category groups for 1000020337, but one prior email was absent and
+one model plus two years unavailable. No quality/speed acceptance.
+The drawer restoration spent 30.1 s including a 24.5 s full search.
+Exact location of the raw timeout was not recorded. The initial
+scoped owner read now retries a typed Playwright timeout once on the
+same verified route; repeated scoped timeout can use existing quiet
+pre-Save reset/retry, and then durable local review only with positive
+reset and the existing circuit. Unrelated timeout/history/Save errors
+remain hard stops. Fresh navigation hints now bind the exact plan name
+string to a verified equivalent legal name (the old helper required
+literal equality with the source row). This removes one possible
+cause of unnecessary re-search without relaxing identity/KPP/route
+checks. Existing comparisons and plan remain immutable. Resume the
+same suite stamp; do not generate a new cohort or repeat prior files.

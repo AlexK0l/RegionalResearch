@@ -47,3 +47,39 @@ test("changed KPP, route or second failed proof cannot authorize export evidence
     readEvidence:async()=>{reads++;throw Error("SABY_EXPORT_OWNER_CHANGED");}}),/OWNER_CHANGED/);
   assert.equal(opens,1);assert.equal(reads,2);
 });
+
+import {readSabyExportInitialOwner,freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
+import {storedSabyNavigationHint} from "../src/sabyVisitPolicy.js";
+test("fresh same-owner hint retains the exact plan name, including equivalent legal-form spelling",()=>{
+  const row={inn:owner.inn,name:"Альфа, ООО"};
+  const source=freshSabyExportSourceRow(row,owner);
+  assert.equal(source["Организация"],row.name);
+  assert.equal(source.__evidence.saby_navigation_hint.name,row.name);
+  assert.equal(storedSabyNavigationHint(source),url);
+  assert.throws(()=>freshSabyExportSourceRow({...row,name:"ООО Бета"},owner),/OWNER_CHANGED/);
+  assert.throws(()=>freshSabyExportSourceRow({...row,inn:"1000001084"},owner),/OWNER_CHANGED/);
+  assert.throws(()=>freshSabyExportSourceRow(row,{...owner,verified:false}),/OWNER_CHANGED/);
+});
+test("initial scoped read remount gets one bounded retry with exact route and fresh positive proof",async()=>{
+  class Timeout extends Error{}
+  let n=0;const events=[];
+  const opts={route:url,currentRoute:()=>url,read:async()=>{
+    if(++n===1)throw new Timeout("sensitive locator and page");
+    return owner;
+  },isTimeout:e=>e instanceof Timeout,wait:async ms=>assert.equal(ms,350),onEvent:e=>events.push(e)};
+  assert.deepEqual(await readSabyExportInitialOwner(opts),owner);
+  assert.equal(n,2);assert.deepEqual(events.map(e=>e.status),["read_timeout","verified"]);
+  assert.ok(!JSON.stringify(events).includes("sensitive"));
+  n=0;await assert.rejects(readSabyExportInitialOwner({...opts,read:async()=>{n++;throw new Timeout();}}),/OWNER_READ_TIMEOUT/);
+  assert.equal(n,2);
+  n=0;await assert.rejects(readSabyExportInitialOwner({...opts,read:async()=>{n++;throw Error("unexpected");}}),/unexpected/);
+  assert.equal(n,1);
+});
+test("initial owner read never crosses route, substitutes KPP, or promotes missing proof",async()=>{
+  let route=url,n=0;
+  const opts={route:url,currentRoute:()=>route,wait:async()=>{},read:async()=>{n++;return null;}};
+  assert.equal(await readSabyExportInitialOwner(opts),null);assert.equal(n,2);
+  await assert.rejects(readSabyExportInitialOwner({...opts,read:async()=>({...owner,kpp:null})}),/OWNER_CHANGED/);
+  n=0;await assert.rejects(readSabyExportInitialOwner({...opts,read:async()=>{n++;route=url+"&anchor=transport";return owner;}}),/OWNER_CHANGED/);
+  assert.equal(n,1);
+});

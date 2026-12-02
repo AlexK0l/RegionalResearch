@@ -4,7 +4,7 @@
 // open a drawer or weaken owner verification to obtain optional data.
 import {scanSabyFleetNavigationDOM,recoverSabyVehicleNavigation} from "./sabyVehicleNavigation.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
-import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
+import {sameSabyExportVerifiedOwner,freshSabyExportSourceRow} from "./sabyExportOwnerRecovery.js";
 import {readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 
@@ -101,9 +101,7 @@ export async function collectSabyExportDrawerIndex(page,{card,evidence,row,reope
       observed_at:new Date().toISOString()}};
     return {card,evidence};
   }
-  const sourceRow={"ИНН":row.inn,"Организация":row.name,__evidence:{saby_navigation_hint:{
-    inn:before.inn,name:before.name,kpp:before.kpp,source_url:before.source_url,verified_at:before.verified_at
-  }}};
+  const sourceRow=freshSabyExportSourceRow(row,before);
   const fresh=await reopen(row,{sourceRow,onEvent});
   if(!sameSabyExportVerifiedOwner(before,fresh?.owner)||page.url()!==route)throw fail();
   const passive=await readPassive(page,{route,verifyOwner:fresh.verifyOwner,onEvent});

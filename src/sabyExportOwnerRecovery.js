@@ -11,6 +11,50 @@ export function sameSabyExportVerifiedOwner(a,b){
     safeSabyNavigationUrl(a.source_url)===a.source_url&&a.source_url===b.source_url&&
     sabyNameMatches(a.name,b.name)&&Number.isFinite(Date.parse(b.verified_at)));
 }
+// Use the plan's exact name string for the stored-navigation-hint
+// contract, AFTER matching it against the positively verified card.
+// Case/quotes/legal-form presentation must not discard a valid hint.
+export function freshSabyExportSourceRow(row,owner){
+  const inn=String(row?.inn||""),name=String(row?.name||"").trim();
+  if(!sameSabyExportVerifiedOwner(owner,owner)||owner.inn!==inn||
+    !sabyNameMatches(name,owner.name))throw changed();
+  return {"ИНН":inn,"Организация":name,__evidence:{saby_navigation_hint:{
+    inn,name,kpp:owner.kpp,source_url:owner.source_url,verified_at:owner.verified_at
+  }}};
+}
+
+// Initial owner proof is different from the subsequent guard: it has
+// not yet established a verified KPP. Bound read retries to the exact
+// same route; never promote an earlier name/INN read or timeout to proof.
+// Only the caller's typed Playwright TimeoutError classifier is allowed.
+export async function readSabyExportInitialOwner({route,currentRoute,read,
+  isTimeout=()=>false,wait=sleep,onEvent=()=>{}}={}){
+  if(typeof currentRoute!=="function"||typeof read!=="function"||
+    safeSabyNavigationUrl(route)!==route)throw changed();
+  let timedOut=false;
+  for(let n=0;n<2;n++){
+    if(currentRoute()!==route)throw changed();
+    let value=null,status="proof_missing";
+    const started=performance.now();
+    try{value=await read();}
+    catch(error){
+      if(!isTimeout(error))throw error;
+      timedOut=true;status="read_timeout";
+    }
+    if(currentRoute()!==route)throw changed();
+    if(value){
+      if(!sameSabyExportVerifiedOwner(value,value)||value.source_url!==route)throw changed();
+      status="verified";
+    }
+    onEvent({stage:"export_initial_owner",status,attempt:n+1,
+      elapsed_ms:Math.round(performance.now()-started)});
+    if(value)return value;
+    if(n===0)await wait(350);
+  }
+  if(timedOut)throw Error("SABY_EXPORT_OWNER_READ_TIMEOUT");
+  return null;
+}
+
 export async function requireSabyExportOwnerProof({card,currentRoute,route,phase,
   wait=sleep,onEvent=()=>{}}={}){
   if(typeof currentRoute!=="function"||typeof card?.verifyOwner!=="function")throw changed();
@@ -51,9 +95,7 @@ export async function readSabyExportEvidenceWithRecovery({card,row,currentRoute,
     if(error?.message!=="SABY_EXPORT_OWNER_CHANGED"||!sameSabyExportVerifiedOwner(before,before)||
       safeSabyNavigationUrl(route)!==before.source_url||currentRoute()!==route)throw error;
     onEvent({stage:"export_owner_recovery",status:"reopen_once",discarded_prior_evidence:true});
-    const sourceRow={"ИНН":row.inn,"Организация":row.name,__evidence:{saby_navigation_hint:{
-      inn:before.inn,name:before.name,kpp:before.kpp,source_url:before.source_url,verified_at:before.verified_at
-    }}};
+    const sourceRow=freshSabyExportSourceRow(row,before);
     const fresh=await reopen(row,{sourceRow,onEvent});
     if(!sameSabyExportVerifiedOwner(before,fresh?.owner)||
       safeSabyNavigationUrl(currentRoute())!==fresh.owner.source_url)throw changed();

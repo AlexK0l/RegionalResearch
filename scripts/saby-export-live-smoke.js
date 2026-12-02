@@ -19,7 +19,7 @@ import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
-import {readSabyExportEvidenceWithRecovery} from "../src/sabyExportOwnerRecovery.js";
+import {readSabyExportEvidenceWithRecovery,freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {collectSabyExportDrawerIndex} from "../src/sabyExportFleetIndex.js";
 import {projectSabyExportAcceptance} from "../src/sabyExportAcceptance.js";
 
@@ -167,12 +167,8 @@ async function main(){
     const openCard=async(r,{recoveryTicket=null}={})=>{
         // The persisted verified ticket's exact route is the navigation
         // hint for recovery, not an older hint from the checkpoint.
-        const sourceRow=recoveryTicket?{
-          "ИНН":r.inn,"Организация":r.name,__evidence:{saby_navigation_hint:{
-            inn:r.inn,name:r.name,source_url:recoveryTicket.owner.source_url,
-            kpp:recoveryTicket.owner.kpp,verified_at:recoveryTicket.owner.verified_at
-          }}
-        }:sourceRows.get(r.inn);
+        const sourceRow=recoveryTicket?freshSabyExportSourceRow(r,{...recoveryTicket.owner,verified:true}):
+          sourceRows.get(r.inn);
         let card=await openSabyExportCard(page,r,settings,pilot?{sourceRow,onEvent:log}:{});
         if(pilot){
           if(recoveryTicket&&resume?.priorSupplement){
@@ -214,8 +210,10 @@ async function main(){
           // A repeated failure of our own strict identity guard can be
           // deferred ONLY after a successful, quiet catalog reset.
           if(retried&&["SABY_EXPORT_OWNER_CHANGED","SABY_EXPORT_OWNER_UNVERIFIED",
-            "SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED","SABY_EXPORT_SERIAL_OWNER_CHANGED"].includes(error?.message)){
-            try{if(await adapter.resetPreSubmit(row))return "export_owner_unverified";}catch{}
+            "SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED","SABY_EXPORT_SERIAL_OWNER_CHANGED",
+            "SABY_EXPORT_OWNER_READ_TIMEOUT"].includes(error?.message)){
+            try{if(await adapter.resetPreSubmit(row))return error.message==="SABY_EXPORT_OWNER_READ_TIMEOUT"?
+              "card_render_timeout":"export_owner_unverified";}catch{}
           }
           return null;
         },
@@ -225,7 +223,7 @@ async function main(){
           const code=error?.message;
           const owner=["SABY_EXPORT_OWNER_CHANGED","SABY_EXPORT_OWNER_UNVERIFIED",
             "SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED","SABY_EXPORT_SERIAL_OWNER_CHANGED",
-            "SABY_EXPORT_UI_OWNER_CHANGED"].includes(code);
+            "SABY_EXPORT_UI_OWNER_CHANGED","SABY_EXPORT_OWNER_READ_TIMEOUT"].includes(code);
           const ui=phase==="selection"&&typeof code==="string"&&
             /^SABY_EXPORT_UI_(?:SELECTION_(?:UNVERIFIED|CHANGED)|DIALOG_ALREADY_OPEN|MENU_ALREADY_OPEN|ACTION_LIMIT|(?:DIALOG|CONTROL|SAVE|MENU|MENU_ITEM|EXPAND)_WAIT_TIMEOUT)$/.test(code);
           if(!owner&&!ui)return false;

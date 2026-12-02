@@ -62,10 +62,11 @@ test("independent drawer count/categories require fresh exact owner and quiet or
   let url=route,opens=0;
   const card={owner,verifyOwner:async()=>url===route},evidence={owner,index:null,navigation_total:3,
     observed_at:"2026-12-01T10:00:01Z",financials:{status:"collected",employees:4}};
-  const result=await collectSabyExportDrawerIndex({url:()=>url},{card,evidence,row:{inn:owner.inn,name:owner.name},
+  const result=await collectSabyExportDrawerIndex({url:()=>url},{card,evidence,row:{inn:owner.inn,name:"Альфа, ООО"},
     navigate:async(p,o)=>{assert.equal(o.maxPolls,6);url=route+"&anchor=transport";
       return {navigationAttempted:true,drawerOpened:true,summary};},
     reopen:async(r,opts)=>{opens++;assert.equal(opts.sourceRow.__evidence.saby_navigation_hint.source_url,route);
+      assert.equal(opts.sourceRow.__evidence.saby_navigation_hint.name,r.name);
       url=route;return {...card,owner:{...owner,verified_at:new Date().toISOString()}};},
     readPassive:async()=>({index:null,navigation_total:3})});
   assert.equal(opens,1);assert.equal(result.evidence.index_basis,"drawer_index_reopened");
