@@ -143,3 +143,17 @@ test("known persisted receipt is excluded even on explicitly unbaselined isolate
   assert.equal(selectSabySerialPending(null,rows,{allowNoBaseline:true}),key);
   assert.equal(selectSabySerialPending(null,rows,{allowNoBaseline:true,excludedReceiptKeys:[key]}),null);
 });
+
+import {canReuseSabyCompletedHistory} from "../src/sabyExportSerialAdapter.js";
+test("reuse only two freshly ready exact own completed receipts and no unknown/pending keys",()=>{
+  const current=projectSabySerialHistory([old,ready],owner),key=current[1].receipt_key;
+  const known=mergeSabySerialBaseline([],current);
+  assert.equal(canReuseSabyCompletedHistory(known,[current,current],key),true);
+  assert.equal(canReuseSabyCompletedHistory(known,[current],key),false);
+  assert.equal(canReuseSabyCompletedHistory(known,[current,current.slice(0,1)],key),false);
+  assert.equal(canReuseSabyCompletedHistory(known,[projectSabySerialHistory([old,pending],owner),current,current],key),false);
+  const other=projectSabySerialHistory([old,ready,{...ready,key:"different"}],owner);
+  assert.equal(canReuseSabyCompletedHistory(known,[other,current,current],key),false);
+  const foreign=projectSabySerialHistory([old,{...ready,report:old.report.replace(owner.inn,"7702070139")}],owner);
+  assert.equal(canReuseSabyCompletedHistory(known,[foreign,foreign],key),false);
+});

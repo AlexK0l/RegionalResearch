@@ -34,9 +34,11 @@ export function planSabyExportGaps(candidate,reference){
   if(!verified(candidate))return {contacts:true,financials:true,trucks:true,revenue:true,employees:true,
     reasons:["export_unavailable"]};
   const reasons=[];
-  const contacts=candidate.phones.length===0||candidate.emails.length===0||
+  const contactsMissing=candidate.phones.length===0||candidate.emails.length===0||
     absent(reference.phones,candidate.phones).length>0||absent(reference.emails,candidate.emails).length>0;
-  if(contacts)reasons.push("contacts_missing_or_prior_gap");
+  const contacts=contactsMissing||candidate.crosscheck_contacts===true;
+  if(contactsMissing)reasons.push("contacts_missing_or_prior_gap");
+  else if(contacts)reasons.push("contacts_visible_crosscheck");
   const revenue=candidate.revenue_rub===null,employees=candidate.employees===null||candidate.employee_conflict===true;
   if(revenue)reasons.push("annual_revenue_missing");
   if(employees)reasons.push("employees_missing_or_conflicting");
@@ -63,7 +65,8 @@ function sameOwner(a,b){
     (!a.kpp||a.kpp===b.kpp)&&
     compareSabyVerifiedFleetDetail(a.source_url,b.source_url).ok;
 }
-export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,row,expectedOwner=null,gaps,repairStatus}={}){
+export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,row,expectedOwner=null,gaps,repairStatus,
+  reconciledFleet=null}={}){
   checkReference(reference);checkProjection(candidate,reference.inn);checkProjection(card,reference.inn);
   need(sabyInn(row?.["ИНН"])===reference.inn&&typeof row?.["Организация"]==="string","ROW");
   need(JSON.stringify(gaps)===JSON.stringify(planSabyExportGaps(candidate,reference)),"GAP_PLAN");
@@ -109,6 +112,12 @@ export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,r
   let fleet=x?.fleet??null;
   if(fleet&&(fleet.full_inventory||fleet.index_total!==null||fleet.truck_count!==null))sources.fleet="export";
   const cf=gaps.trucks?c?.fleet:null;
+  if(reconciledFleet){
+    need(x&&c&&gaps.trucks&&reconciledFleet.full_inventory===true&&
+      reconciledFleet.index_total===x.exported_rows,"RECONCILED_FLEET");
+    need(!cf?.full_inventory,"RECONCILED_CARD_CONFLICT");
+    fleet=reconciledFleet;sources.fleet="xlsx_same_visit_index";
+  }
   if(cf&&(cf.full_inventory||cf.index_total!==null||cf.truck_count!==null)){
     if(fleet?.full_inventory){
       if(cf.full_inventory&&(cf.index_total!==fleet.index_total||signature(cf.groups)!==signature(fleet.groups)))
@@ -140,7 +149,7 @@ export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,r
     // values as fresh, and never write them over existing evidence.
     historical_only:{phones:missingPriorPhones,emails:missingPriorEmails},
     retained:{phones:uniq([...phones,...reference.phones]),emails:uniq([...emails,...reference.emails])},
-    export_full_inventory:Boolean(x?.fleet.full_inventory),export_file_sha256:x?.file_sha256??null};
+    export_full_inventory:Boolean(x?.fleet.full_inventory||reconciledFleet),export_file_sha256:x?.file_sha256??null};
 }
 export function summarizeSabyExportGapRepair(rows){
   const count=fn=>rows.filter(fn).length,sum=fn=>rows.reduce((n,r)=>n+fn(r),0);

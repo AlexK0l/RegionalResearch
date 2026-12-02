@@ -1020,3 +1020,44 @@ contacts never count as fresh. Conflicts and prior losses block quality.
 The speed target is still 5x AND quality must pass. Resumed or missing-
 timing candidates are diagnostic only. The suite retains a fixed stamp;
 no automatic new cohort/replay on rerun, no production deployment.
+
+### Excel-first optimization after the matched 1796203123 experiment
+
+The ordinary two-section XLSX is still requested for every eligible
+verified legal entity. The 30-company pilot measured 49 fresh phones
+vs 17 for 187, but 1304727 ms vs 918286 ms; no speed acceptance.
+Do not rerun or overwrite that completed cohort.
+
+When the existing fleet navigation yields a validated independent total
+and category index, the same-visit collector can reconcile the already
+accepted workbook before opening or traversing the vehicle drawer.
+It must match every category/count, every complete live preview
+model-year multiset, and any prior verified model/count controls. It
+requires all exported model labels, visible nontruncated nonduplicate
+inventory, exact file/receipt/vehicle-artifact bindings and a fresh
+positive scoped owner proof on the same allowed private-card route.
+If any requirement fails, the original full card collector runs. The
+new optional fleet_index_proof is reconstructed from immutable raw
+vehicle evidence during journal validation; existing v2 rows do not
+acquire a new source or get rewritten. Source xlsx_same_visit_index
+is distinct from card_187. The paired gate still checks all model/year
+hashes, not just totals.
+
+For new inline comparisons, also read the currently visible own card
+contacts even if both Excel contact fields are populated. Do not open
+the additional-contact overlay solely for this crosscheck; the normal
+gap-driven disclosure remains when phones, email or prior facts are
+missing. This targets the two lost email hashes in the previous matched
+test without weakening loss accounting.
+
+The history cleanup fast path reuses the already open, reconciled
+history only when two fresh snapshots contain the exact positively
+ready own receipt, no observed unfamiliar/pending rows, and the
+remaining single toast is positively ready. All ambiguous or still-
+pending states use the original reconciliation. No pending notification
+is dismissed and no Save/receipt-recovery rules are relaxed.
+
+New inline timing distinguishes contact, finance, readiness and fleet
+collection. Finance remains independently verified. Concurrent browser
+actions or multiple pending requests are not enabled. The full-card
+187 branch, existing production configuration and database are untouched.

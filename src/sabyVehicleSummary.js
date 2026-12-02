@@ -421,7 +421,8 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
+  reconcileExportSummary=null
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -468,6 +469,18 @@ export async function collectSabyVehicleInventory(page,{
   }
   if(!same()||!raw)return missing;
   const s=structuredClone(raw);
+  // Only an explicitly supplied isolated export callback can replace
+  // expensive vehicle traversal. It returns bound evidence, never a
+  // fabricated card inventory. Unavailable proof retains the old path.
+  if(!quick&&typeof reconcileExportSummary==="function"){
+    let proof=null;
+    try{proof=await reconcileExportSummary(s);}catch{/* retain full card fallback */}
+    if(!same())return missing;
+    if(proof){
+      notify(onDiagnostic,{reason:"xlsx_same_visit_index_reconciled",announced_count:s.count,groups:s.groups.length});
+      return {...missing,status:"xlsx_same_visit_index_reconciled",drawerOpened:opened,exportIndexProof:proof};
+    }
+  }
   const outcome=()=>{
     if(!same())return missing;
     const fleet=verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups});

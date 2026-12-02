@@ -1912,6 +1912,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     }
   }
   const ready=async(requested)=>{
+    if(sections?.visibleContactsOnly===true&&requested?.contacts&&!requested.financials&&!requested.trucks)return;
     if(markup&&sameCard()&&(
       requested?.contacts&&markup.contacts||
       requested?.financials&&markup.financials||
@@ -1962,7 +1963,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
   const contactRead=()=>read("contacts",async()=>{
     // Preserve the original non-disclosure path, including the direct
     // ownContacts fallback. Only a source-proven "Еще" opts into recovery.
-    if(!fullCard||!markup?.moreContacts||!sameCard()){
+    if(sections?.visibleContactsOnly===true||!fullCard||!markup?.moreContacts||!sameCard()){
       if(markup?.contacts){
         timing.markup_contacts_hits=1;
         return markup.contacts;
@@ -2132,6 +2133,18 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          ...(repairOwner&&typeof sections?.reconcileExportSummary==="function"?{
+            reconcileExportSummary:summary=>sections.reconcileExportSummary(summary,async()=>{
+              const current=page.url();
+              if(!sameCard()||!safeSabyNavigationUrl(current))return null;
+              // Rebind on the actual current approved same-card route.
+              // Do not reopen, infer a KPP from the file or accept a
+              // foreign contractor ID just because category counts agree.
+              const checked=await bindSabyExportCard(page,{identity,verifiedRoute:current},{
+                inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp]});
+              return checked&&sameCard()&&page.url()===current?checked.owner:null;
+            })
+          }:{}),
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
@@ -2143,6 +2156,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         });
         if(!sameCard())throw new SabyReview("Saby card changed",{scope:"company",code:"card_changed"});
         if(all.navigationAttempted)fleetProgress.category_navigation_attempted=true;
+        if(all.exportIndexProof)result.export_index_proof=all.exportIndexProof;
         if(all.fleet)result.vehicle_fleet=all.fleet;
         if(all.partial)result.vehicle_fleet_partial=all.partial;
         if(all.trucks)result.trucks=all.trucks;
@@ -2159,7 +2173,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       // useful but is not a verified complete fleet or a verified zero.
       // An already attempted/encountered all-category drawer must not
       // trigger another independent truck-only opener in the same visit.
-      const handled=all=>all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
+      const handled=all=>all.exportIndexProof||all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
         all.partial&&!all.partial.categories.some(g=>g.category==="Грузовые");
       let afterHeading=null;
       if(allVehicles){
@@ -2208,13 +2222,13 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
   }
   // The private DOM diagnostic is intentionally still smoke-only; the
   // production rollout records review/deferred statuses but no raw DOM.
-  if(settings.publicIdentityFallback===true &&
+  if(settings.publicIdentityFallback===true &&!result.export_index_proof&&
      result.trucks.status!=="verified"&&result.vehicle_fleet?.status!=="verified") {
     const evidence=await observeSabyFleetDOM(page);
     console.warn("[SABY_FLEET_DIAG] "+JSON.stringify(
       safeSabyFleetFailure(fleetProgress,evidence)));
   }
-  if(result.contacts.status==="missing" && result.trucks.status==="missing"&&result.vehicle_fleet?.status!=="verified") {
+  if(!result.export_index_proof&&result.contacts.status==="missing" && result.trucks.status==="missing"&&result.vehicle_fleet?.status!=="verified") {
     console.warn("[SABY_SECTION_DIAG] "+JSON.stringify(
       await safeSabySectionDiagnostic(page)));
   }

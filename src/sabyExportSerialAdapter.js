@@ -116,6 +116,14 @@ export function readySabySerialBaseline(entries,current){
     entries.every(r=>r.ready===true&&r.pending===false)&&current.every(r=>r.ready===true&&r.pending===false)&&
     current.every(r=>entries.some(x=>x.receipt_key===r.receipt_key));
 }
+export function canReuseSabyCompletedHistory(previous,snapshots,key){
+  if(!Array.isArray(previous)||!previous.length||!Array.isArray(snapshots)||snapshots.length<2||
+    !/^[a-f0-9]{64}$/.test(key||"")||!previous.some(r=>r.receipt_key===key&&r.ready===true&&!r.pending)||
+    previous.some(r=>!r.ready||r.pending))return false;
+  const known=new Set(previous.map(r=>r.receipt_key));
+  if(!snapshots.every(rows=>Array.isArray(rows)&&rows.every(r=>known.has(r.receipt_key)&&r.ready===true&&!r.pending)))return false;
+  return snapshots.slice(-2).every(rows=>inspectSabySerialReady(rows,key)==="ready");
+}
 export function classifySabyExportNotice(evidence){
   if(evidence?.header_count!==1||evidence?.success===evidence?.secondary||
     typeof evidence?.ready_message!=="boolean")return "unknown";
@@ -285,38 +293,60 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       }));
     },HEADER);
   };
-  const captureAndCloseHistory=async(owner,onDiagnostic)=>{
+  const captureAndCloseHistory=async(owner,onDiagnostic,completedKey=null)=>{
     origin();
     const history=await one(page.locator(UI.history),"BASELINE_HISTORY",uiTimeout);
+    const previous=lastHistory||[],snapshots=[];
     lastHistory=await collectSabySerialBaseline({
-      previous:lastHistory||[],timeout:Math.min(receiptTimeout,20000),onDiagnostic,
-      read:async()=>{origin();return (await readHistory(page,owner,uiTimeout)).entries;}
+      previous,timeout:Math.min(receiptTimeout,20000),onDiagnostic,
+      read:async()=>{origin();const entries=(await readHistory(page,owner,uiTimeout)).entries;
+        if(completedKey)snapshots.push(entries);return entries;}
     });
     const close=await one(history.locator(HISTORY_CLOSE),"HISTORY_CLOSE",uiTimeout);
     origin();await close.click({timeout:uiTimeout});
     await histories().waitFor({state:"hidden",timeout:uiTimeout});
     origin();need(await histories().count()===0,"HISTORY_NOT_CLOSED");
     onDiagnostic({stage:"baseline_history_closed",known_exports:lastHistory.length});
+    return Boolean(completedKey&&canReuseSabyCompletedHistory(previous,snapshots,completedKey));
   };
   // PREEXISTING_NOTIFICATION is not a new export. Use its observed header
   // to establish the old history BEFORE Save. Do not treat it as a new
   // receipt or close a still-running job. Only dismiss a positively
   // completed notification using the exact observed local Close control.
-  const reconcileOldNotifications=async(owner,onDiagnostic)=>{
+  const reconcileOldNotifications=async(owner,onDiagnostic,completedKey=null)=>{
     origin();
     const hcount=await histories().count();
     need(hcount<=1,"HISTORY_AMBIGUOUS");
-    if(hcount===1)await captureAndCloseHistory(owner,onDiagnostic);
-    const initial=await noticeEvidence();
+    const reuse=hcount===1?await captureAndCloseHistory(owner,onDiagnostic,completedKey):false;
+    let initial=await noticeEvidence();
     onDiagnostic({stage:"old_notifications",count:initial.length,
       states:initial.slice(0,8).map(classifySabyExportNotice),baseline_known:lastHistory!==null});
     if(initial.length===0)return;
     need(initial.length===1,"OLD_NOTIFICATION_AMBIGUOUS");
     need(classifySabyExportNotice(initial[0])!=="unknown","OLD_NOTIFICATION_STATE_UNKNOWN");
-    const toast=await one(toasts(),"OLD_NOTIFICATION",uiTimeout);
-    const header=await one(toast.locator(HEADER),"OLD_NOTIFICATION_HEADER",uiTimeout);
-    origin();await header.click({timeout:uiTimeout});
-    await captureAndCloseHistory(owner,onDiagnostic);
+    // The just-closed history was positively reconciled with the exact
+    // completed receipt twice, in the same exclusive session. Wait
+    // briefly for its stale pending toast to become positively ready.
+    // Unknown, ambiguous, or still-pending notices use the original
+    // history path; no pending notification is ever dismissed.
+    if(reuse&&classifySabyExportNotice(initial[0])==="pending"){
+      for(let n=0;n<2;n++){
+        await sleep(250);origin();
+        initial=await noticeEvidence();
+        need(initial.length<=1,"OLD_NOTIFICATION_AMBIGUOUS");
+        if(initial.length===0)return;
+        need(classifySabyExportNotice(initial[0])!=="unknown","OLD_NOTIFICATION_STATE_UNKNOWN");
+        if(classifySabyExportNotice(initial[0])==="ready")break;
+      }
+    }
+    if(reuse&&classifySabyExportNotice(initial[0])==="ready"&&await histories().count()===0){
+      onDiagnostic({stage:"baseline_history_reused",known_exports:lastHistory.length,exact_completed_receipt:true});
+    }else{
+      const toast=await one(toasts(),"OLD_NOTIFICATION",uiTimeout);
+      const header=await one(toast.locator(HEADER),"OLD_NOTIFICATION_HEADER",uiTimeout);
+      origin();await header.click({timeout:uiTimeout});
+      await captureAndCloseHistory(owner,onDiagnostic);
+    }
     // Opening history usually removes the toast naturally. If it stays,
     // a pending/unknown toast must not be closed. Re-read state and wait
     // for a completed state within a bounded quiet window.
@@ -577,7 +607,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         completedCard.key===ticket.receipt_key&&sameOwner(completedCard.owner,ticket.owner),"INLINE_TICKET");
       const saved=completedCard;completedCard=null;
       origin();
-      await reconcileOldNotifications(ticket.owner,onEvent);
+      await reconcileOldNotifications(ticket.owner,onEvent,ticket.receipt_key);
       need(await toasts().count()===0&&await histories().count()===0,"INLINE_HISTORY");
       const c=saved.card;
       if(page.url()!==ticket.owner.source_url||!c||!sameOwner(c.owner,ticket.owner)||

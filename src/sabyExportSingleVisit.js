@@ -10,6 +10,7 @@ import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "./sabyExportGapPlan.js";
+import {validateSabySameVisitFleetProof} from "./sabyExportSameVisitFleet.js";
 
 export const SABY_SINGLE_VISIT="single_visit_gaps_v2";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_INLINE_"+c);};
@@ -37,11 +38,11 @@ export function readSabySingleVisitTicket(dir,t){
     date(s.observed_at)&&Date.parse(s.observed_at)>=Date.parse(t.owner.verified_at)&&
     Date.parse(s.observed_at)<=Date.parse(t.created_at)&&
     Date.parse(t.created_at)-Date.parse(s.observed_at)<=180000,"SUPPLEMENT_OWNER");
-  let observation=null,candidate=null,comparison_sha256=null,vehicle_sha256=null,rejection_sha256=null;
+  let observation=null,candidate=null,vehicle=null,comparison_sha256=null,vehicle_sha256=null,rejection_sha256=null;
   if(t.state==="parsed"){
     observation=read(dir,"observation-"+t.id+".json").value;
     const c=read(dir,"comparison-"+t.id+".json"),v=read(dir,"vehicle-evidence-"+t.id+".json");
-    candidate=c.value;comparison_sha256=c.sha;vehicle_sha256=v.sha;
+    candidate=c.value;vehicle=v.value;comparison_sha256=c.sha;vehicle_sha256=v.sha;
     need(observation.id===t.id&&observation.inn===t.owner.inn&&observation.identity==="matched_export"&&
       observation.file_sha256===t.file_sha256&&sameSabyExportSelection(observation.selected_request,t.selected_request)&&
       (observation.file_source??null)===(t.file_source??null)&&
@@ -61,9 +62,10 @@ export function readSabySingleVisitTicket(dir,t){
       hex(r.value.file_sha256),"REJECTED");
     rejection_sha256=r.sha;
   }
-  return {candidate,observation,comparison_sha256,vehicle_sha256,rejection_sha256,supplement_sha256:supplement.sha};
+  return {candidate,observation,vehicle,comparison_sha256,vehicle_sha256,rejection_sha256,supplement_sha256:supplement.sha};
 }
-export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,card=null,repairStatus,elapsedMs}){
+export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,card=null,repairStatus,elapsedMs,
+  fleetProof=null}){
   need(terminal(t)&&hex(planSha)&&ms(elapsedMs)&&
     sabyInn(row?.["ИНН"])===t.owner.inn&&reference?.inn===t.owner.inn,"ROW");
   const candidate=evidence.candidate,gaps=planSabyExportGaps(candidate,reference);
@@ -74,12 +76,15 @@ export function makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha,
   if(card?.status==="verified")need(card.owner_proof==="fresh_scoped_owner"&&
     sameOwner(card.owner,t.owner)&&date(card.owner_verified_at)&&
     Date.parse(card.owner_verified_at)>=Date.parse(t.owner.verified_at),"CARD_PROOF");
-  const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:t.owner,gaps,repairStatus});
+  const reconciledFleet=fleetProof?validateSabySameVisitFleetProof({ticket:t,evidence,reference,proof:fleetProof}):null;
+  need(!fleetProof||reconciledFleet&&card?.status==="verified"&&repairStatus==="same_visit_attempted"&&
+    Date.parse(fleetProof.owner.verified_at)>=Date.parse(card.owner_verified_at),"FLEET_PROOF");
+  const merged=mergeSabyExportGapEvidence({candidate,card,reference,row,expectedOwner:t.owner,gaps,repairStatus,reconciledFleet});
   return {version:2,ticket_id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,terminal_state:t.state,
     file_sha256:t.file_sha256??null,pilot_sha256:planSha,comparison_sha256:evidence.comparison_sha256,
     vehicle_sha256:evidence.vehicle_sha256,rejection_sha256:evidence.rejection_sha256,
     supplement_sha256:evidence.supplement_sha256,elapsed_ms:elapsedMs,...merged,
-    ...(card?{card_evidence:card}:{})};
+    ...(card?{card_evidence:card}:{}),...(fleetProof?{fleet_index_proof:fleetProof}:{})};
 }
 export function summarizeSabySingleVisit({ids,ledger,review,unprocessed,stopped,rows}){
   const deferred=review.filter(validSabyExportDeferredReview);
@@ -148,7 +153,8 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
     if(files.includes(filename)){
       const old=read(dir,filename).value;
       const rebuilt=makeSabySingleVisitRow({ticket:t,evidence,reference,row,planSha:plan.sha,
-        card:old.card_evidence??null,repairStatus:old.repair_status,elapsedMs:old.elapsed_ms});
+        card:old.card_evidence??null,repairStatus:old.repair_status,elapsedMs:old.elapsed_ms,
+        fleetProof:old.fleet_index_proof??null});
       need(same(old,rebuilt),"ROW_PROJECTION");inlineRows.push(old);
     }else{
       // Only the very last accounted company may have committed the

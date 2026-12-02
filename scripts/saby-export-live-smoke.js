@@ -22,6 +22,7 @@ import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
 import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
 import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
+import {observeSabySameVisitFleetProof} from "../src/sabyExportSameVisitFleet.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
   summarizeSabySingleVisit,sabySingleVisitCollectionSettings} from "../src/sabyExportSingleVisit.js";
 
@@ -223,7 +224,7 @@ async function main(){
         const evidence=readSabySingleVisitTicket(dest,ticket),candidate=evidence.candidate;
         need(Boolean(o)===Boolean(candidate),"INLINE_CANDIDATE");
         const gaps=planSabyExportGaps(candidate,reference);
-        let card=null,repairStatus="not_needed";
+        let card=null,fleetProof=null,repairStatus="not_needed";
         const began=performance.now();
         if(gaps.reasons.length){
           // History cleanup must succeed before moving on. A missing
@@ -238,9 +239,15 @@ async function main(){
             try{
               const record=await collectSabySectionsOnExportCard(page,row,collectionSettings,{
                 contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
+                visibleContactsOnly:gaps.reasons.includes("contacts_visible_crosscheck"),
+                reconcileExportSummary:(summary,readOwner)=>observeSabySameVisitFleetProof({ticket,evidence,reference,summary,readOwner}),
                 optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true
               },current);
               card=projectSaby187Acceptance(record,row,Math.max(1,Math.round(performance.now()-began)),{requireRepairOwner:true});
+              if(card.status==="verified")fleetProof=record.export_index_proof??null;
+              log({stage:"inline_sections",inn,source_fleet_index:Boolean(fleetProof),
+                contacts_ms:record.timing?.contacts_ms??0,financials_ms:record.timing?.financials_ms??0,
+                fleet_ms:record.timing?.fleet_ms??0,ready_ms:record.timing?.ready_ms??0});
               repairStatus="same_visit_attempted";
             }catch(error){
               // Only explicit company-local owner loss can be skipped.
@@ -251,7 +258,7 @@ async function main(){
             }
           }
         }
-        const entry=makeSabySingleVisitRow({ticket,evidence,reference,row,planSha:pilotSha,card,repairStatus,
+        const entry=makeSabySingleVisitRow({ticket,evidence,reference,row,planSha:pilotSha,card,repairStatus,fleetProof,
           elapsedMs:Math.round(performance.now()-began)});
         await atomicJson(dest,"inline-repair-"+ticket.id+".json",entry,{exclusive:true});
         inlineRows.set(inn,entry);
@@ -339,7 +346,7 @@ async function main(){
             live_evidence:o.live_evidence,fleet:o.fleet
           },{exclusive:true});
           if(extended){
-            const comparison=projectSabyExportAcceptance(o,ticket,summary.quality,{availabilityAware:inline});
+            const comparison=projectSabyExportAcceptance(o,ticket,summary.quality,{availabilityAware:inline,crosscheckContacts:inline});
             if(inline){
               summary.vehicle_evidence_sha256=readSabyResumeFile(path.join(dest,"vehicle-evidence-"+ticket.id+".json")).sha;
               summary.supplement_sha256=readSabyResumeFile(path.join(dest,"supplement-"+ticket.id+".json")).sha;

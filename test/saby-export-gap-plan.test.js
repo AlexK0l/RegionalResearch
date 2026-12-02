@@ -146,3 +146,13 @@ test("availability-aware disabled fleet with no independent evidence skips trave
   assert.equal(planSabyExportGaps({...disabled,live_positive_total:1},ref).trucks,true);
   assert.equal(planSabyExportGaps({...disabled,fleet_section_unavailable:false},ref).trucks,true);
 });
+
+test("opt-in complete export still crosschecks visible own contacts without forcing disclosure",()=>{
+  const candidate={...complete,crosscheck_contacts:true};
+  const gaps=planSabyExportGaps(candidate,reference);
+  assert.deepEqual(gaps.reasons,["contacts_visible_crosscheck"]);
+  assert.equal(gaps.contacts,true);assert.equal(gaps.financials,false);assert.equal(gaps.trucks,false);
+  assert.equal(merge(candidate,card).fresh.phones.length,2);
+  assert.deepEqual(planSabyExportGaps({...gap,crosscheck_contacts:true},reference).reasons,
+    ["contacts_missing_or_prior_gap","annual_revenue_missing","fleet_missing_or_unreconciled"]);
+});
