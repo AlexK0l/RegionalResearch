@@ -11,18 +11,20 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
 RESUME=""
 ISOLATED=0
 OPERATOR_SHA=""
+BATCH=""
 case "$#" in
   1) ;;
   2)
     case "$2" in
       --pilot) PILOT=1 ;;
+      --pilot-batch=*) PILOT=1; ISOLATED=1; BATCH="${2#--pilot-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot=*) PILOT=1; RESUME="${2#--resume-pilot=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       --resume-pilot-clean=*) PILOT=1; ISOLATED=1; RESUME="${2#--resume-pilot-clean=}"; [[ "$RESUME" =~ ^[0-9]{9,12}$ ]] ;;
       *) exit 2 ;;
@@ -65,7 +67,7 @@ fi
 sudo -u regionalresearch test -w "$RUNROOT"
 test -d "$CODE/node_modules"
 
-STAMP=$(date +%s)
+STAMP=${BATCH:-$(date +%s)}
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
 if [ -n "$RESUME" ]; then
@@ -182,9 +184,13 @@ elif [ "$PILOT" = 1 ]; then
     --runroot="$RUNROOT" \
     --db="$APP/data/checkpoints.sqlite" \
     --region="Республика Карелия" \
-    --out="$PLAN"
+    --out="$PLAN" --limit="$([ -n "$BATCH" ] && echo 30 || echo 8)"
   PILOT_ARGS=(--pilot-file="$PLAN")
   RUNTIME=1800
+  if [ -n "$BATCH" ]; then
+    PILOT_ARGS+=(--isolated-profile)
+    RUNTIME=5400
+  fi
 fi
 
 # Planning reads one bounded checkpoint while the service is idle.

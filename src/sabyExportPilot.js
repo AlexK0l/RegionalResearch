@@ -36,19 +36,20 @@ function reference(row){
       partial?{status:"partial",count:partial.announced_count,categories:partial.categories,groups:wholeGroups(partial.groups)}:
         {status:"unknown",count:null,categories:[],groups:[]}};
 }
-export function buildSabyExportPilot(cp,{sourceId,excluded=[],limit=8}={}){
-  need(Number.isInteger(limit)&&limit>=2&&limit<=8&&Array.isArray(excluded),"LIMIT");
+export function buildSabyExportPilot(cp,{sourceId,excluded=[],excludedReceiptKeys=[],limit=8}={}){
+  need(Number.isInteger(limit)&&limit>=2&&limit<=30&&Array.isArray(excluded)&&
+    Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&excludedReceiptKeys.every(hex),"LIMIT");
   // Select from the established deterministic stratified direct-only
   // cohort, not a success-only set. Exclude completed earlier exports
   // and 12-digit INNs (not supported by the experimental adapter yet).
-  const base=buildFleetCohort(cp,{sourceId,limit:30});
-  const skip=new Set(excluded),byInn=new Map(cp.final_result.direct_buyers.map(r=>[sabyInn(r["ИНН"]),r]));
-  const selected=base.selected.filter(e=>{
-    const inn=sabyInn(e.row["ИНН"]);return inn.length===10&&!skip.has(inn);
-  }).slice(0,limit);
+  const base=buildFleetCohort(cp,{sourceId,limit,excludedInns:excluded,legalEntitiesOnly:true});
+  const byInn=new Map(cp.final_result.direct_buyers.map(r=>[sabyInn(r["ИНН"]),r]));
+  const selected=base.selected;
   need(selected.length>=2,"INSUFFICIENT_NEW_COMPANIES");
   const cohort=validateFleetCohort({...base,selected});
-  return validateSabyExportPilot({version:1,cohort,references:selected.map(e=>{
+  return validateSabyExportPilot({version:1,cohort,
+    ...(excludedReceiptKeys.length?{excluded_receipt_keys:distinct(excludedReceiptKeys)}:{}),
+    references:selected.map(e=>{
     const inn=sabyInn(e.row["ИНН"]);
     return {inn,...reference(byInn.get(inn))};
   })});
@@ -56,7 +57,10 @@ export function buildSabyExportPilot(cp,{sourceId,excluded=[],limit=8}={}){
 export function validateSabyExportPilot(p){
   need(p?.version===1&&Array.isArray(p.references),"PLAN");
   const c=validateFleetCohort(p.cohort);
-  need(c.selected.length>=2&&c.selected.length<=8&&p.references.length===c.selected.length,"PLAN");
+  need(c.selected.length>=2&&c.selected.length<=30&&p.references.length===c.selected.length&&
+    (p.excluded_receipt_keys===undefined||Array.isArray(p.excluded_receipt_keys)&&
+      p.excluded_receipt_keys.length<=10000&&p.excluded_receipt_keys.every(hex)&&
+      new Set(p.excluded_receipt_keys).size===p.excluded_receipt_keys.length),"PLAN");
   for(let i=0;i<c.selected.length;i++){
     const inn=sabyInn(c.selected[i].row["ИНН"]),r=p.references[i];
     need(/^\d{10}$/.test(inn)&&r?.inn===inn&&Array.isArray(r.phones)&&r.phones.every(hex)&&

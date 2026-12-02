@@ -310,3 +310,19 @@ test("stable passive navigation count can match export rows without proving full
   o.fleet.sheet_status="visible";o.fleet.status="duplicate_vehicle_id";
   assert.equal(s().navigation_row_comparison,"invalid_export");
 });
+
+test("30-company plan excludes earlier attempts BEFORE deterministic stratification",()=>{
+  // Generate checksum-valid, unique 10-digit legal entity INNs.
+  const mk=n=>{
+    const a=String(770000000+n).split("").map(Number),w=[2,4,10,3,5,9,4,6,8];
+    return a.join("")+String(a.reduce((sum,d,i)=>sum+d*w[i],0)%11%10);
+  };
+  const cp=source();
+  cp.final_result.direct_buyers=Array.from({length:45},(_,i)=>company(mk(i+1),"ООО Компания "+(i+1)));
+  const excluded=cp.final_result.direct_buyers.slice(0,10).map(r=>r["ИНН"]);
+  const plan=buildSabyExportPilot(cp,{sourceId:"test",excluded,excludedReceiptKeys:[h("old")],limit:30});
+  assert.equal(plan.references.length,30);
+  assert.ok(plan.references.every(r=>!excluded.includes(r.inn)));
+  assert.deepEqual(plan.excluded_receipt_keys,[h("old")]);
+  assert.deepEqual(validateSabyExportPilot(plan),plan);
+});

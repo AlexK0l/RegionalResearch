@@ -14,6 +14,7 @@ import {sabyInn} from "../src/sabyEnrichment.js";
 import {loadSabyExportResume,readSabyResumeFile} from "../src/sabyExportResume.js";
 import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
+import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
 import {readSabyOperatorFile} from "../src/sabyExportOperatorFile.js";
@@ -60,7 +61,7 @@ async function main(){
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile");
-  need(!isolated||resuming,"ISOLATED_PROFILE_REQUIRES_RESUME");
+  need(!isolated||resuming||Boolean(pilotPath),"ISOLATED_PROFILE_REQUIRES_PILOT");
   const manual=has("operator-confirm-existing"),operatorFile=arg("operator-file"),operatorSha=arg("operator-sha256");
   need(manual?isolated&&resuming&&operatorFile&&operatorSha:!operatorFile&&!operatorSha,"OPERATOR_FILE_ARGS");
   let resume=null,pilot=null,pilotSha=null,operatorRecovery=null;
@@ -94,7 +95,13 @@ async function main(){
   const supplements=new Map();
   const started=performance.now(),events=[],observations=resume?structuredClone(resume.report.observations):[];
   const log=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
-  if(!resume)await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
+  if(!resume){
+    await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,
+      companies:samples.map(x=>x.inn),pilot_sha256:pilotSha},{exclusive:true});
+    // Even an entirely reviewed plan must have a durable empty ledger.
+    // If preflight fails, this is a stopped report, not a completed run.
+    await atomicJson(dest,"ledger.json",createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),{exclusive:true});
+  }
   // A fresh private directory avoids dependence on an ambient TMPDIR.
   // Keep the default production browser launch and policies unchanged.
   const downloadsPath=await fs.mkdtemp(path.join(dest,"downloads-"));
@@ -102,8 +109,11 @@ async function main(){
   let result,isolatedProfile=null;
   // A failed preflight has not touched any company. Preserve the prior
   // pre-reservation review/stop reason so continuation stays possible.
-  const blocked=()=>({stopped:resume.mode==="continue_unsubmitted"?resume.report.stopped:"reconciliation_required",ledger:resume.ledger,
-    review:resume.report.review,unprocessed:resume.report.unprocessed});
+  const blocked=()=>resume?({stopped:resume.mode==="continue_unsubmitted"?resume.report.stopped:"reconciliation_required",ledger:resume.ledger,
+    review:resume.report.review,unprocessed:resume.report.unprocessed}):({
+    stopped:"preflight_failed",ledger:createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),
+    review:[],unprocessed:samples.map(x=>x.inn)
+  });
   try{
     // This opt-in uses a newly created private profile for both the
     // pre-login control and authenticated export session. Never copy or
@@ -179,7 +189,8 @@ async function main(){
       // bounded pending-to-ready correlation as the initial live smoke.
       // Never accept any persisted previous receipt key.
       allowFirstUnbaselinedSmoke:(!resume||manual||resume.mode==="continue_unsubmitted")&&has("first-unbaselined-smoke"),
-      excludedReceiptKeys:resume?resume.ledger.items.map(t=>t.receipt_key).filter(Boolean):[],
+      excludedReceiptKeys:[...new Set([...(pilot?.excluded_receipt_keys||[]),
+        ...(resume?.ledger.items.map(t=>t.receipt_key).filter(Boolean)||[])])],
       openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
     return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
       // Do not classify arbitrary message text. Only the production

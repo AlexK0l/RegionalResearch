@@ -13,4 +13,5 @@ test("VPS export launcher has valid Bash syntax and a nonmutating help command",
   assert.match(help.stdout,/--resume-pilot=RUN_STAMP/);
   assert.match(help.stdout,/--resume-pilot-clean=RUN_STAMP/);
   assert.match(help.stdout,/--resume-pilot-file=RUN_STAMP SHA256/);
+  assert.match(help.stdout,/--pilot-batch=RUN_STAMP/);
 });

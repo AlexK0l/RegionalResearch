@@ -98,14 +98,18 @@ export function auditSavedFleetCoverage(cp){
       }:null
     }};
 }
-export function buildFleetCohort(cp,{limit=12,sourceId=""}={}){
-  if(!Number.isSafeInteger(limit)||limit<1||limit>30||!str(sourceId))
+export function buildFleetCohort(cp,{limit=12,sourceId="",excludedInns=[],legalEntitiesOnly=false}={}){
+  if(!Number.isSafeInteger(limit)||limit<1||limit>30||!str(sourceId)||
+    !Array.isArray(excludedInns)||excludedInns.some(inn=>!/^(?:\d{10}|\d{12})$/.test(inn))||
+    typeof legalEntitiesOnly!=="boolean")
     throw Error("FLEET_ACCEPTANCE_BAD_PLAN");
   const result=completedResult(cp),direct=new Set(result.direct_buyers);
   // Eligibility includes ALL commercial sheets when detecting shared INNs.
   // The paired test is direct-only, the common scope of old/new versions.
   const plan=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true});
-  const candidates=plan.eligible.filter(e=>direct.has(e.row)&&safeRow(e.row));
+  const excluded=new Set(excludedInns);
+  const candidates=plan.eligible.filter(e=>direct.has(e.row)&&safeRow(e.row)&&
+    !excluded.has(sabyInn(e.row["ИНН"]))&&(!legalEntitiesOnly||sabyInn(e.row["ИНН"]).length===10));
   const bins=Object.fromEntries(buckets.map(b=>[b,[]]));
   // Deterministic INN ordering within each stratum, not a handpicked
   // success-only sample. Positive/zero controls are forced to be reread.
