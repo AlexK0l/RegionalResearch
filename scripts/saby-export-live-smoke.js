@@ -23,6 +23,7 @@ import {freshSabyExportSourceRow} from "../src/sabyExportOwnerRecovery.js";
 import {projectSabyExportAcceptance,projectSaby187Acceptance} from "../src/sabyExportAcceptance.js";
 import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
 import {observeSabySameVisitFleetProof} from "../src/sabyExportSameVisitFleet.js";
+import {observeSabyPendingFinance,attachSabyPendingFinance} from "../src/sabyExportPendingFinance.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
   summarizeSabySingleVisit,sabySingleVisitCollectionSettings} from "../src/sabyExportSingleVisit.js";
 
@@ -111,7 +112,7 @@ async function main(){
   const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
-  const supplements=new Map();
+  const supplements=new Map(),pendingFinance=new Map();
   const extended=pilot?.references.length===30;
   need(!inline||extended,"INLINE_PLAN");
   const inlineRows=new Map([...(resume?.inlineRows||[]),...(resume?.missingRows||[])].map(r=>[r.inn,r]));
@@ -209,6 +210,15 @@ async function main(){
         return card;
     };
     const adapter=createSabySerialExportAdapter({page,exclusiveSession:true,retainCompletedCard:inline,
+      ...(inline?{observePending:async({ticket,receiptKey,card})=>{
+        const prior=supplements.get(ticket.owner.inn);
+        if(!prior||prior.after||prior.evidence?.financials?.revenue_rub!=null||
+          typeof card?.readVisibleFinance!=="function")return false;
+        const proof=await observeSabyPendingFinance({ticket,receiptKey,readVisible:card.readVisibleFinance});
+        if(!proof)return false;
+        pendingFinance.set(ticket.id,proof);
+        return true;
+      }}:{}),
       // In an explicitly isolated, exclusive first export after operator
       // recovery, a fresh history baseline may not exist. Use the same
       // bounded pending-to-ready correlation as the initial live smoke.
@@ -311,8 +321,11 @@ async function main(){
       }}}:{}),
       ...(pilot?{parse:(bytes,owner,ticket)=>{
         const s=supplements.get(owner.inn);
-        return s?.after?parseSabyExportRecovered(bytes,owner,ticket,s.evidence):
-          parseSabyExportPilot(bytes,owner,ticket,s?.evidence);
+        const pending=pendingFinance.get(ticket.id);
+        pendingFinance.delete(ticket.id);
+        if(s?.after)return parseSabyExportRecovered(bytes,owner,ticket,s.evidence);
+        const parsed=parseSabyExportPilot(bytes,owner,ticket,s?.evidence);
+        return pending?attachSabyPendingFinance(parsed,ticket,pending):parsed;
       }}:{}),
       persistLedger:async ledger=>{
         // Persist the pre-submit supplement BEFORE the reserved intent,

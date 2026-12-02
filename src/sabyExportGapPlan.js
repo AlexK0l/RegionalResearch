@@ -93,7 +93,8 @@ export function mergeSabyExportGapEvidence({candidate=null,card=null,reference,r
   if(x&&(x.phones.length||x.emails.length))sources.contacts.push("xlsx");
   if(gaps.contacts&&c&&(c.phones.length||c.emails.length))sources.contacts.push("card_187");
   let revenue=x?.revenue_rub??null,year=x?.revenue_year??null,staff=x?.employees??null;
-  if(revenue!==null)sources.revenue="verified_export_supplement";
+  if(revenue!==null)sources.revenue=x?.revenue_evidence_source==="pending_same_visit"?
+    "pending_same_visit":"verified_export_supplement";
   if(staff!==null)sources.employees="export_or_verified_supplement";
   if(c&&gaps.financials){
     if(c.revenue_rub!==null){

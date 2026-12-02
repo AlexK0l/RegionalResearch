@@ -11,6 +11,7 @@ import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "./sabyExportGapPlan.js";
 import {validateSabySameVisitFleetProof} from "./sabyExportSameVisitFleet.js";
+import {combineSabyPendingFinance} from "./sabyExportPendingFinance.js";
 
 export const SABY_SINGLE_VISIT="single_visit_gaps_v2";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_INLINE_"+c);};
@@ -56,6 +57,15 @@ export function readSabySingleVisitTicket(dir,t){
       Boolean(candidate.fleet_section_unavailable)===Boolean(t.selected_request.fleet_unavailable)&&
       candidate.phones?.length===observation.phones&&candidate.emails?.length===observation.emails,
       "OBSERVATION");
+    const pending=vehicle.live_evidence?.pending_finance_proof;
+    if(pending||candidate.revenue_evidence_source!==undefined){
+      const combined=combineSabyPendingFinance(t,s.financials,pending,observation.employees);
+      need(combined&&candidate.revenue_evidence_source==="pending_same_visit"&&
+        same(combined,vehicle.live_evidence.financials)&&
+        candidate.revenue_rub===combined.revenue_rub&&candidate.revenue_year===combined.revenue_year&&
+        candidate.employees===(observation.employees??combined.employees??null)&&
+        candidate.employee_conflict===false,"PENDING_FINANCE_PROOF");
+    }
   }else{
     const r=read(dir,"rejected-"+t.id+".json");
     need(r.value.id===t.id&&r.value.inn===t.owner.inn&&r.value.receipt_key===t.receipt_key&&

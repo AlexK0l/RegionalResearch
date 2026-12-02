@@ -266,12 +266,13 @@ export function canRecoverSabyDownload(ticket){
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
-  resetCardUi=null,retainCompletedCard=false,onEvent=()=>{}}={}){
+  resetCardUi=null,retainCompletedCard=false,observePending=null,onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
     excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||""))&&
-    (resetCardUi===null||typeof resetCardUi==="function")&&typeof retainCompletedCard==="boolean","CONFIG");
+    (resetCardUi===null||typeof resetCardUi==="function")&&typeof retainCompletedCard==="boolean"&&
+    (observePending===null||retainCompletedCard&&typeof observePending==="function"),"CONFIG");
   const excludedKeys=[...new Set(excludedReceiptKeys)];
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false,completedCard=null;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
@@ -512,7 +513,20 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           key=selectSabySerialPending(lastHistory,entries,{
             allowNoBaseline:first&&allowFirstUnbaselinedSmoke,excludedReceiptKeys:excludedKeys
           });
-          if(key)diag("new_pending_receipt_seen");
+          if(key){
+            diag("new_pending_receipt_seen");
+            // Only after the exact fresh pending key was actually seen.
+            // One optional read of already mounted own-card finance.
+            // It cannot close history, acknowledge a receipt or click
+            // Save; the normal same-key ready loop remains mandatory.
+            if(observePending&&page.url()===ticket.owner.source_url){
+              const began=performance.now();
+              let observed=false;
+              try{observed=await observePending({ticket:structuredClone(ticket),receiptKey:key,card})===true;}
+              catch{/* missing supplement; retain original polling path */}
+              diag("pending_finance_read",{observed,read_ms:Math.round(performance.now()-began)});
+            }
+          }
           // An already-ready unknown row is never accepted as a fresh receipt.
           // Wait for grid hydration only; do not send another Save.
         }else{

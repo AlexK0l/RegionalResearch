@@ -1093,3 +1093,24 @@ place. A missing positive KPP, unknown layout, registered-alias mismatch,
 or route change cannot authorize the fast path. Existing strict reads
 remain the fallback. No new export, server request, or active UI
 interaction is issued by the snapshot reader.
+
+### Read-only overlap during the exact pending receipt
+
+In the isolated inline pilot, after the new pending history key has
+been observed, at most one passive owner-bound snapshot may read an
+already mounted annual finance report behind the ordinary history
+panel. No scroll, disclosure, history close, additional browser tab,
+new network request, new Save or overlapping browser action is
+introduced. Missing annual data leaves the normal card supplement
+unchanged. A fresh positive INN/name/KPP proof, the identical route,
+time bounds and the exact observed receipt key bind this optional
+annual value. It is not accepted until the same receipt is READY,
+the workbook passes exact identity checks, and any staff values
+agree. The original pre-Save supplement remains unchanged. The
+private hashed vehicle-evidence sidecar holds the separate proof;
+the journal validator reconstructs the combined financial value.
+Revenue source pending_same_visit is distinct from pre-Save
+verified_export_supplement and card_187. This is safe passive
+overlap only; active finance widget navigation during generation
+remains disabled until an independently proven UI mechanism can
+retain the receipt correlation and recover the same history.

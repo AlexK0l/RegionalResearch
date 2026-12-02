@@ -39,6 +39,7 @@ export function projectSabyExportAcceptance(o,t,quality=null,{availabilityAware=
   return {inn:t.owner.inn,status:"verified",owner:{inn:t.owner.inn,name:t.owner.name,kpp:t.owner.kpp,source_url:t.owner.source_url},
     id:t.id,file_sha256:o.file_sha256,...contactHashes(o.contacts),
     revenue_rub:fin?.revenue_rub??null,revenue_year:fin?.revenue_year??null,
+    ...(o.live_evidence?.pending_finance_proof?{revenue_evidence_source:"pending_same_visit"}:{}),
     employees:staff??fin?.employees??null,employee_conflict:staff!==null&&fin?.employees!=null&&staff!==fin.employees,
     fleet:fleetProjection(whole,partial,null),exported_rows:integer(o.fleet?.exported_rows)??0,
     file_source:o.file_source??"automated",
