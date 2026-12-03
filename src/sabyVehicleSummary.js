@@ -431,7 +431,8 @@ export async function collectSabyVehicleInventory(page,{
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
   readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
-  reconcileExportSummary=null,reconcileExportCategories=null,reconcileOperatorCategories=null
+  reconcileExportSummary=null,reconcileExportCategories=null,reconcileOperatorCategories=null,
+  operatorProofRequired=false
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -535,9 +536,12 @@ export async function collectSabyVehicleInventory(page,{
     return {status:fleet?"verified":"partial",fleet,partial,trucks,drawerOpened:opened,
       drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted,
       ...(categoryProof&&partial?{exportCategoryProof:categoryProof}:{}),
-      ...(operatorProof&&partial?{operatorCategoryProof:operatorProof}:{})};
+      ...(operatorProof&&partial?{operatorCategoryProof:operatorProof}:{}),
+      ...(operatorProofRequired&&!operatorProof&&partial?{operatorProofUnavailable:true}:{})};
   };
-  if(s.groups.every(g=>g.vehicles)||quick)return outcome();
+  // In the explicitly read-only operator experiment, do not repeat
+  // the ten-minute full traversal if no safe workbook skip was proven.
+  if(s.groups.every(g=>g.vehicles)||quick||operatorProofRequired&&!operatorProof)return outcome();
   const pending=s.groups.filter(g=>!g.vehicles&&!skipped.has(g.category));
   if(!pending.length)return outcome();
   // A retry can have several large independently verified categories

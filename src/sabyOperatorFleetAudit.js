@@ -6,8 +6,7 @@ import {inspectSabyIndexedWorkbookCategories} from "./sabyExportSameVisitFleet.j
 import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
-import {fleetProjection} from "./sabyExportAcceptance.js";
-import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
+import {verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_OPERATOR_FLEET_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>createHash("sha256").update(String(x)).digest("hex");
@@ -122,13 +121,14 @@ export function summarizeOperatorFleetRepair({observation,owner,reference,baseli
   const phones=new Set([...card.phones,...observation.contacts.phones.map(hash)]),
     emails=new Set([...card.emails,...observation.contacts.emails.map(x=>hash(x.toLowerCase()))]);
   return {inn:owner.inn,operator_supplied:true,automated_receipt:false,
-    index_total:fleet.index_total,complete_model_inventory:fleet.full_inventory,
+    index_total:fleet.index_total,independent_index_matches_baseline:sameIndex(fleet,baseline.fleet),
+    complete_model_inventory:fleet.full_inventory,
     reconciled_categories:selected,verified_categories:fleet.groups.map(g=>({category:g.category,count:g.count})),
     unresolved_categories:fleet.categories.filter(g=>!fleet.groups.some(x=>x.category===g.category)),
     baseline_categories_lost:baselineLost.length,prior_categories_lost:priorLost.length,
     baseline_phones_lost:baseline.phones.filter(x=>!phones.has(x)).length,
     baseline_emails_lost:baseline.emails.filter(x=>!emails.has(x)).length,
-    fresh_contact_union_phones:phones.size,fresh_contact_union_emails:emails.size,
+    operator_card_union_phones:phones.size,operator_card_union_emails:emails.size,
     annual_revenue_comparable:baseline.revenue_rub===null||baseline.revenue_rub===card.revenue_rub&&baseline.revenue_year===card.revenue_year,
     employees_comparable:baseline.employees===null||baseline.employees===card.employees,
     baseline_card_ms:baseline.elapsed_ms,operator_repair_ms:card.elapsed_ms,

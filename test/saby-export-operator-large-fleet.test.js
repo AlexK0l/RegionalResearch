@@ -85,3 +85,11 @@ test("operator-only proof is never returned as an automated export proof",async(
   assert.equal(out.operatorCategoryProof,p);assert.equal(out.exportCategoryProof,undefined);
   assert.equal(out.fleet,null);assert.equal(out.partial.groups.length,0);
 });
+
+test("read-only diagnostic with no valid skip proof never repeats the expensive drawer traversal",async()=>{
+  const out=await collectSabyVehicleInventory({url:()=>source_url,locator:()=>assert.fail("no drawer allowed")},
+    {originalUrl:source_url,readSummary:async()=>structuredClone(summary),operatorProofRequired:true,
+      reconcileOperatorCategories:async()=>null});
+  assert.equal(out.operatorProofUnavailable,true);assert.equal(out.partial.announced_count,2601);
+  assert.equal(out.fleet,null);assert.equal(out.exportCategoryProof,undefined);
+});

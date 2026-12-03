@@ -2236,7 +2236,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
             reconcileExportCategories:summary=>sections.reconcileExportCategories(summary,readScopedFleetOwner)
           }:{}),
           ...(repairOwner&&typeof sections?.reconcileOperatorCategories==="function"?{
-            reconcileOperatorCategories:summary=>sections.reconcileOperatorCategories(summary,readScopedFleetOwner)
+            reconcileOperatorCategories:summary=>sections.reconcileOperatorCategories(summary,readScopedFleetOwner),
+            operatorProofRequired:sections.operatorProofRequired===true
           }:{}),
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
@@ -2271,7 +2272,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       // trigger another independent truck-only opener in the same visit.
       const handled=all=>all.exportIndexProof||all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
         all.exportCategoryProof?.selected_categories.includes("Грузовые")||
-        all.operatorCategoryProof?.selected_categories.includes("Грузовые")||
+        all.operatorCategoryProof?.selected_categories.includes("Грузовые")||all.operatorProofUnavailable||
         all.partial&&!all.partial.categories.some(g=>g.category==="Грузовые");
       let afterHeading=null;
       if(allVehicles){
@@ -2279,7 +2280,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         if(handled(all))return;
         if(all.status==="missing")afterHeading=async()=>{
           const recovered=await collectAll(true);
-          return handled(recovered)?(recovered.trucks||{status:"missing"}):null;
+          return handled(recovered)?(recovered.trucks||{status:"missing"}):
+            sections?.operatorProofRequired===true?{status:"review"}:null;
         };
       }
       const trucks=afterHeading?

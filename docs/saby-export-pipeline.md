@@ -1638,3 +1638,21 @@ header/count/route guard, preserving its separate evidence source;
 prioritize the unresolved truck category without dropping any other
 required category. Ordinary 187 card path is unchanged. No new export
 or authorization to replay the existing unknown receipt.
+
+The guarded VPS wrapper now has a single-company
+--operator-large-fleet=RUN_STAMP INN SHA256 mode. Supply the original
+manual XLSX at RUNROOT/operator-INN.xlsx. Before service stop it
+validates the old unresolved journal unchanged, the completed
+continuation manifest and both exact hashed card rows, the original
+workbook SHA, strict workbook owner/selection, identical historical
+category counts and the candidate skip plan. No skip candidates means
+no service stop. Live uses one isolated ordinary authenticated card,
+no Save or download (acceptDownloads false), retains the strict fresh
+KPP/name/route guard and independently confirms the current category
+index. If the proof is unavailable the diagnostic does not launch a
+ten-minute fallback traversal. It repairs only the unresolved
+categories with truck-first priority, compares against the already
+saved 187 baseline (no rerun), records lost category/contact digests
+and finance comparability, and restores production. Manual file
+generation time is not measured; no claim of automated or regional
+speedup and no relaxation of the unresolved receipt gate.
