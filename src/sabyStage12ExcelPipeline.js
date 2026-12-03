@@ -2,8 +2,6 @@
 // authenticated Saby UI and the original source-record importer.
 // All parsed bytes are committed before a same-card gap supplement.
 import path from "node:path";
-import os from "node:os";
-import fs from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
@@ -21,25 +19,32 @@ import {openSabyExportCard,readSabyExportFirstEvidence,collectSabySectionsOnExpo
 import {sabyProfileSessionReady} from "./sabyAuth.js";
 import {runSabyTransferPreflight} from "./sabyExportTransferDiagnostics.js";
 import {trackSabySessionSockets} from "./sabySearchTransport.js";
-import {isMemoryPause} from "./memoryAdmission.js";
+import {isMemoryPause,readMemoryHeadroom,memoryGuardSettings} from "./memoryAdmission.js";
 import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 const any=s=>s.contacts||s.financials||s.trucks;
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_XLSX_"+c);};
-async function availableMemory(){
-  if(process.platform==="linux")try{const m=/^MemAvailable:\s+(\d+)\s+kB$/m.exec(await fs.readFile("/proc/meminfo","utf8"));if(m)return Number(m[1])*1024;}catch{}
-  return os.freemem();
+function availableMemory(env){
+  const sample=readMemoryHeadroom(),guard=memoryGuardSettings(env);
+  // Respect the service AND parent cgroup limits and preserve Node heap
+  // headroom; swap does not qualify as memory for another browser tab.
+  if(!sample.valid||sample.heapAvailableMiB<guard.heapReserveMiB||
+    sample.availableMiB<Math.max(512,guard.reserveMiB+128))return 0;
+  return sample.availableMiB*1024*1024;
 }
 export const sabyStage12ExcelEnabled=env=>String(env?.SABY_STAGE12_XLSX_PIPELINE_ENABLED??"false").toLowerCase()==="true";
 export async function createSabyStage12ExcelSession({page,context,settings,env=process.env,sweepId,signal,
   phoneOwners,collectCard=collectSabySections,onEvent=()=>{},openStore=openSabyStage12ExportStore,
   transferPreflight=runSabyTransferPreflight,makeAdapter=createSabySerialExportAdapter,
   openCard=openSabyExportCard,readEvidence=readSabyExportFirstEvidence,collectOnCard=collectSabySectionsOnExportCard,
-  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=availableMemory,
-  recoveryAttempted=new Set()}={}){
+  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>availableMemory(env),
+  recoveryAttempted=new Set(),baselineState={}}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
-  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null,latestReceiptKey=null,transferReady=false;
+  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
+  let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
+  const usableBaseline=w=>stableSabySerialReadyWindow([w,w])&&(!latestReceiptKey||w.some(r=>r.receipt_key===latestReceiptKey));
+  let sharedBaseline=usableBaseline(baselineState.window)?structuredClone(baselineState.window):null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
   const pace=async()=>{
     abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
@@ -85,9 +90,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         allowFirstUnbaselinedSmoke:true,receiptTimeout:90000,excludedReceiptKeys:store.excludedKeys(),
         resetCardUi:p=>resetSabyExportCardUi(p,settings),
         parallel:{otherKeys,allowLateReady:true,excludedKeys:()=>store.excludedKeys(),
-          readBaseline:()=>sharedBaseline&&structuredClone(sharedBaseline),publishBaseline:window=>{
-            if(stableSabySerialReadyWindow([window,window])&&(!latestReceiptKey||window.some(r=>r.receipt_key===latestReceiptKey)))
-              sharedBaseline=structuredClone(window);
+          readBaseline:()=>usableBaseline(sharedBaseline)?structuredClone(sharedBaseline):null,publishBaseline:window=>{
+            if(usableBaseline(window)){
+              sharedBaseline=structuredClone(window);baselineState.window=structuredClone(window);
+            }
           },peerWindow:async(owner,keys)=>{
           const peer=[...active.values()].find(x=>x.lane!==i&&keys.includes(x.ticket.receipt_key));
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
@@ -185,7 +191,15 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // touching it; subsequent sessions use cached/card-only work.
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
     const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
-      canUseSpare:async()=>!!store?.canSave()&&await freeMemory()>=512*1024*1024,
+      canUseSpare:async()=>{
+        const allowed=!!store?.canSave()&&await freeMemory()>=512*1024*1024;
+        // The rolling scheduler calls this only when lane 1 is free.
+        // Return its unused renderer memory if service pressure rises.
+        if(!allowed&&lanes[1]&&![...active.values()].some(x=>x.lane===1)){
+          await lanes[1].page.close();lanes[1]=undefined;emit("stage12_spare_released",{reason:"headroom"});
+        }
+        return allowed;
+      },
       abort,onEvent,onError:errorOf,
       async prepare(task,i,{active:peers,retryPreSave=false,lookupOnly=false}){
         const l=await getLane(i);await l.page.bringToFront();
@@ -252,7 +266,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           need(r?.status==="submitted"&&sameSabyExportSelection(r.selected_request,t.selected_request),"SUBMISSION");
           store.rememberKey(r.receipt_key);
           const submitted=await store.queue.submitted(t.id,r.receipt_key);
-          latestReceiptKey=submitted.receipt_key;
+          latestReceiptKey=submitted.receipt_key;baselineState.latestReceiptKey=latestReceiptKey;
           active.set(t.id,{lane:i,ticket:submitted});return submitted;
         }catch(e){
           store.block();unsafe=true;await store.queue.uncertain(t.id,"submission_uncertain");throw e;
@@ -317,7 +331,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   return {collectBatch:tasks=>collectWindow(tasks),collectWindow,authenticated,async close(){
     if(closed)return;closed=true;
     for(const stop of trackers)stop?.();
-    for(const l of lanes.slice(1))await l.page.close().catch(()=>{});
+    for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});
     await store?.close();
   }};
 }

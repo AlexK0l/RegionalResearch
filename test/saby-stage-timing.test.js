@@ -44,3 +44,10 @@ test("workload distinguishes unique owners, repeated visits and actual requested
   assert.equal(r.owners_with_repeats,1);assert.deepEqual(r.attempts_by_phase,{full:2,retry:1});
   assert.equal(r.full_attempts_by_requested_sections["retry:contacts"],1);
 });
+
+test("rolling visit durations are nonadditive; report true wall time independently",()=>{
+  let t=0;const c=createSabySweepClock({plannedInns:ids,now:()=>t});t=100;
+  const r=c.snapshot(timing,{returned:true,sweepComplete:true,overlapped:true});
+  assert.equal(r.recorded_active_ms,100);assert.equal(r.full_elapsed_measured,true);
+  assert.equal(r.components_overlap,true);assert.equal(r.other_recorded_ms,null);
+});

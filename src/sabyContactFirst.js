@@ -238,7 +238,7 @@ export async function runSabyContactFirst({
   };
   if(phoneClaims){state.xlsx_phone_additions=phoneClaims.appended;refreshClaims(phoneClaims.initialReconciliation());}
   let nativeEnabled=useExcel,isolatedProfile=null;
-  const recoveryAttempted=new Set();
+  const recoveryAttempted=new Set(),baselineState={};
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   let restarts=0,consecutive=0,circuitOpen=false,browserError="";
   let releaseBrowser,phaseDone=0,phaseTotal=0,rotations=0;
@@ -262,7 +262,8 @@ export async function runSabyContactFirst({
     const plannedSet=new Set(state.planned_inns);
     const unscheduled=deferred.filter(id=>!plannedSet.has(id)).length;
     const fullSweepCompleted=state.phase_index===PHASES.length&&!circuitOpen&&!browserError&&!unscheduled;
-    const regionalClock=sweepClock.snapshot(state.timing,{returned,sweepComplete:fullSweepCompleted,enabled:settings.enabled});
+    const regionalClock=sweepClock.snapshot(state.timing,{returned,sweepComplete:fullSweepCompleted,enabled:settings.enabled,
+      overlapped:Boolean(state.xlsx_pipeline_id)});
     return {
       stats:{enabled:settings.enabled,eligible:entries.length,invalidInnOrName:all.invalid.length,
         duplicateInn:all.duplicates.length,scheduled:planned.length,processed:visited.size,
@@ -321,7 +322,7 @@ export async function runSabyContactFirst({
     const {page,settings:browserSettings}=ctx;
     let visits=0;
     const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
-      phoneOwners:ownerMap,collectCard:collectSections,recoveryAttempted,
+      phoneOwners:ownerMap,collectCard:collectSections,recoveryAttempted,baselineState,
       onEvent:e=>{
         const m=state.xlsx_metrics;
         const key={stage12_export_in_flight:"acknowledged",stage12_export_parsed:"parsed",

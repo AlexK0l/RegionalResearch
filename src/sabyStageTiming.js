@@ -28,7 +28,7 @@ export function createSabySweepClock({plannedInns,priorCursor=null,startedAt,now
   const old=resumed&&validPrior(priorCursor.regional_clock,hash,n)?priorCursor.regional_clock:null;
   const base=old?.recorded_active_ms??0,segments=(old?.segments??0)+1;
   let previous=0;
-  return {snapshot(timing,{returned=false,sweepComplete=false,enabled=true}={}){
+  return {snapshot(timing,{returned=false,sweepComplete=false,enabled=true,overlapped=false}={}){
     const segment_ms=Math.round(now()-begin);
     if(!count(segment_ms)||segment_ms<previous||!count(base+segment_ms))
       throw Error("SABY_SWEEP_CLOCK_INVALID");
@@ -38,7 +38,8 @@ export function createSabySweepClock({plannedInns,priorCursor=null,startedAt,now
     const resume_gap_unmeasured=Boolean(resumed||old?.resume_gap_unmeasured);
     const breakdown=Object.fromEntries(components.map(k=>[k,count(timing?.[k])?timing[k]:null]));
     const allKnown=Object.values(breakdown).every(count);
-    const total=allKnown?Object.values(breakdown).reduce((a,b)=>a+b,0):null;
+    const componentsOverlap=overlapped||old?.components_overlap===true;
+    const total=allKnown&&!componentsOverlap?Object.values(breakdown).reduce((a,b)=>a+b,0):null;
     return {version:1,plan_sha256:hash,planned_companies:n,segments,segment_ms,recorded_active_ms,
       prior_time_unknown,resume_gap_unmeasured,
       boundary:returned?"collector_return":"before_checkpoint_write",
@@ -46,6 +47,7 @@ export function createSabySweepClock({plannedInns,priorCursor=null,startedAt,now
       full_elapsed_measured:enabled&&sweepComplete&&returned&&!prior_time_unknown&&!resume_gap_unmeasured,
       downtime_included:false,
       components_ms:breakdown,
+      ...(componentsOverlap?{components_overlap:true}:{}),
       other_recorded_ms:!prior_time_unknown&&total!==null&&total<=recorded_active_ms?
         recorded_active_ms-total:null};
   }};

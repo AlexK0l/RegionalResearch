@@ -80,8 +80,12 @@ test("real checkpointed Stage12 chooses native batch collector, persists normal 
     SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",GIRBO_STAGE_ENABLED:"false"},
     sessionRunner:async(fn,opts)=>{assert.equal(opts.acceptDownloads,true);return fn({page:{},settings:{},context:{}});},
     createExcelSession:async({sweepId})=>({authenticated:true,close:async()=>closed.push(sweepId),
-      collectBatch:async tasks=>{batches.push(tasks.map(t=>[t.key,t.sections.trucks]));
-        return {outcomes:tasks.map(t=>({key:t.key,record:record(ids.indexOf(t.inn),t.sections),elapsed_ms:5})),rotate:false};}}),
+      collectWindow:async(tasks,{onOutcome,refreshTask})=>{
+        batches.push(tasks.map(t=>[t.key,t.sections.trucks]));const outcomes=[],skipped=[];
+        for(const initial of tasks){const t=refreshTask(initial);if(!t){skipped.push(initial.key);continue;}
+          const x={key:t.key,record:record(ids.indexOf(t.inn),t.sections),elapsed_ms:5};
+          await onOutcome(x,t);outcomes.push({key:t.key,delivered:true,elapsed_ms:5});}
+        return {outcomes,skipped,unprocessed:[],rotate:false};}}),
     persistCheckpoint:async(phase,p)=>saved.push(structuredClone(p))});
   assert.equal(out.stats.fullSweepCompleted,true);assert.equal(out.stats.xlsxPipeline,true);
   assert.equal(out.stats.xlsxReportedFleetCompanies,2);assert.equal(out.stats.xlsxPhoneRetractions,1);
