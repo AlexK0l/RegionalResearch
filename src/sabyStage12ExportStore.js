@@ -52,7 +52,22 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
     const excluded=new Set();
     for(const entry of dirs){
       const d=path.join(root,entry.name),saved=await read(path.join(d,"ledger.json"));
-      const checked=createSabyExportQueue({snapshot:saved,maxPending:2,persist:async()=>{}}).snapshot();
+      const priorQueue=createSabyExportQueue({snapshot:saved,maxPending:2,
+        persist:ledger=>atomic(d,"ledger.json",ledger,{replace:true})});
+      // If the process died between the fsynced exact-receipt observation
+      // and the parsed ledger transition, finish that LOCAL transaction.
+      // No new browser action or replay is authorized.
+      for(const t of priorQueue.snapshot().items.filter(t=>t.state==="ready")){
+        let x;
+        try{x=await read(path.join(d,"observation-"+t.id+".json"));}
+        catch(e){if(e?.code==="ENOENT")continue;throw e;}
+        const o=x.observation;
+        need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&
+          x.sha===hash(JSON.stringify(o))&&o.identity?.status==="matched_export"&&
+          o.identity.inn===t.owner.inn&&o.identity.kpp===t.owner.kpp,"RECOVERY_OBSERVATION");
+        await priorQueue.parsed(t.id,t.receipt_key,o);
+      }
+      const checked=priorQueue.snapshot();
       for(const t of checked.items){
         if(!terminal(t))blocked=true;
         if(t.receipt_key){need(!excluded.has(t.receipt_key),"DUPLICATE_RECEIPT");excluded.add(t.receipt_key);}
@@ -79,13 +94,13 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       persistRejected:(t,diagnostic)=>atomic(dir,"rejected-"+t.id+".json",{id:t.id,inn:t.owner.inn,...diagnostic}),
       async persistObservation(t,o){
         need(t.state==="ready"&&o.identity?.inn===t.owner.inn&&o.identity.kpp===t.owner.kpp,"OBSERVATION_OWNER");
-        await atomic(dir,"observation-"+t.id+".json",{version:1,id:t.id,sha:hash(JSON.stringify(o)),observation:o});
+        await atomic(dir,"observation-"+t.id+".json",{version:1,id:t.id,receipt_key:t.receipt_key,sha:hash(JSON.stringify(o)),observation:o});
       },
       async cached(inn){
         const t=queue.snapshot().items.find(x=>x.owner.inn===inn);
         if(t?.state!=="parsed")return null;
         const x=await read(path.join(dir,"observation-"+t.id+".json")),o=x.observation;
-        need(x.version===1&&x.id===t.id&&x.sha===hash(JSON.stringify(o))&&o.file_sha256===t.file_sha256&&
+        need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&x.sha===hash(JSON.stringify(o))&&o.file_sha256===t.file_sha256&&
           o.identity?.status==="matched_export"&&o.identity.inn===inn&&o.identity.kpp===t.owner.kpp,"OBSERVATION_HASH");
         return {ticket:t,observation:o};
       }

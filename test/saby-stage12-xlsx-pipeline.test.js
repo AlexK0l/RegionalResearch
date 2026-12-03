@@ -90,3 +90,33 @@ test("real checkpointed Stage12 chooses native batch collector, persists normal 
   assert.equal(result.direct_buyers[0].__final_grade,"A");
   assert.equal(result.direct_buyers[0].__evidence.saby.workbook_fleet.count,2);
 });
+
+test("busy peer is backpressure, not a second fleet scan",async()=>{
+  const h=scheduler(2),prepare=h.opts.prepare;let deferred=false;
+  h.opts.retryBusyPreSave=true;
+  h.opts.prepare=async(t,l,ctx)=>{
+    if(t.inn===ids[1]&&!ctx.retryPreSave){deferred=true;throw Error("SABY_EXPORT_SERIAL_PARALLEL_UI_BUSY");}
+    if(ctx.retryPreSave)assert.ok(h.calls.includes("finish:"+ids[0]));
+    return prepare(t,l,ctx);
+  };
+  h.opts.readCard=async()=>{throw Error("fleet fallback forbidden for peer contention");};
+  const r=await runSabyStage12AsyncBatch(h.opts);
+  assert.equal(deferred,true);assert.equal(r.rotate,false);
+  assert.equal(r.outcomes.length,2);
+  assert.ok(h.calls.indexOf("save:"+ids[1])>h.calls.indexOf("finish:"+ids[0]));
+});
+test("local observation durable before parsed transition survives restart without another Save",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-stage12-local-recover-"))),sweepId=randomUUID();
+  let s;
+  try{
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    const t=await s.queue.reserve(owner(0),SABY_EXPORT_REQUEST);
+    const a=await s.queue.submitted(t.id,"a".repeat(64)),b=await s.queue.ready(a.id,a.receipt_key);
+    const o={identity:{status:"matched_export",inn:t.owner.inn,kpp:t.owner.kpp,name:t.owner.name},file_sha256:"b".repeat(64)};
+    await s.persistObservation(b,o);await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    assert.equal(s.canSave(),true);
+    assert.equal((await s.cached(ids[0])).ticket.state,"parsed");
+    assert.equal((await s.cached(ids[0])).observation.file_sha256,o.file_sha256);
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
+});

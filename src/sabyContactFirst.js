@@ -181,6 +181,7 @@ export async function runSabyContactFirst({
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
     state.xlsx_pipeline_id=id;
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
+    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
@@ -258,7 +259,7 @@ export async function runSabyContactFirst({
         fleetCategoryScope:fleetCategories,timing:{...state.timing},
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
-          xlsxOverlappedVisitTimes:true}:{}),
+          xlsxMetrics:{...state.xlsx_metrics},xlsxOverlappedVisitTimes:true}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
@@ -303,7 +304,16 @@ export async function runSabyContactFirst({
     let visits=0;
     const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
       phoneOwners:ownerMap,collectCard:collectSections,
-      onEvent:e=>log("SABY_STAGE12_XLSX",e)}):null;
+      onEvent:e=>{
+        const m=state.xlsx_metrics;
+        const key={stage12_export_in_flight:"acknowledged",stage12_export_parsed:"parsed",
+          stage12_export_rejected:"rejected",stage12_export_cache_hit:"cacheHits",stage12_visible_fleet:"visibleCards",
+          stage12_card_fallback:"cardFallbacks",stage12_pre_save_deferred:"preSaveDeferrals"}[e.stage];
+        if(key)m[key]++;
+        if(e.stage==="stage12_xlsx_session"){m.sessions++;if(!e.exports_enabled)m.blockedSessions++;}
+        if(e.stage==="stage12_export_in_flight")m.maxInFlight=Math.max(m.maxInFlight,Number(e.active)||0);
+        log("SABY_STAGE12_XLSX",e);
+      }}):null;
     try{
     if(pipeline?.authenticated===false){
       // A clean export profile that cannot authenticate must not stop
@@ -459,6 +469,7 @@ export async function runSabyContactFirst({
           }
           if(!batch.length)continue;
           const report=await pipeline.collectBatch(batch);
+          state.xlsx_metrics.batches++;
           if(!report||!Array.isArray(report.outcomes)||new Set(report.outcomes.map(x=>x.key)).size!==report.outcomes.length||
             report.outcomes.some(x=>!batch.some(t=>t.key===x.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)||
             !report.rotate&&report.outcomes.length!==batch.length)throw Error("SABY_STAGE12_XLSX_BATCH_RESULT");

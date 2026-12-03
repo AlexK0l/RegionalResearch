@@ -90,6 +90,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const fallbackOnCard=async(task,lane,error,prepared)=>{
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
+    await l.page.bringToFront();
+    emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
     if(prepared?.cached){
       // A cached source is not a new live card proof. Resolve its exact
       // owner route once and read only remaining requested fields.
@@ -120,12 +122,15 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=2,"BATCH");
     const result=await runSabyStage12AsyncBatch({tasks,capacity,lanes:2,
       canUseSpare:async()=>!!store?.canSave()&&await freeMemory()>=512*1024*1024,
-      abort,onEvent,onError:errorOf,
-      async prepare(task,i,{active:peers}){
-        await pace();const l=await getLane(i);l.task=task;l.card=null;l.evidence=null;
+      abort,onEvent,onError:errorOf,retryBusyPreSave:true,
+      async prepare(task,i,{active:peers,retryPreSave=false}){
+        await pace();const l=await getLane(i);await l.page.bringToFront();
+        if(retryPreSave&&l.adapter)await l.adapter.resetPreSubmit({inn:task.inn,name:task.row["Организация"]});
+        l.task=task;l.card=null;l.evidence=null;
         const previous=store?.ticketFor(task.inn);
         if(previous?.state==="parsed"){
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
+          emit("stage12_export_cache_hit",{inn:task.inn});
           const cached=buildSabyWorkbookFirstRecord({row:task.row,owner,observation:c.observation,ticket:c.ticket,
             sections:task.sections,phoneOwners});
           if(!any(cached.fallback))return {kind:"record",record:cached.record};
@@ -158,7 +163,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         return {kind:"export",owner,selection,evidence:l.evidence};
       },
       async submit(prepared,task,i){
-        const l=lanes[i];abort();
+        const l=lanes[i];abort();await l.page.bringToFront();
         // Another lane can finish while this dialog is being prepared.
         // Recheck BEFORE reservation; a late notice is a safe card-only
         // fallback, not an unknown Save.
@@ -177,6 +182,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       },
       async finish(x){
         const l=lanes[x.lane],t=x.ticket;let ready;
+        await l.page.bringToFront();
         try{
           for(let n=0;n<360;n++){
             abort();const r=await l.adapter.poll(t);
@@ -192,11 +198,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           catch(e){
             await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),reason:"parse_failed"});
             const terminal=await store.queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
-            active.delete(t.id);return {terminal,record:null,plan:null};
+            active.delete(t.id);emit("stage12_export_rejected",{inn:x.task.inn});return {terminal,record:null,plan:null};
           }
           await store.persistObservation(ready,observation);
           const terminal=await store.queue.parsed(t.id,t.receipt_key,observation);
           active.delete(t.id);
+          emit("stage12_export_parsed",{inn:x.task.inn,reported_rows:observation.fleet?.exported_rows??null});
           const plan=buildSabyWorkbookFirstRecord({row:x.task.row,owner:x.prepared.owner,observation,ticket:terminal,
             sections:x.task.sections,phoneOwners});
           return {terminal,record:plan.record,plan};
@@ -210,6 +217,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       async repair(x){
         const l=lanes[x.lane];
         try{
+          await l.page.bringToFront();
           const c=await l.adapter.takeCompletedCard(x.terminal);
           if(!c)return x.record;
           if(!x.plan)return collectOnCard(l.page,x.task.row,settings,x.task.sections,c);
