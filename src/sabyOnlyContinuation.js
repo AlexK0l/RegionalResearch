@@ -19,6 +19,7 @@ import {sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
   sabyVehicleCategoryScope,SABY_ALL_VEHICLE_CATEGORIES} from "./sabyVisitPolicy.js";
 import {contactPhoneCoverage} from "./publicContactEnrichment.js";
 import {sabyPassFinished} from "./sabyPassCursor.js";
+import {repairSabyRyazanInterruptedCursor} from "./sabyRyazanInterruptedCursor.js";
 
 // Older completed regional studies may predate Stage12 entirely. Derive a
 // bounded Saby work plan strictly from their existing, finalized commercial
@@ -166,8 +167,10 @@ export async function runSabyOnlyContinuation({
   // Reset a finished cursor for an explicitly requested NEW sweep before
   // the first durable safe point. A memory pause there must not accidentally
   // resurrect the already exhausted parent sweep.
-  const savedPass=source.saby_pass_state;
+  const repairedPass=contactFirst?repairSabyRyazanInterruptedCursor(source,sourceJobId):null;
+  const savedPass=repairedPass||source.saby_pass_state;
   const contactPassState=validSabyPassCursor(savedPass)&&(memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
+  if(repairedPass)console.info("[SABY_CLOSED_BROWSER_CURSOR_REPAIRED] "+JSON.stringify(repairedPass.closed_browser_repair));
   const startedAt=Date.now();
   const rootJobId=String(source.saby_continuation_root_job_id||sourceJobId);
   let snapshot={
@@ -232,7 +235,8 @@ export async function runSabyOnlyContinuation({
     final_result:result,
     saby_completed_inns:source.saby_completed_inns,
     saby_deferred_inns:source.saby_deferred_inns,
-    saby_attempted_inns:source.saby_attempted_inns||[],
+    saby_attempted_inns:repairedPass?(source.saby_attempted_inns||[]).filter(inn=>!repairedPass.closed_browser_repair.keys.includes("full:"+inn)):
+      source.saby_attempted_inns||[],
     ...(contactFirst?{saby_pass_state:contactPassState}:{})
   },true);
   await report({processed:0,scheduled:checked.pending});

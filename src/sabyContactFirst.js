@@ -31,6 +31,7 @@ import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPas
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
 import {createSabySweepClock,summarizeSabySweepAttempts} from "./sabyStageTiming.js";
+import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 
 const LEGACY_PHASES=SABY_LEGACY_PHASES;
 const PHASE_LABELS={
@@ -182,6 +183,7 @@ export async function runSabyContactFirst({
     const id=passState?.xlsx_pipeline_id??randomUUID();
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
     state.xlsx_pipeline_id=id;
+    if(passState?.closed_browser_repair)state.closed_browser_repair=structuredClone(passState.closed_browser_repair);
     if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
@@ -210,7 +212,10 @@ export async function runSabyContactFirst({
     !state.xlsx_navigation&&String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
     const began=performance.now();
     try{
-      const nav=await loadHistoricalNavigation({selected:planned,region:navigationRegion});
+      // The regional live run found only one reusable route in twelve
+      // large snapshots. Bound the default lookup to two same-region
+      // sources; never repeat it for an already checked cursor.
+      const nav=await loadHistoricalNavigation({selected:planned,region:navigationRegion,maxSources:2,sameRegionOnly:true});
       const applied=applySabyHistoricalNavigationPlan(planned,nav);
       state.xlsx_navigation={checked:true,applied,summary:nav.summary,skipped_oversize:nav.skipped_oversize||0,
         elapsed_ms:Math.round(performance.now()-began)};
@@ -336,11 +341,8 @@ export async function runSabyContactFirst({
         log("SABY_STAGE12_XLSX",e);
       }}):null;
     try{
-    if(pipeline?.authenticated===false){
-      // A clean export profile that cannot authenticate must not stop
-      // the region. Use the existing normal card profile instead.
-      nativeEnabled=false;return "rotate";
-    }
+    if(pipeline?.authenticated===false)throw new SabyBrowserSessionLost("authentication_unavailable");
+    requireSabyBrowserSession(page,ctx.context);
     for(;state.phase_index<PHASES.length;){
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
@@ -369,6 +371,8 @@ export async function runSabyContactFirst({
       const commitVisit=async(entry,sections,key,record,error,visitMs)=>{
         const {row,transport}=entry,inn=sabyInn(row["ИНН"]);
         abort();
+        if(isSabyBrowserSessionLost(error))throw error;
+        if(error||!record)requireSabyBrowserSession(page,ctx.context);
         let visitTiming=record?{timing:record.timing}:{timing:error?.sabyTiming};
         recordSabyVisitTiming(state.timing,visitTiming,visitMs);
         let appliedOk=false;
@@ -548,10 +552,12 @@ export async function runSabyContactFirst({
     }finally{await pipeline?.close();}
   };
   try{
-    // Use a clean ordinary authenticated browser profile for native
-    // downloads; never copy cookies or modify the original profile.
-    if(nativeEnabled&&String(env.SABY_STAGE12_XLSX_PROFILE_MODE??"isolated")!=="existing")
-      isolatedProfile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-stage12-xlsx-"));
+    // Do not reopen a persistent Chromium profile that has already
+    // been closed by a native download session. A separate clean profile
+    // is authenticated normally for each process, including rotations.
+    // The durable receipt store and in-memory settled history are NOT
+    // tied to Chromium profile files. Existing user profile is untouched.
+    const freshProfile=nativeEnabled&&String(env.SABY_STAGE12_XLSX_PROFILE_MODE??"isolated")!=="existing";
     if(acquireSabyBrowser){
       const start=performance.now();releaseBrowser=await acquireSabyBrowser();
       sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
@@ -560,6 +566,11 @@ export async function runSabyContactFirst({
       abort();
       let callbackError;
       let sessionOutcome;
+      if(freshProfile){
+        if(isolatedProfile)await fs.rm(isolatedProfile,{recursive:true,force:true});
+        isolatedProfile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-stage12-xlsx-"));
+        log("SABY_STAGE12_FRESH_PROFILE",{rotation:rotations,reconnect:restarts});
+      }
       try{
         const openStart=performance.now();
         let closeStart=null;
@@ -575,9 +586,10 @@ export async function runSabyContactFirst({
         if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;
         // A checkpoint/storage/programming failure must never be treated
         // as a browser reconnect and silently replay successful work.
-        if(callbackError&&callbackError!==circuit)throw callbackError;
+        if(callbackError&&callbackError!==circuit&&!isSabyBrowserSessionLost(callbackError))throw callbackError;
         circuitOpen=e===circuit;
         browserError=circuitOpen?"":"SABY_BROWSER_UNAVAILABLE";
+        if(isSabyBrowserSessionLost(e))log("SABY_STAGE12_SESSION_LOST",{reason:e.reason,attempted:attempted.size});
         if(restarts===maxRestarts)break;
         restarts++;
         consecutive=0;

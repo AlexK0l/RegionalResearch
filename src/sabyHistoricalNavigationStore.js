@@ -10,7 +10,7 @@ const need=(ok,c)=>{if(!ok)throw Error("SABY_HISTORY_NAVIGATION_"+c);};
 const empty=()=>({version:1,scope:"historical_navigation_only",summary:{sources:0,owners_indexed:0,
   conflicting_source_owners:0,target_owners:0,existing_hints:0,reusable:0,blocked:0},hints:[]});
 export function loadSabyHistoricalNavigation({selected,region,dbPath=CHECKPOINT_DB_PATH,
-  pipelineVersion=PIPELINE_VERSION,maxSources=12,maxSourceBytes=64*1024*1024}={}){
+  pipelineVersion=PIPELINE_VERSION,maxSources=12,maxSourceBytes=64*1024*1024,sameRegionOnly=false}={}){
   need(Array.isArray(selected)&&selected.length<=20000&&typeof region==="string"&&region.trim()&&
     Number.isSafeInteger(maxSources)&&maxSources>=1&&maxSources<=12&&Number.isSafeInteger(maxSourceBytes)&&
     maxSourceBytes>=1024&&maxSourceBytes<=64*1024*1024,"CONFIG");
@@ -23,10 +23,10 @@ export function loadSabyHistoricalNavigation({selected,region,dbPath=CHECKPOINT_
   const db=new DatabaseSync(dbPath,{readOnly:true});
   try{
     db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=1000; PRAGMA cache_size=-8192;");
-    const metadata=db.prepare("SELECT id,length(CAST(payload AS BLOB)) AS bytes FROM research_checkpoints "+
+    const metadata=db.prepare("SELECT id,length(CAST(payload AS BLOB)) AS bytes FROM (SELECT id,payload FROM research_checkpoints "+
       "WHERE mode='full' AND status='completed' AND phase='completed' AND pipeline_version=? "+
-      "ORDER BY CASE WHEN region=? THEN 0 ELSE 1 END,updated_at DESC,id DESC LIMIT ?")
-      .all(pipelineVersion,region.trim(),maxSources);
+      (sameRegionOnly?"AND region=? ORDER BY updated_at DESC,id DESC ":"ORDER BY CASE WHEN region=? THEN 0 ELSE 1 END,updated_at DESC,id DESC ")+
+      "LIMIT ?)").all(pipelineVersion,region.trim(),maxSources);
     const query=db.prepare([
       "SELECT CAST(json_extract(j.value,'$.\"ИНН\"') AS TEXT) AS inn,",
       "json_extract(j.value,'$.\"Организация\"') AS name,",

@@ -76,6 +76,45 @@ async function visibleCandidates(page, selector) {
   return result;
 }
 
+// Project only candidate position and generic status. Never return the
+// input value, title, dynamic selector, page text or credentials.
+// The same scanner can bind the unique current DOM element for submission.
+export function scanSabySearchField({strictSelector,fallbackSelector,searchPattern,authPattern,element=false}){
+  const search=new RegExp(searchPattern,"i"),auth=new RegExp(authPattern,"i");
+  const eligible=el=>{
+    if(!el?.isConnected||el.closest("[inert],[aria-disabled='true']")||el.matches(":disabled")||
+       el.readOnly===true||el.hasAttribute("readonly")||el.getAttribute("aria-readonly")==="true")return null;
+    const style=getComputedStyle(el),r=el.getBoundingClientRect();
+    if(style.visibility!=="visible"||style.display==="none"||r.width<=0||r.height<=0)return null;
+    const v=n=>String(el.getAttribute(n)||"").slice(0,120);
+    const tag=el.tagName.toLowerCase(),type=v("type").toLowerCase(),role=v("role");
+    if(!(tag==="input"&&(!type||["text","search"].includes(type)))&&!(el.isContentEditable&&role==="searchbox"))return null;
+    const hints=[v("placeholder"),v("aria-label"),v("data-placeholder"),v("name"),role].join(" ");
+    if(auth.test(hints+" "+v("autocomplete")))return null;
+    return {hint:search.test(hints)||type==="search"||role==="searchbox"};
+  };
+  const read=selector=>{
+    const nodes=[...document.querySelectorAll(selector)];
+    if(nodes.length>40)return null;
+    return nodes.flatMap((el,index)=>{const meta=eligible(el);return meta?[{el,index,...meta}]:[];});
+  };
+  const failure=(reason,n=0,h=0)=>element?null:{reason,visibleEditableCount:n,hintedCount:h};
+  const success=(x,scope,method)=>element?x.el:{scope,index:x.index,method};
+  const strict=read(strictSelector);
+  if(!strict)return failure("ambiguous_visible_inputs");
+  const hinted=strict.filter(x=>x.hint);
+  if(hinted.length===1)return success(hinted[0],"strict","search_selector");
+  if(hinted.length>1)return failure("multiple_search_fields",hinted.length,hinted.length);
+  const generic=read(fallbackSelector);
+  if(!generic)return failure("ambiguous_visible_inputs");
+  const byHint=generic.filter(x=>x.hint);
+  if(byHint.length===1)return success(byHint[0],"fallback","search_hint");
+  if(!byHint.length&&generic.length===1)return success(generic[0],"fallback","single_visible_input");
+  return failure(byHint.length>1?"multiple_search_fields":generic.length>1?"ambiguous_visible_inputs":"no_safe_visible_input",
+    generic.length,byHint.length);
+}
+const fastScanArgs=()=>({strictSelector:STRICT_SELECTOR,fallbackSelector:FALLBACK_SELECTOR,
+  searchPattern:SEARCH_HINTS.source,authPattern:AUTH_HINTS.source});
 export async function findSabyCompanySearch(page, {
   timeoutMs=10000, pollMs=350, sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 }={}) {
@@ -84,6 +123,19 @@ export async function findSabyCompanySearch(page, {
   let lastVisible=0;
   let lastEligible=0;
   do {
+    if(typeof page.evaluate==="function"&&typeof page.evaluateHandle==="function"){
+      let scan=null;
+      try{scan=await page.evaluate(scanSabySearchField,fastScanArgs());}catch{}
+      if(scan&&Number.isInteger(scan.index)&&["strict","fallback"].includes(scan.scope)){
+        return {field:page.locator(scan.scope==="strict"?STRICT_SELECTOR:FALLBACK_SELECTOR).nth(scan.index),method:scan.method,atomic:true};
+      }
+      if(scan?.reason){
+        lastReason=scan.reason;lastVisible=scan.visibleEditableCount||0;lastEligible=scan.hintedCount||0;
+        if(Date.now()>=limit)break;
+        await sleep(Math.min(Math.max(1,pollMs),Math.max(1,limit-Date.now())));
+        continue;
+      }
+    }
     const strict=await visibleCandidates(page,STRICT_SELECTOR);
     const hinted=strict.filter(x=>x.meta.searchHint);
     if(hinted.length===1) {
@@ -168,13 +220,24 @@ export async function submitSabyCompanySearch(page, inn, {
     if(!found?.field)
       return {ok:false,reason:found?.reason||"no_safe_search_field",
         diagnostic:found?.diagnostic,stage:"find",attempts:attempt};
+    let handle=null;
     try{
+      let field=found.field;
+      if(found.atomic){
+        // Bind a fresh unique actual element, not an nth locator that
+        // may retarget after a Wasaby remount. A detached handle fails
+        // closed and follows the original bounded re-acquisition path.
+        handle=await page.evaluateHandle(scanSabySearchField,{...fastScanArgs(),element:true});
+        field=handle.asElement();
+        if(!field||!isListRoute()||!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
+      }
       stage="fill";
-      await measure("field_fill_ms",()=>found.field.fill(identifier,{timeout:actionTimeoutMs}));
+      await measure("field_fill_ms",()=>field.fill(identifier,{timeout:actionTimeoutMs}));
       if(!isListRoute())
         return {ok:false,reason:"route_changed",stage,attempts:attempt};
       stage="press";
-      await measure("field_press_ms",()=>found.field.press("Enter",{timeout:actionTimeoutMs}));
+      if(found.atomic&&!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
+      await measure("field_press_ms",()=>field.press("Enter",{timeout:actionTimeoutMs}));
       return {ok:true,method:found.method,attempts:attempt};
     }catch{
       // Do not log Playwright exceptions, dynamic selectors, DOM or values.
@@ -185,7 +248,7 @@ export async function submitSabyCompanySearch(page, inn, {
           stage,attempts:attempt};
       onRetry({stage,attempt});
       await measure("field_retry_wait_ms",()=>wait(600));
-    }
+    }finally{if(handle)await handle.dispose().catch(()=>{});}
   }
   return {ok:false,reason:"search_action_timeout",stage,attempts:limit};
 }

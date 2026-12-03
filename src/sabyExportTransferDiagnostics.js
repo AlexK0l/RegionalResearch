@@ -254,6 +254,7 @@ export async function runSabyTransferPreflight(context,{timeout=12000,onDiagnost
   const result={http:false,blob:false};
   const sent={http:{finished:0,interrupted:0},blob:{finished:0,interrupted:0}};
   const life=observeSabyTransferLifecycle(context);
+  let lifecycle;
   const bytes=makeSabyTransferFixture();
   try{
     server=createSabyTransferProbeServer(bytes,{onResponse:e=>{
@@ -314,8 +315,10 @@ export async function runSabyTransferPreflight(context,{timeout=12000,onDiagnost
       server.closeAllConnections?.();
       await bounded(new Promise(resolve=>server.close(()=>resolve())),2000).catch(()=>{});
     }
+    lifecycle=life.snapshot();
     life.stop();
   }
   onDiagnostic({stage:"download_probe_local_server",responses:sent});
-  return {...result,ok:result.http&&result.blob};
+  const context_alive=!lifecycle.context_closed&&!lifecycle.browser_disconnected&&lifecycle.browser_connected!==false;
+  return {...result,context_alive,ok:result.http&&result.blob&&context_alive};
 }

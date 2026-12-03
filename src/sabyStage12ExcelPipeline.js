@@ -21,6 +21,7 @@ import {runSabyTransferPreflight} from "./sabyExportTransferDiagnostics.js";
 import {trackSabySessionSockets} from "./sabySearchTransport.js";
 import {isMemoryPause,readMemoryHeadroom,memoryGuardSettings} from "./memoryAdmission.js";
 import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
+import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 const any=s=>s.contacts||s.financials||s.trucks;
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_XLSX_"+c);};
 function availableMemory(env){
@@ -38,13 +39,16 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   openCard=openSabyExportCard,readEvidence=readSabyExportFirstEvidence,collectOnCard=collectSabySectionsOnExportCard,
   readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>availableMemory(env),
   recoveryAttempted=new Set(),baselineState={}}={}){
-  const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
+  const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");requireSabyBrowserSession(page,context);};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
   const usableBaseline=w=>stableSabySerialReadyWindow([w,w])&&(!latestReceiptKey||w.some(r=>r.receipt_key===latestReceiptKey));
   let sharedBaseline=usableBaseline(baselineState.window)?structuredClone(baselineState.window):null;
+  // Completed-notice proof is intentionally scoped to the current live
+  // browser context, unlike the settled key window across rotations.
+  let completedNoticeProof=null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
   const pace=async()=>{
     abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
@@ -52,7 +56,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     abort();lastVisitStart=performance.now();
   };
   try{
-    authenticated=Boolean(settings.login&&context&&await sessionReady(page));
+    abort();authenticated=Boolean(settings.login&&context&&await sessionReady(page));abort();
     if(authenticated){
       store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
         account:settings.login,sweepId});
@@ -60,7 +64,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // The old persistent-profile cancellation bug is checked on
         // synthetic local files BEFORE any actual Saby Save.
         const probe=await transferPreflight(context,{onDiagnostic:onEvent});
-        transferReady=probe?.ok===true;if(!transferReady)store.block();
+        // Local transfer failure is a SESSION failure, not a row error.
+        // Never feed an already disconnected target into the company queue.
+        if(probe?.context_alive===false)throw new SabyBrowserSessionLost("target_closed");
+        abort();
+        transferReady=probe?.ok===true;
+        if(!transferReady)throw new SabyBrowserSessionLost("transfer_preflight_failed");
       }
     }
   }catch(error){
@@ -83,7 +92,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       need(i===1&&context.pages().length===1,"PAGE_LIMIT");
       const p=await context.newPage();p.setDefaultTimeout(6000);trackers.push(trackSabySessionSockets(p));lanes[i]={page:p};
     }
-    const l=lanes[i];
+    const l=lanes[i];requireSabyBrowserSession(l.page,context);
     if(!l.adapter&&store){
       const otherKeys=()=>[...active.values()].filter(x=>x.lane!==i).map(x=>x.ticket.receipt_key);
       l.adapter=makeAdapter({page:l.page,exclusiveSession:true,retainCompletedCard:true,durablePending:true,
@@ -94,6 +103,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
             if(usableBaseline(window)){
               sharedBaseline=structuredClone(window);baselineState.window=structuredClone(window);
             }
+          },publishCompletion:proof=>{
+            if(proof?.receipt_key===latestReceiptKey&&!active.size&&usableBaseline(proof.window))
+              completedNoticeProof={...structuredClone(proof),observedAt:performance.now()};
+          },readCompletedNoticeProof:()=>{
+            const p=completedNoticeProof;
+            return p&&!active.size&&p.receipt_key===latestReceiptKey&&performance.now()-p.observedAt<=45000?
+              structuredClone(p):null;
           },peerWindow:async(owner,keys)=>{
           const peer=[...active.values()].find(x=>x.lane!==i&&keys.includes(x.ticket.receipt_key));
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
@@ -104,7 +120,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     return l;
   };
   const errorOf=async(error,x)=>{
-    if(isMemoryPause(error)||signal?.aborted||error?.message==="JOB_CANCELLED")throw error;
+    if(isMemoryPause(error)||signal?.aborted||error?.message==="JOB_CANCELLED"||isSabyBrowserSessionLost(error))throw error;
+    // Even when a collector wrapped a Playwright error as a company
+    // review, the positively closed target must not consume an attempt.
+    requireSabyBrowserSession(lanes[x?.lane??0]?.page??page,context);
+    requireSabyBrowserSession(page,context);
     if(error instanceof SabyReview)return error;
     // Journal errors are storage failures: do not convert them into a
     // consumed task or a reconnect loop.
@@ -189,6 +209,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // Recovery may have left an unsettled history in this tab. The
     // current invocation tried that exact key once. Rotate without
     // touching it; subsequent sessions use cached/card-only work.
+    abort();
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
     const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
       canUseSpare:async()=>{
@@ -259,6 +280,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // Recheck BEFORE reservation; a late notice is a safe card-only
         // fallback, not an unknown Save.
         if(!store?.canSave()||await l.adapter.canSubmitPrepared(prepared.owner,prepared.selection)!==true)return null;
+        completedNoticeProof=null;
         const t=await store.queue.reserve(prepared.owner,prepared.selection);
         await store.persistSupplement(t,prepared.evidence);
         try{
@@ -325,6 +347,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
         }catch(e){store.block();unsafe=true;throw e;}
       },readCard:fallbackOnCard});
+    abort();
     if(result.rotate||unsafe||active.size){store?.block();return {...result,rotate:true};}
     return result;
   }

@@ -387,7 +387,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     lastWindow=stableSabySerialReadyWindow(snapshots);
     if(lastWindow&&parallel?.publishBaseline)parallel.publishBaseline(lastWindow);
     onDiagnostic({stage:"baseline_history_closed",known_exports:lastHistory.length});
-    return Boolean(completedKey&&canReuseSabyCompletedHistory(previous,snapshots,completedKey));
+    const complete=Boolean(completedKey&&canReuseSabyCompletedHistory(previous,snapshots,completedKey));
+    if(complete&&lastWindow&&parallel?.publishCompletion)
+      parallel.publishCompletion({receipt_key:completedKey,owner:structuredClone(owner),window:structuredClone(lastWindow)});
+    return complete;
   };
   // PREEXISTING_NOTIFICATION is not a new export. Use its observed header
   // to establish the old history BEFORE Save. Do not treat it as a new
@@ -398,7 +401,12 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     const hcount=await histories().count();
     need(hcount<=1,"HISTORY_AMBIGUOUS");
     const reuse=hcount===1?await captureAndCloseHistory(owner,onDiagnostic,completedKey):false;
-    let initial=await noticeEvidence();
+    // Only a recent exact terminal receipt from this exclusive context
+    // can authorize skipping the redundant peer history read. Never
+    // close a pending notice or infer a new receipt from this proof.
+    const shared=!reuse&&hcount===0&&!otherKeys().length?parallel?.readCompletedNoticeProof?.():null;
+    const peer=shared&&validReadyWindow(shared.window)&&shared.window.some(r=>r.receipt_key===shared.receipt_key)?shared:null;
+    let initial=await noticeEvidence(peer?.owner??null);
     onDiagnostic({stage:"old_notifications",count:initial.length,
       states:initial.slice(0,8).map(classifySabyExportNotice),baseline_known:lastHistory!==null});
     if(initial.length===0)return;
@@ -409,17 +417,23 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     // briefly for its stale pending toast to become positively ready.
     // Unknown, ambiguous, or still-pending notices use the original
     // history path; no pending notification is ever dismissed.
-    if(reuse&&classifySabyExportNotice(initial[0])==="pending"){
+    if((reuse||peer)&&classifySabyExportNotice(initial[0])==="pending"){
       for(let n=0;n<2;n++){
         await sleep(250);origin();
-        initial=await noticeEvidence();
+        initial=await noticeEvidence(peer?.owner??null);
         need(initial.length<=1,"OLD_NOTIFICATION_AMBIGUOUS");
         if(initial.length===0)return;
         need(classifySabyExportNotice(initial[0])!=="unknown","OLD_NOTIFICATION_STATE_UNKNOWN");
         if(classifySabyExportNotice(initial[0])==="ready")break;
       }
     }
-    if(reuse&&classifySabyExportNotice(initial[0])==="ready"&&await histories().count()===0){
+    const peerReuse=Boolean(peer&&classifySabyExportNotice(initial[0])==="ready"&&initial[0].owner_matched===true&&
+      await histories().count()===0);
+    if(peerReuse){
+      lastHistory=mergeSabySerialBaseline(lastHistory||[],peer.window);
+      lastWindow=structuredClone(peer.window);
+      onDiagnostic({stage:"peer_baseline_history_reused",known_exports:lastHistory.length,exact_completed_receipt:true});
+    }else if(reuse&&classifySabyExportNotice(initial[0])==="ready"&&await histories().count()===0){
       onDiagnostic({stage:"baseline_history_reused",known_exports:lastHistory.length,exact_completed_receipt:true});
     }else{
       const toast=await one(toasts(),"OLD_NOTIFICATION",uiTimeout);
@@ -445,8 +459,8 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         if(states[0]==="ready"&&!closed){
           const complete=toasts().and(page.locator(UI.toast+".controls-Notification__success"));
           const button=await one(complete.locator(CLOSE),"OLD_NOTIFICATION_CLOSE",uiTimeout);
-          const again=await noticeEvidence();
-          need(again.length===1&&classifySabyExportNotice(again[0])==="ready","OLD_NOTIFICATION_CHANGED");
+          const again=await noticeEvidence(peerReuse?peer.owner:null);
+          need(again.length===1&&classifySabyExportNotice(again[0])==="ready"&&(!peerReuse||again[0].owner_matched===true),"OLD_NOTIFICATION_CHANGED");
           origin();await button.click({timeout:uiTimeout});closed=true;
           onDiagnostic({stage:"old_notification_closed"});
         }
