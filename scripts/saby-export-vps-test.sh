@@ -184,11 +184,13 @@ if [ -n "$WORKBOOK_REGION" ]; then
   PILOT_ARGS=(--region="$WORKBOOK_REGION")
   PREPARED=$(sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --expected-sha="$REV" --out="$OUT" "${PILOT_ARGS[@]}")
   printf '%s\n' "$PREPARED"
-  SOURCE_SHA=$(printf '%s\n' "$PREPARED" | "$NODE" --input-type=module -e '
+  INPUT_HASHES=$(printf '%s\n' "$PREPARED" | "$NODE" --input-type=module -e '
     const s=(await import("node:fs")).readFileSync(0,"utf8").split(/\r?\n/).find(l=>l.startsWith("[SABY_WORKBOOK_REGION_PLAN] "));
-    const x=JSON.parse(s.slice(s.indexOf(" ")+1));if(!/^[a-f0-9]{64}$/.test(x.source_sha256))process.exit(2);console.log(x.source_sha256);
+    const x=JSON.parse(s.slice(s.indexOf(" ")+1));if(![x.source_sha256,x.input_sha256].every(h=>/^[a-f0-9]{64}$/.test(h)))process.exit(2);console.log(x.source_sha256+" "+x.input_sha256);
   ')
-  PILOT_ARGS+=(--source-sha256="$SOURCE_SHA")
+  read -r SOURCE_SHA INPUT_SHA <<< "$INPUT_HASHES"
+  [[ "$SOURCE_SHA" =~ ^[a-f0-9]{64}$ && "$INPUT_SHA" =~ ^[a-f0-9]{64}$ ]]
+  PILOT_ARGS+=(--source-sha256="$SOURCE_SHA" --input-sha256="$INPUT_SHA")
   RUNTIME=28800
 elif [ -n "$STOPPED_CARD" ]; then
   RUNNER="$CODE/scripts/saby-stopped-card-continuation.js"

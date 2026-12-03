@@ -18,6 +18,18 @@ const any=s=>s.contacts||s.financials||s.trucks;
 const own=(record,row)=>record?.identity?.verified===true&&record.identity.inn===sabyInn(row["ИНН"])&&
   sabyNameMatches(record.identity.name,row["Организация"])&&isSabyProfileUrl(record.source_url);
 const mask=g=>({contacts:g.contacts,financials:g.financials,trucks:g.trucks});
+// Actual eight completed transfers in the stopped overlap trial spent
+// 157018 ms in prepare + generation alone. This is a planning estimate,
+// NOT a guaranteed bound or a live timing result. Do not equate it with
+// the complete 648-owner target or silently call a serial run a 5x win.
+export function describeSabySerialTransferBudget(exports){
+  need(Number.isSafeInteger(exports)&&exports>=0&&exports<=10000,"TRANSFER_BUDGET");
+  const mean=157018/8,estimate=Math.round(exports*mean);
+  return {planned_exports:exports,observed_reference_exports:8,observed_mean_prepare_generation_ms:Math.round(mean),
+    illustrative_serial_prepare_generation_ms:estimate,illustrative_exceeds_7h_div_5:estimate>5040000,
+    illustrative_exceeds_8h_div_5:estimate>5760000,includes_search_download_repair:false,
+    measured_current_region:false};
+}
 export function planSabyWorkbookRegion(result,{excludedInns=[],seedRecords=[]}={}){
   need(sheets.every(s=>Array.isArray(result?.[s]))&&Array.isArray(excludedInns)&&
     excludedInns.every(x=>/^\d{10}$/.test(x)),"PLAN");

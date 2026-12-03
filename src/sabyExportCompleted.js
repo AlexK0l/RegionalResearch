@@ -2,6 +2,8 @@
 // completed experiment may contain documented company-local reviews or
 // definite parse failures; neither is a quality pass. Never start a new
 // plan if any previous Save/receipt is unresolved or an artifact orphaned.
+// Only the explicitly opted-in, exact hash-pinned retired Arslan pilot
+// is accounted separately; it never becomes a completed receipt.
 import fs from "node:fs";
 import path from "node:path";
 import {createSabyExportQueue} from "./sabyExportQueue.js";

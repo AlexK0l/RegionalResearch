@@ -1784,3 +1784,17 @@ All seed and live phone claims participate in a common final
 whole-region ownership pass. Original input rows are unchanged
 until that pass. The new journal stores exact seed hashes and
 provenance separately from live receipt observations.
+
+Regional preflight now binds both the original SQLite payload and
+the entire archival/manual/navigation input proof across service
+stop. The new runner reuses compatible exact historical navigation
+hints from at most 12 completed checkpoints; it still verifies the
+actual current card and never copies another region's facts. The
+private source files are required only for relevant seed owners and
+validated by their original SHA before the browser or service stop.
+The plan prints a separate illustrative transfer-time budget from
+the measured eight completed transfers (157018 ms prepare/generation
+alone), not a regional speed claim. Sequential exports for hundreds
+of owners can exceed the fivefold budget even before search, repair
+and downloads; do not claim the target from an unmatched remaining
+gap run. The ordinary card backup remains pinned at 187.
