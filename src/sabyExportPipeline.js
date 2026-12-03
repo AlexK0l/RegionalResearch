@@ -9,7 +9,7 @@ import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {setTimeout as sleep} from "node:timers/promises";
 import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
-import {selectSabyLargeFleetRoute} from "./sabySelectiveExportPolicy.js";
+import {selectSabyLargeFleetRoute,selectSabyWorkbookVisibleRoute,SABY_WORKBOOK_VISIBLE_POLICY} from "./sabySelectiveExportPolicy.js";
 
 const terminalReasons=new Set(["export_failed","download_failed","file_mismatch","parse_failed","service_limit"]);
 const active=new Set(["reserved","submitted","ready","uncertain"]);
@@ -46,6 +46,7 @@ export async function runSabyExportPipeline({
   need(!selective||maxPending===1&&adapter.maxPending===1&&snapshot===null&&
     afterSubmitted===null&&afterTerminal!==null&&!recoverDownload&&operatorRecovery===null&&
     typeof adapter.takeUnsubmittedCard==="function"&&typeof adapter.currentPage==="function"&&
+    (selectiveRouting.policy===undefined||selectiveRouting.policy===SABY_WORKBOOK_VISIBLE_POLICY)&&
     ["readEvidence","needsFleet","persistRoute","collectCard","persistCard"].every(k=>typeof selectiveRouting?.[k]==="function"),
     "SELECTIVE_CONFIG");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
@@ -221,7 +222,8 @@ export async function runSabyExportPipeline({
         if(selective){
           phase="routing";
           const evidence=await selectiveRouting.readEvidence(structuredClone(owner),structuredClone(row));
-          decision=selectSabyLargeFleetRoute({owner,evidence,needsFleet:await selectiveRouting.needsFleet(structuredClone(row))});
+          const choose=selectiveRouting.policy===SABY_WORKBOOK_VISIBLE_POLICY?selectSabyWorkbookVisibleRoute:selectSabyLargeFleetRoute;
+          decision=choose({owner,evidence,needsFleet:await selectiveRouting.needsFleet(structuredClone(row))});
           if(decision.route==="card")return;
         }
         phase="selection";

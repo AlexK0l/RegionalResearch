@@ -11,6 +11,9 @@ import {parsePhoneEntries} from "./phoneExport.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
 import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
 import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
+import {SABY_WORKBOOK_VISIBLE_POLICY} from "./sabySelectiveExportPolicy.js";
+import {verifiedSabyVehicleFleet} from "./sabyVehicleInventory.js";
+import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 const sheets=["direct_buyers","intermediaries","leasing"];
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_REGION_"+c);};
 const hash=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -128,12 +131,15 @@ export async function applySabyWorkbookRegionRecords({result,entries,index,readR
 }
 export async function runSabyWorkbookFirstRegion({result,excludedInns=[],seedRecords=[],adapter,parse,collectOnCard,collectCard,
   persistLedger,persistObservation,persistRejected=null,persistRecord,readRecord,beforeCompany=async()=>{},
+  readRoutingEvidence=null,persistRoute=null,
   classifyCardError=()=>null,onDiagnostic=()=>{},signal=null,allowCardOnlyAfterDefiniteFailure=true}={}){
   need(["openVerified","prepareExport","submit","poll","download","takeCompletedCard","currentPage"]
     .every(k=>typeof adapter?.[k]==="function")&&adapter.maxPending===1&&
     [parse,collectOnCard,collectCard,persistLedger,persistObservation,persistRecord,readRecord,beforeCompany,
       classifyCardError,onDiagnostic].every(f=>typeof f==="function")&&
-    (persistRejected===null||typeof persistRejected==="function"),"CONFIG");
+    (persistRejected===null||typeof persistRejected==="function")&&
+    (readRoutingEvidence===null&&persistRoute===null||typeof readRoutingEvidence==="function"&&
+      typeof persistRoute==="function"&&typeof adapter.takeUnsubmittedCard==="function"),"CONFIG");
   // This is the isolated private regional result, never the active
   // production checkpoint. No mutation until the all-owner claim pass.
   const plan=planSabyWorkbookRegion(result,{excludedInns,seedRecords}),byInn=new Map(plan.entries.map(e=>[e.inn,e]));
@@ -166,11 +172,60 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],seedRec
     await save(entry,r,"card",reason);
   };
   let transfer=null,stopped=null;
+  const routeIndex=[],visibleRecords=new Map();
+  const routing=readRoutingEvidence?{
+    policy:SABY_WORKBOOK_VISIBLE_POLICY,
+    readEvidence:readRoutingEvidence,needsFleet:row=>byInn.get(row.inn).sections.trucks,
+    persistRoute:async({owner,decision})=>{
+      const x={version:1,inn:owner.inn,owner,decision};
+      await persistRoute(x);routeIndex.push({inn:x.inn,sha:hash(x),route:decision.route});
+    },
+    collectCard:async({owner,row,decision,card,page})=>{
+      const entry=byInn.get(row.inn),fleet=verifiedSabyVehicleFleet(decision.visible_fleet);
+      need(fleet&&decision.reason==="already_mounted_complete_inventory"&&
+        sameSabyExportVerifiedOwner(owner,card?.owner)&&page.url()===owner.source_url&&
+        await card.verifyOwner()===true,"VISIBLE_CARD_OWNER");
+      // The exact mounted inventory was independently validated before
+      // any menu/Save. Retain it even if the contact/finance panel later
+      // fails. Do not reopen a fleet drawer just to duplicate this read.
+      const current={source:"SABY",source_url:owner.source_url,verified_navigation_url:owner.source_url,
+        identity:{inn:owner.inn,name:owner.name,kpp:owner.kpp,verified:true},repair_owner_proof:owner,
+        collected_at:new Date().toISOString(),contacts:{status:"missing",phones:[],emails:[]},
+        financials:{status:"missing"},trucks:{status:"missing"},vehicle_fleet:fleet,errors:[]};
+      const sections={...entry.sections,trucks:false};
+      let record=current;
+      if(any(sections)){
+        try{
+          const extra=await collectOnCard(entry,card,fullMask(sections));
+          const p=projectSaby187Acceptance(extra,entry.row,1,{requireRepairOwner:true});
+          if(p.status==="verified"&&p.owner.kpp===owner.kpp&&p.owner.source_url===owner.source_url){
+            record={...current,contacts:extra.contacts??current.contacts,financials:extra.financials??current.financials,
+              errors:[...(extra.errors||[])],collected_at:extra.collected_at,repair_owner_proof:extra.repair_owner_proof};
+          }
+        }catch(error){
+          const code=await classifyCardError(error,{row:{inn:entry.inn,name:entry.name}});
+          if(!isSabyExportDeferredReason(code)){
+            await save(entry,current,"card_visible","visible_fleet_saved_before_systemic_error");
+            throw error;
+          }
+        }
+      }
+      const projection=projectSaby187Acceptance(record,entry.row,1,{requireRepairOwner:true});
+      need(projection.status==="verified"&&projection.owner.source_url===owner.source_url,"VISIBLE_CARD_PROJECTION");
+      visibleRecords.set(row.inn,record);return projection;
+    },
+    persistCard:async({owner,decision})=>{
+      const entry=byInn.get(owner.inn),record=visibleRecords.get(owner.inn);
+      need(record,"VISIBLE_CARD_RECORD");visibleRecords.delete(owner.inn);
+      await save(entry,record,"card_visible",decision.reason);
+    }
+  }:null;
   // A durable empty ledger is required even if every legal owner needs
   // only contacts/finance or is already present in prior experiments.
   if(plan.excel.length){
     transfer=await runSabyExportPipeline({
-      companies:plan.excel.map(({inn,name})=>({inn,name})),adapter,maxPending:1,pollMs:250,maxIdlePolls:200,
+      companies:plan.excel.map(({inn,name})=>({inn,name})),adapter,maxPending:1,pollMs:250,maxIdlePolls:200,maxConsecutiveDeferred:10,
+      ...(routing?{selectiveRouting:routing}:{}),
       parse,persistLedger,persistObservation,persistRejected,
       beforeCompany:async row=>{abort();await beforeCompany(byInn.get(row.inn));},
       classifyCardError,
@@ -240,6 +295,8 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],seedRec
     processed:index.length,unprocessed:unknown,remaining_gaps:deferred,complete:!stopped&&!unknown.length,
     stopped,wall_ms:Math.max(1,Math.round(performance.now()-begin)),row_index:index,
     ...(seedRecords.length?{seeded_companies:seedRecords.length,seed_index:seedRecords.map(s=>({inn:s.inn,sha:hash(s),route:s.route}))}:{}),
+    ...(routing?{route_policy:SABY_WORKBOOK_VISIBLE_POLICY,route_index:routeIndex,
+      visible_card_companies:index.filter(x=>x.route==="card_visible").length,actual_receipt_count:transfer?.ledger.items.length??0}:{}),
     receipts:transfer?.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason??null}))||[],
     ...applied,production_sqlite_writes:0,openai_requests:0};
 }

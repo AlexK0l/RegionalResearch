@@ -4,7 +4,7 @@
 // unknown fleets stay on the original serial card path. Never infer zero
 // from a missing widget or treat a historical count as a fresh count.
 import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
-import {verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
+import {verifiedSabyVehiclePartial,verifiedSabyVehicleFleet} from "./sabyVehicleInventory.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_SELECTIVE_"+c);};
 const positive=n=>Number.isSafeInteger(n)&&n>=1&&n<=35000;
 export const SABY_SELECTIVE_FLEET_POLICY="fresh_positive_large_fleet_v1";
@@ -42,4 +42,19 @@ export function selectSabyLargeFleetRoute({owner,evidence=null,needsFleet,now=Da
   return {version:1,policy:SABY_SELECTIVE_FLEET_POLICY,route,reason,needs_fleet:needsFleet,
     navigation_total:total,categories,thresholds:{total:SABY_SELECTIVE_LIMITS.total,category:SABY_SELECTIVE_LIMITS.category},
     observed_at:evidence?.observed_at??null,inventory_verified:false,absence_verified:false};
+}
+
+// Excel-first, not Excel-for-every-company. Only a genuinely complete
+// already-mounted strict inventory can avoid a Save. Unknown/partial
+// model lists and an absent widget do not prove zero and stay XLSX.
+export const SABY_WORKBOOK_VISIBLE_POLICY="workbook_first_visible_complete_v1";
+export function selectSabyWorkbookVisibleRoute(args={}){
+  const base=selectSabyLargeFleetRoute(args);
+  const visible=verifiedSabyVehicleFleet(args.evidence?.visible_fleet);
+  const matched=visible&&base.navigation_total===visible.count&&base.categories.length===visible.groups.length&&
+    base.categories.every(g=>visible.groups.some(x=>x.category===g.category&&x.count===g.count));
+  return {...base,policy:SABY_WORKBOOK_VISIBLE_POLICY,
+    route:!base.needs_fleet||matched?"card":"excel",
+    reason:!base.needs_fleet?"fleet_not_requested":matched?"already_mounted_complete_inventory":"workbook_required",
+    ...(matched?{visible_fleet:visible}:{})};
 }

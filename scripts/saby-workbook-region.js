@@ -23,6 +23,9 @@ import {isSabyExportDeferredReason} from "../src/sabyExportDeferred.js";
 import {decorateCompanyBasisForExport} from "../src/companyBasisNarrative.js";
 import {buildWorkbookBuffer} from "../src/xlsx.js";
 import {createSabyHistoricalNavigationIndex,withSabyHistoricalNavigationHint} from "../src/sabyHistoricalNavigation.js";
+import {readSabyVehicleSummary} from "../src/sabyVehicleSummary.js";
+import {verifiedSabyVehicleFleet} from "../src/sabyVehicleInventory.js";
+import {SABY_WORKBOOK_VISIBLE_POLICY} from "../src/sabySelectiveExportPolicy.js";
 const APP="/opt/regionalresearch",BASE="fcc849f05bfc4089fcdd4775ff34dd72041269e0";
 const has=k=>process.argv.includes("--"+k),arg=k=>process.argv.find(x=>x.startsWith("--"+k+"="))?.slice(k.length+3);
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_REGION_"+c);};
@@ -92,7 +95,8 @@ async function main(){
     excel_inns:plan.excel.map(e=>e.inn),card_inns:plan.card.map(e=>e.inn),
     excluded_receipt_keys:prior.receiptKeys,
     ...(old.decision?{retired_experiments:prior.retired}:{}),input_sha256:inputProof,
-    ...(seedIndex.length?{seed_index:seedIndex}:{}),seed_reviews:old.skipped,navigation_summary:nav.summary};
+    ...(seedIndex.length?{seed_index:seedIndex}:{}),seed_reviews:old.skipped,navigation_summary:nav.summary,
+    route_policy:SABY_WORKBOOK_VISIBLE_POLICY};
   if(has("verify-only")){
     emit("SABY_WORKBOOK_REGION_PLAN",{source_checkpoint:s.checkpoint,source_sha256:s.source_sha256,region,
       input_sha256:inputProof,scheduled:plan.entries.length,excel:plan.excel.length,card:plan.card.length,
@@ -113,7 +117,7 @@ async function main(){
   let report=null;
   try{
     const browser=await import("../src/sabyBrowser.js");
-    const log=e=>emit("SABY_WORKBOOK_REGION_TIMING",e),supplements=new Map(),
+    const log=e=>emit("SABY_WORKBOOK_REGION_TIMING",e),supplements=new Map(),routingEvidence=new Map(),
       sourceRows=new Map(plan.entries.map(e=>[e.inn,hints.has(e.inn)?withSabyHistoricalNavigationHint(e.row,hints.get(e.inn)):e.row]));
     emit("SABY_WORKBOOK_REGION_NAVIGATION",nav.summary);
     await browser.withSabyBrowser(async({page,context,settings})=>{
@@ -126,7 +130,16 @@ async function main(){
           const c=await browser.openSabyExportCard(cardPage,row,collectionSettings,{sourceRow:sourceRows.get(row.inn),
             onEvent:e=>log({...e,inn:row.inn})});
           const evidence=await browser.readSabyExportFirstEvidence(cardPage,c,{onEvent:e=>log({...e,inn:row.inn})});
-          supplements.set(row.inn,evidence);return c;
+          supplements.set(row.inn,evidence);
+          // One no-click DOM read only when the passive positive total
+          // is small enough to plausibly have every model mounted.
+          // A missing/partial summary falls straight through to Excel.
+          if(evidence.index&&evidence.navigation_total>0&&evidence.navigation_total<=50&&await c.verifyOwner()===true){
+            const summary=await readSabyVehicleSummary(cardPage,c.owner.source_url);
+            const fleet=summary?verifiedSabyVehicleFleet({status:"verified",count:summary.count,groups:summary.groups}):null;
+            if(fleet&&await c.verifyOwner()===true)routingEvidence.set(row.inn,{...evidence,visible_fleet:fleet});
+          }
+          return c;
         },resetCardUi:p=>browser.resetSabyExportCardUi(p,settings),onEvent:log,
         persistReceiptIntent:(t,proof)=>write(out,"receipt-intent-"+t.id+".json",proof),
         persistFastReadyProof:(t,proof)=>write(out,"receipt-fast-ready-"+t.id+".json",proof)});
@@ -134,6 +147,8 @@ async function main(){
       const classify=e=>e instanceof browser.SabyReview&&e.scope==="company"&&isSabyExportDeferredReason(e.code)?e.code:null;
       report=await runSabyWorkbookFirstRegion({result:s.result,excludedInns:excluded,seedRecords,adapter,
         parse:(bytes,owner,t)=>parseSabyExportPilot(bytes,owner,t,supplements.get(owner.inn)),
+        readRoutingEvidence:async owner=>routingEvidence.get(owner.inn)??supplements.get(owner.inn)??null,
+        persistRoute:async x=>{await write(out,"route-"+x.inn+".json",x);routingEvidence.delete(x.inn);if(x.decision.route==="card")supplements.delete(x.inn);},
         persistLedger:async ledger=>{
           for(const t of ledger.items.filter(x=>x.state==="reserved"))
             await write(out,"supplement-"+t.id+".json",supplements.get(t.owner.inn));

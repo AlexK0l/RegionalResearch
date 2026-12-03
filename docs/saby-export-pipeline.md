@@ -1798,3 +1798,18 @@ alone), not a regional speed claim. Sequential exports for hundreds
 of owners can exceed the fivefold budget even before search, repair
 and downloads; do not claim the target from an unmatched remaining
 gap run. The ordinary card backup remains pinned at 187.
+
+Excel-first does not mean creating an Excel file when the complete
+strict model inventory is already mounted in the exact verified card.
+For a fresh positive small count (<=50), inspect the existing
+summary once, without clicking or waiting for the fleet drawer.
+Only a complete validated inventory with identical independent
+total and category counts skips Save. Missing, partial, unknown,
+or mismatched summaries stay on the XLSX path. This avoids duplicate
+fleet traversals and unnecessary report generation without claiming
+that absent widgets imply zero. The same-card contact/finance
+collector may supplement the already validated models. Durable
+route sidecars distinguish these card-only owners from actual
+receipt owners in the full-region report. The initial local-review
+circuit is bounded at ten consecutive company-specific reviews for
+this full regional plan, not three as in the small pilot.

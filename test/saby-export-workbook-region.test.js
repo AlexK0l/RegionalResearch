@@ -123,3 +123,23 @@ test("seeded Excel inventory avoids a new Save and is applied with all later pho
   assert.equal(h.result.direct_buyers[1]["Телефон"],"");
   assert.equal(report.phone_conflicts,2);
 });
+
+test("already mounted complete fleet is stored once without any export reservation or repeat fleet traversal",async()=>{
+  const h=harness(),routes=[];
+  h.opts.adapter.takeUnsubmittedCard=async owner=>({owner,verifyOwner:async()=>true});
+  h.opts.adapter.currentPage=()=>({url:()=>owners[0].source_url});
+  h.opts.readRoutingEvidence=async o=>o.inn===ids[0]?{
+    owner:o,mode:"export_first_passive",observed_at:new Date().toISOString(),navigation_total:2,
+    index:{count:2,categories:[{category:"Грузовые",count:2}]},
+    visible_fleet:{status:"verified",count:2,groups:[{category:"Грузовые",count:2,
+      vehicles:[{model:"КАМАЗ 5490",year:2020},{model:"КАМАЗ 5490",year:2021}]}]}
+  }:null;
+  h.opts.persistRoute=async x=>routes.push(x);
+  const report=await runSabyWorkbookFirstRegion(h.opts);
+  assert.equal(report.complete,true);assert.equal(report.visible_card_companies,1);assert.equal(report.actual_receipt_count,1);
+  assert.deepEqual(h.calls.filter(x=>x.startsWith("save:")),["save:"+ids[1]]);
+  assert.ok(!h.calls.includes("card:"+ids[0]));
+  assert.equal(h.result.direct_buyers[0].__evidence.saby.vehicle_fleet.count,2);
+  assert.equal(routes[0].decision.reason,"already_mounted_complete_inventory");
+  assert.equal(routes[1].decision.reason,"workbook_required");
+});

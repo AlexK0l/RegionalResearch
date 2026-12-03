@@ -45,6 +45,19 @@ export function auditSabyWorkbookRegionJournal(dir){
       x.record.identity.verified===true&&x.provenance?.file_sha256===x.record.workbook_import?.file_sha256,"SEED_HASH");
   }
   need(!files.some(n=>n.endsWith(".tmp")),"PARTIAL_WRITE");
+  const routes=report.route_index??[];
+  need(run.route_policy===undefined||run.route_policy==="workbook_first_visible_complete_v1"&&
+    report.route_policy===run.route_policy&&Array.isArray(routes)&&new Set(routes.map(x=>x.inn)).size===routes.length,"ROUTE_MANIFEST");
+  for(const r of routes){
+    need(excel.includes(r.inn)&&hex(r.sha)&&["card","excel"].includes(r.route),"ROUTE_INDEX");
+    const x=load("route-"+r.inn+".json");
+    need(x.inn===r.inn&&hash(x)===r.sha&&x.owner?.inn===r.inn&&x.owner.verified===true&&
+      x.decision?.route===r.route&&x.decision.policy===run.route_policy&&
+      (r.route==="excel"?ledger.items.some(t=>t.owner.inn===r.inn):!ledger.items.some(t=>t.owner.inn===r.inn)&&
+        report.row_index.some(z=>z.inn===r.inn&&z.route==="card_visible")),"ROUTE_BINDING");
+  }
+  if(run.route_policy)need(ledger.items.every(t=>routes.some(r=>r.inn===t.owner.inn&&r.route==="excel"))&&
+    report.row_index.filter(x=>x.route==="card_visible").every(x=>routes.some(r=>r.inn===x.inn&&r.route==="card")),"ROUTE_COVERAGE");
   validateSabyReceiptSidecars(dir,ledger.items,files,readSabyResumeFile);
   validateSabyExportRejections(dir,ledger.items,readSabyResumeFile);
   for(const entry of report.row_index){
@@ -65,6 +78,7 @@ export function auditSabyWorkbookRegionJournal(dir){
     if(f.startsWith("observation-"))need(o&&ledger.items.some(t=>t.id===o[1]&&t.state==="parsed"),"ORPHAN");
     if(f.startsWith("record-"))need(r&&ids.includes(r[1]),"ORPHAN");
     if(f.startsWith("seed-"))need(seeds.some(s=>f==="seed-"+s.inn+".json"),"ORPHAN");
+    if(f.startsWith("route-"))need(routes.some(r=>f==="route-"+r.inn+".json"),"ORPHAN");
   }
   return {owners:ledger.items.map(t=>t.owner.inn),receiptKeys:ledger.items.map(t=>t.receipt_key),
     companies:ids.length,parsed:ledger.items.filter(t=>t.state==="parsed").length,
