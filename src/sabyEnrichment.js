@@ -420,7 +420,8 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
   const currentIndex=freshWhole||freshPartial;
   const workbookConflict=Boolean(workbook&&(currentIndex&&!sabyWorkbookCountsAgree(workbook,currentIndex)||
     freshFleet&&freshFleet.count!==(workbook.groups.find(g=>g.category==="Грузовые")?.count??0)));
-  const workbookCurrent=workbook&&!workbookConflict&&!record.workbook_import?.candidate_fleet&&
+  const importConflict=["live_total_conflict","live_index_conflict","prior_index_changed","duplicate_vehicle_id","fleet_row_limit"].includes(record.workbook_import?.fleet_status);
+  const workbookCurrent=workbook&&!workbookConflict&&!importConflict&&!record.workbook_import?.candidate_fleet&&
     (incomingWorkbook||existingSaby.collection?.workbook_fleet==="reported")?workbook:null;
   const collection=safeCollectionStatus(record);
   if(workbook)collection.workbook_fleet=workbookCurrent?"reported":"review";

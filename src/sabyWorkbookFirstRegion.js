@@ -10,7 +10,7 @@ import {sabyInn,sabyNameMatches,isSabyProfileUrl,sabyEligibleRows,sabyWorkGaps,s
 import {parsePhoneEntries} from "./phoneExport.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
 import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
-import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
+import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
 const sheets=["direct_buyers","intermediaries","leasing"];
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_REGION_"+c);};
 const hash=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -118,7 +118,7 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
       if(!r)reason="card_owner_unverified";
     }catch(error){
       const code=await classifyCardError(error,{row:{inn:entry.inn,name:entry.name}});
-      if(!validSabyExportDeferredReview({inn:entry.inn,reason:code}))throw error;
+      if(!isSabyExportDeferredReason(code))throw error;
       reason=code;
     }
     await save(entry,r,"card",reason);
@@ -150,8 +150,9 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
           sections:entry.sections,phoneOwners:claims});
         let record=prepared.record,fallbackStatus="not_needed";
         if(any(prepared.fallback)){
-          const c=await adapter.takeCompletedCard(ticket);
-          let supplement=null;
+          let c=null,supplement=null;
+          try{c=await adapter.takeCompletedCard(ticket);}
+          catch(error){await save(entry,record,"excel","fallback_cleanup_failed",{fallback:prepared.fallback});throw error;}
           if(c){
             try{supplement=await collectOnCard(entry,c,fullMask(prepared.fallback));}
             catch(error){

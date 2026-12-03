@@ -59,6 +59,7 @@ test("real structure: 2601 reported records, 221 missing models, no second fleet
   assert.equal(sabyWorkGaps({row:r,transport:true},{allVehicleCategories:true}).fleetCount,null);
   assert.equal(r["Выручка последнего подтвержденного года"],1000000);
   assert.equal(r["Численность"],10);
+  assert.deepEqual(r.__evidence.saby.workbook_import.employee_range,{min:1000,max:5000,display:"1 000 — 5 000 чел.",status:"range_only"});
   assert.ok(r["Наличие транспорта"].includes("2601"));
   assert.ok(r["Наличие транспорта"].includes("221"));
   assert.ok(r["Наличие транспорта"].includes("Исходное описание"));
@@ -113,4 +114,20 @@ test("whole-region competing phone is not applied; later same-owner card keeps r
     categories:[{category:"Автобусы",count:7}],groups:[]}},{transport:true,phoneOwners:owners});
   assert.equal(sabyStoredVehicleWorkbook(r),null);assert.equal(r.__evidence.saby.workbook_fleet.count,6);
   assert.equal(sabyWorkGaps({row:r,transport:true},{allVehicleCategories:true}).trucks,true);
+});
+
+test("source numeric-only model with empty make is preserved, without invented brand or strict model promotion",()=>{
+  const b=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Наименование поля","Значение"],
+    ["Полное название",name],["Краткое название",name],["ИНН",inn],["КПП",kpp]]),"О компании");
+  XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Категория","Марка","Модель","Год выпуска","VIN номер","Данные опубликованы"],
+    ["Автобусы","PAZ","3205",2018,null,"16.08.2026"],["Автобусы",null,"222700",2009,null,"16.08.2026"],
+    ["Автобусы",null,"222700",2008,null,"16.08.2026"]]),"Автопарк компании");
+  const file=XLSX.write(b,{type:"buffer",bookType:"xlsx"}),r=row();
+  importSabyWorkbookBytes({bytes:file,row:r,owner,selection,sections:all,importedAt:stamp,apply:true});
+  const f=sabyStoredVehicleWorkbook(r);
+  assert.equal(f.count,3);assert.equal(f.model_rows,3);
+  assert.equal(f.groups[0].vehicles[1].brand,null);assert.equal(f.groups[0].vehicles[1].model,"222700");
+  assert.match(r["Наличие транспорта"],/модель 222700, марка не указана/);
+  assert.equal(sabyStoredVehicleFleet(r),null);
 });

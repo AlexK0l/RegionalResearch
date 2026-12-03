@@ -268,7 +268,13 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   const emails=unique(rawEmails.map(v=>v.toLowerCase()).filter(v=>/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(v)));
   const contacts={status:phones.length||emails.length?"candidates":"missing",phones,emails,
     phone_rows:rawPhones.length,email_rows:rawEmails.length};
-  const employees=staff(one(about,"Численность сотрудников"));
+  const employeeText=one(about,"Численность сотрудников"),employees=staff(employeeText);
+  let employeeRange=null;
+  if(employees===null&&employeeText){
+    const m=/^([\d ]+)\s*[-–—]\s*([\d ]+)\s*чел\.?$/u.exec(norm(employeeText));
+    const min=m?int(m[1].replace(/\s/gu,""),10000000):null,max=m?int(m[2].replace(/\s/gu,""),10000000):null;
+    if(min!==null&&max!==null&&min<=max)employeeRange={min,max,display:norm(employeeText),status:"range_only"};
+  }
   // The About banner is rounded and has no independently aligned fiscal
   // year. Retain the displayed value and precision ONLY as a candidate.
   // Never synthesize a more precise amount or a year, even when a legacy
@@ -287,7 +293,8 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
     }
   }
   return {version:2,identity:{status:"matched_export",inn,kpp,ogrn,name:shortName,basis:"about_inn_kpp_name"},
-    contacts,financials:{employees,revenue:null,revenue_candidate:revenueCandidate},
+    contacts,financials:{employees,revenue:null,revenue_candidate:revenueCandidate,
+      ...(employeeRange?{employee_range:employeeRange}:{})},
     fleet:readFleet(readSheet(book,FLEET),expectedFleetIndex,nowYear)};
 }
 

@@ -11,6 +11,7 @@ import {readSabyResumeFile} from "./sabyExportResume.js";
 import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal} from "./sabyExportSingleVisit.js";
+import {auditSabyWorkbookRegionJournal} from "./sabyWorkbookRegionJournal.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -34,7 +35,12 @@ export function auditCompletedSabyExports(root){
     }
     const ledger=createSabyExportQueue({snapshot:load(ledgerPath),maxPending:1,persist:async()=>{}}).snapshot();
     const run=load(path.join(dir,"run.json"));
-    need(run.strategy!=="workbook_first_region_v1","WORKBOOK_REGION_RECONCILIATION_REQUIRED");
+    if(run.strategy==="workbook_first_region_v1"){
+      const x=auditSabyWorkbookRegionJournal(dir);
+      for(const inn of x.owners){need(!excluded.has(inn),"PRIOR_DUPLICATE_OWNER");excluded.add(inn);}
+      for(const key of x.receiptKeys){need(!receiptKeys.has(key),"PRIOR_DUPLICATE_RECEIPT");receiptKeys.add(key);}
+      runs.push({run:entry.name,companies:x.companies,parsed:x.parsed,fallback:x.fallback,strategy:run.strategy});continue;
+    }
     if(run.strategy===SABY_SINGLE_VISIT){
       const x=loadSabySingleVisitJournal(dir,path.join(root,"pilot-"+entry.name.slice(7)+".json"),{requireComplete:true});
       for(const inn of x.run.companies){need(!excluded.has(inn),"PRIOR_DUPLICATE_OWNER");excluded.add(inn);}

@@ -18,7 +18,10 @@ export function sabyWorkbookVehicleLabel(brand,model){
   if(!known(model))return null;
   const a=known(brand)?norm(brand):"",b=norm(model);
   const label=a&&b.toLowerCase()!==a.toLowerCase()&&!b.toLowerCase().startsWith(a.toLowerCase()+" ")?a+" "+b:b;
-  return isSabyTruckVehicleLabel(label)?label:null;
+  // A numeric model code in the actual Model column is data, even
+  // if Make is empty. It is not a guessed full make/model label and
+  // does not change the old verified-card model validator.
+  return isSabyTruckVehicleLabel(label)||!a&&/^\d{1,15}$/.test(b)?label:null;
 }
 export function normalizeSabyWorkbookFleet(raw){
   if(raw?.version!==SABY_WORKBOOK_FLEET_VERSION||raw.status!=="reported"||raw.source!=="SABY_XLSX"||
@@ -108,7 +111,8 @@ export function sabyWorkbookFleetSummary(raw,limit=16000){
   for(const g of f.groups){
     const map=new Map();
     for(const v of g.vehicles){
-      const label=v.label||(known(v.brand)?"марка "+v.brand+", модель не указана":"модель не указана");
+      const label=v.label?( /^\d{1,15}$/.test(v.label)&&!known(v.brand)?"модель "+v.label+", марка не указана":v.label):
+        (known(v.brand)?"марка "+v.brand+", модель не указана":"модель не указана");
       const key=JSON.stringify([label,v.year]);map.set(key,(map.get(key)||0)+1);
     }
     details.push(g.category+": "+[...map].sort((a,b)=>a[0].localeCompare(b[0],"ru")).map(([k,n])=>{

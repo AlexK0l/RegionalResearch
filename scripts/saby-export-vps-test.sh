@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--stopped-card-continuation=RUN_STAMP|--operator-large-fleet=RUN_STAMP INN SHA256|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--single-visit-overlap-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--stopped-card-continuation=RUN_STAMP|--operator-large-fleet=RUN_STAMP INN SHA256|--workbook-region=REGION|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--single-visit-overlap-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -29,6 +29,7 @@ STOPPED_CARD=""
 LARGE_FLEET=""
 LARGE_INN=""
 LARGE_SHA=""
+WORKBOOK_REGION=""
 case "$#" in
   1) ;;
   2)
@@ -38,6 +39,7 @@ case "$#" in
       --single-visit-overlap-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; OVERLAP=1; BATCH="${2#--single-visit-overlap-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-size-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; BATCH="${2#--single-visit-size-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-batch=*) PILOT=1; ISOLATED=1; INLINE=1; BATCH="${2#--single-visit-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
+      --workbook-region=*) PILOT=1; WORKBOOK_REGION="${2#--workbook-region=}"; test -n "$WORKBOOK_REGION" ;;
       --stopped-card-continuation=*) PILOT=1; STOPPED_CARD="${2#--stopped-card-continuation=}"; [[ "$STOPPED_CARD" =~ ^[0-9]{9,12}$ ]] ;;
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair=*) PILOT=1; REPAIR="${2#--gap-repair=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
@@ -95,7 +97,10 @@ test -d "$CODE/node_modules"
 STAMP=${BATCH:-$(date +%s)}
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
-if [ -n "$STOPPED_CARD" ]; then
+if [ -n "$WORKBOOK_REGION" ]; then
+  OUT="$RUNROOT/result-workbook-region-$STAMP"
+  test ! -e "$OUT"
+elif [ -n "$STOPPED_CARD" ]; then
   OUT="$RUNROOT/card-continuation-$STOPPED_CARD"
   test ! -e "$OUT"
 elif [ -n "$LARGE_FLEET" ]; then
@@ -174,7 +179,18 @@ check_queue
 PILOT_ARGS=()
 RUNTIME=480
 RUNNER="$CODE/scripts/saby-export-live-smoke.js"
-if [ -n "$STOPPED_CARD" ]; then
+if [ -n "$WORKBOOK_REGION" ]; then
+  RUNNER="$CODE/scripts/saby-workbook-region.js"
+  PILOT_ARGS=(--region="$WORKBOOK_REGION")
+  PREPARED=$(sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --expected-sha="$REV" --out="$OUT" "${PILOT_ARGS[@]}")
+  printf '%s\n' "$PREPARED"
+  SOURCE_SHA=$(printf '%s\n' "$PREPARED" | "$NODE" --input-type=module -e '
+    const s=(await import("node:fs")).readFileSync(0,"utf8").split(/\\r?\\n/).find(l=>l.startsWith("[SABY_WORKBOOK_REGION_PLAN] "));
+    const x=JSON.parse(s.slice(s.indexOf(" ")+1));if(!/^[a-f0-9]{64}$/.test(x.source_sha256))process.exit(2);console.log(x.source_sha256);
+  ')
+  PILOT_ARGS+=(--source-sha256="$SOURCE_SHA")
+  RUNTIME=28800
+elif [ -n "$STOPPED_CARD" ]; then
   RUNNER="$CODE/scripts/saby-stopped-card-continuation.js"
   PILOT_ARGS=(--candidate="$RUNROOT/result-$STOPPED_CARD" --pilot="$RUNROOT/pilot-$STOPPED_CARD.json" --code-root="$APP")
   sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --expected-sha="$REV" --out="$OUT" "${PILOT_ARGS[@]}"
@@ -359,7 +375,7 @@ if ps -u regionalresearch -o comm= | grep -Eq '^[[:space:]]*(node|nodejs|chrome|
 fi
 
 RESOURCE_ARGS=()
-if [ "$OVERLAP" = 1 ] || [ -n "$STOPPED_CARD" ] || [ -n "$LARGE_FLEET" ]; then
+if [ "$OVERLAP" = 1 ] || [ -n "$STOPPED_CARD" ] || [ -n "$LARGE_FLEET" ] || [ -n "$WORKBOOK_REGION" ]; then
   echo "=== OVERLAP RESOURCE PREFLIGHT ==="
   free -m
   df -h "$RUNROOT"

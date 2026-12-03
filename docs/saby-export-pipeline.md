@@ -1702,3 +1702,30 @@ The full-region diagnostic is not enabled in production. Its new
 receipt journal is deliberately fail-closed in the old pilot gate;
 never bypass an unresolved old or new receipt by changing directory
 names or creating another experimental profile.
+
+### Full regional Excel-first execution path and real numeric model codes
+
+Local inspection of the original two XLSX files (not a synthetic
+browser export) exposed a further distinction: the six-bus Arslan
+file contains four PAZ models and two explicitly populated numeric
+model codes 222700 with no make. The old strict card-label validator
+excluded the latter from model coverage. Excel-first preserves them
+as source model codes with make unknown, not guessed model names.
+The 2601-row sample still has 2380 usable source models. A staff
+range is retained as a range; it never becomes a fabricated exact
+employee count. The rounded revenue remains separate.
+
+The new --workbook-region=REGION path uses the existing idle-queue,
+exclusive account, service restoration and resource guard. It
+freezes a saved completed regional result by exact payload SHA,
+runs the whole remaining-work plan rather than a 30-company sample,
+writes private per-owner records and generates the established CRM
+XLSX plus full JSON. It neither writes production SQLite nor repeats
+OpenAI or Stage13. The existing prior-receipt audit is mandatory
+BEFORE service stop or browser login. A complete new journal is
+validated separately; an unknown/incomplete receipt remains locked.
+This is a remaining-gap sweep on a saved result, not a fresh matched
+648-owner baseline. The 7-8h goal has not been measured. No additional
+VPS or Saby request is needed to validate the file structure, and
+the previously supplied manual workbook does not unlock the old
+unacknowledged historical receipt.
