@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
   selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
+  stableSabySerialReadyWindow,selectSabySerialFastReady,
   mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload,classifySabyDownloadFailure} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
@@ -174,4 +175,29 @@ test("durably recorded pending receipt permits one passive read, then only its o
   await assert.rejects(inspectSabyDurablePendingReceipt({...args,read:async()=>projectSabySerialHistory([ready,{...pending,key:"other"}],owner)}),/AMBIGUOUS/);
   clock=1000;
   await assert.rejects(inspectSabyDurablePendingReceipt(args),/RECEIPT_TIMEOUT/);
+});
+
+test("fast READY requires exclusive fresh notice, stable single prepend and exact owner",()=>{
+  const readyRow=(n,matched=false)=>({receipt_key:n.toString(16).padStart(64,"0"),ready:true,pending:false,owner_matched:matched});
+  const before=[1,2,3,4].map(n=>readyRow(n)),known=[...before,readyRow(5)];
+  const fresh=readyRow(9,true),after=[fresh,...before.slice(0,3)];
+  const args={before,known,after,confirmation:structuredClone(after),notice:{state:"pending"}};
+  assert.deepEqual(stableSabySerialReadyWindow([before,before]),before);
+  assert.equal(stableSabySerialReadyWindow([before,[...before].reverse()]),null);
+  assert.equal(selectSabySerialFastReady(args),fresh.receipt_key);
+  assert.equal(selectSabySerialFastReady({...args,notice:{state:"ready",owner_matched:true}}),fresh.receipt_key);
+  const variants=[
+    {before:null},{known:null},{notice:null},{notice:{state:"unknown"}},
+    {notice:{state:"ready",owner_matched:false}},
+    {excludedReceiptKeys:[fresh.receipt_key]},{known:[...known,fresh]},
+    {confirmation:[fresh,...before.slice(0,2),readyRow(5)]},
+    {after:[fresh,readyRow(5),...before.slice(0,2)],confirmation:[fresh,readyRow(5),...before.slice(0,2)]},
+    {after:[...before.slice(0,3),fresh],confirmation:[...before.slice(0,3),fresh]},
+    {after:[{...fresh,owner_matched:false},...before.slice(0,3)]},
+    {confirmation:[fresh,{...before[0],owner_matched:true},...before.slice(1,3)]},
+    {confirmation:[fresh,{...before[0],pending:true,ready:false},...before.slice(1,3)]},
+    {after:[fresh,...before.slice(0,2)],confirmation:[fresh,...before.slice(0,2)]}
+  ];
+  for(const v of variants)assert.equal(selectSabySerialFastReady({...args,...v}),null,JSON.stringify(v));
+  assert.equal(selectSabySerialFastReady({...args,after:[fresh,...before],confirmation:[fresh,...before]}),fresh.receipt_key);
 });

@@ -282,7 +282,9 @@ async function main(){
       excludedReceiptKeys:[...new Set([...(pilot?.excluded_receipt_keys||[]),
         ...(resume?.ledger.items.map(t=>t.receipt_key).filter(Boolean)||[])])],
       openVerifiedCard:openCard,resetCardUi:p=>resetSabyExportCardUi(p,settings),onEvent:log,
-      ...(overlapLookup?{takePrefetchedCard:overlapLookup.take}:{})});
+      ...(overlapLookup?{takePrefetchedCard:overlapLookup.take,
+        persistReceiptIntent:(t,proof)=>atomicJson(dest,"receipt-intent-"+t.id+".json",proof,{exclusive:true}),
+        persistFastReadyProof:(t,proof)=>atomicJson(dest,"receipt-fast-ready-"+t.id+".json",proof,{exclusive:true})}: {})});
     let attemptedCompanies=0;
     try{return await runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
       ...(overlapLookup?{afterSubmitted:overlapLookup.start}:{}),

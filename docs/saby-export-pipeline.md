@@ -1489,3 +1489,39 @@ acceptance, allow the full existing owner-scoped contact disclosure
 when the workbook requires cross-checking, not just the previously
 visible fields. This is intended to address lost fresh baseline
 contacts and must be measured, not presumed.
+
+### Interrupted overlap run 1796277846 (December 3)
+
+The actual 8da5f1a run stopped after 673160 ms: eight parsed
+workbooks and five explicit company reviews, ninth submission for
+1607000388 uncertain, sixteen untouched owners. The production service
+was restored at fcc849f. Five prefetched cards were handed off with
+zero recorded wait; three prefetches ended in company review. Across
+the eight accepted workbooks prepare took 83148 ms and generation
+73870 ms (19.627 s per export together); downloads 16835 ms and
+same-visit repair 246507 ms. Six positive complete fleet observations
+came from the card reader, none from a promoted XLSX index. The final
+13 phones and 10 emails equal the workbook contact counts in this
+partial run. No known prior Saby contacts lost in those eight;
+a matched 187 baseline was never run. No full regional or quality
+acceptance, and no evidence that simply exporting every company
+meets the original 7-8 hour to 42-96 minute objective.
+
+For the ninth owner the first hydrated history showed 20 READY
+rows, one owner match and 19 overlapping old keys. The strict
+pending-only receipt path then timed out. This is consistent with
+generation finishing before the pending row was observed, not proof
+of that request's exact key. Do not reclassify this old unknown-key
+ticket or repeat Save. The original journal remains locked.
+
+For future explicitly isolated overlap runs only, retain two stable
+ordered settled history windows, persist the exact hashed baseline
+under the reserved ticket BEFORE Save, and accept a fast READY only
+with a positively new pending notice or exact-owner READY notice,
+a unique new exact-owner first row, unchanged ordered old prefix
+(at least three old keys), no pending or additional new rows, no
+excluded key, and three successive matching READY observations with
+a fresh card guard. Persist the proof before returning SUBMITTED;
+the existing durable submitted/ready/download/workbook gates remain.
+No unbaselined fast READY, unknown notice, same-name-only proof,
+automatic repeat, or retroactive claim from the interrupted run.

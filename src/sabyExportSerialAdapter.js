@@ -82,6 +82,38 @@ export function selectSabySerialPending(before,after,{allowNoBaseline=false,excl
     pending[0].receipt_key:null;
 }
 
+// An export can finish before the first hydrated history read. Do not
+// infer its receipt from a filename or a lone unfamiliar READY row.
+// The previous settled ordered window and exclusive one-Save session
+// must establish exactly one prepend, with at least three unchanged
+// older keys, followed by two identical positive READY observations.
+const validReadyWindow=rows=>Array.isArray(rows)&&rows.length>=3&&rows.length<=250&&
+  rows.every(r=>r?.ready===true&&r.pending===false&&/^[a-f0-9]{64}$/.test(r.receipt_key||""))&&
+  new Set(rows.map(r=>r.receipt_key)).size===rows.length;
+const sameWindow=(a,b)=>a.length===b.length&&a.every((r,i)=>r.receipt_key===b[i].receipt_key);
+export function stableSabySerialReadyWindow(snapshots){
+  if(!Array.isArray(snapshots)||snapshots.length<2)return null;
+  const [a,b]=snapshots.slice(-2);
+  return validReadyWindow(a)&&validReadyWindow(b)&&sameWindow(a,b)?
+    b.map(r=>({...r,owner_matched:false})):null;
+}
+export function selectSabySerialFastReady({before,known,after,confirmation,notice,excludedReceiptKeys=[]}={}){
+  if(!validReadyWindow(before)||!validReadyWindow(after)||!validReadyWindow(confirmation)||
+    !sameWindow(after,confirmation)||!Array.isArray(known)||known.length<before.length||known.length>1000||
+    known.some(r=>r.ready!==true||r.pending!==false||!/^[a-f0-9]{64}$/.test(r.receipt_key||""))||
+    new Set(known.map(r=>r.receipt_key)).size!==known.length||
+    !Array.isArray(excludedReceiptKeys)||excludedReceiptKeys.some(k=>!/^[a-f0-9]{64}$/.test(k||""))||
+    !(notice?.state==="pending"||notice?.state==="ready"&&notice.owner_matched===true))return null;
+  const keys=new Set(known.map(r=>r.receipt_key)),candidate=after[0].receipt_key;
+  const tail=after.slice(1);
+  if(!before.every(r=>keys.has(r.receipt_key))||keys.has(candidate)||excludedReceiptKeys.includes(candidate)||
+    after[0].owner_matched!==true||confirmation[0].owner_matched!==true||
+    after.filter(r=>r.owner_matched===true).length!==1||confirmation.filter(r=>r.owner_matched===true).length!==1||
+    tail.length<3||![before.length,before.length+1].includes(after.length)||
+    tail.some((r,i)=>r.receipt_key!==before[i]?.receipt_key||!keys.has(r.receipt_key)))return null;
+  return candidate;
+}
+
 export function inspectSabySerialReady(rows,key){
   if(!Array.isArray(rows))return "ambiguous";
   const matches=rows.filter(r=>r.receipt_key===key);
@@ -289,7 +321,8 @@ export function canRecoverSabyDownload(ticket){
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
-  resetCardUi=null,retainCompletedCard=false,observePending=null,durablePending=false,takePrefetchedCard=null,onEvent=()=>{}}={}){
+  resetCardUi=null,retainCompletedCard=false,observePending=null,durablePending=false,takePrefetchedCard=null,
+  persistReceiptIntent=null,persistFastReadyProof=null,onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
@@ -297,28 +330,37 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     (resetCardUi===null||typeof resetCardUi==="function")&&typeof retainCompletedCard==="boolean"&&
     (observePending===null||retainCompletedCard&&typeof observePending==="function")&&
     typeof durablePending==="boolean"&&(!durablePending||retainCompletedCard)&&
-    (takePrefetchedCard===null||durablePending&&retainCompletedCard&&typeof takePrefetchedCard==="function"),"CONFIG");
+    (takePrefetchedCard===null||durablePending&&retainCompletedCard&&typeof takePrefetchedCard==="function")&&
+    (persistReceiptIntent===null&&persistFastReadyProof===null||durablePending&&
+      typeof persistReceiptIntent==="function"&&typeof persistFastReadyProof==="function"),"CONFIG");
   const browserContext=takePrefetchedCard?page.context():null;
   const excludedKeys=[...new Set(excludedReceiptKeys)];
-  let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false,completedCard=null;
+  let card=null,prepared=null,active=null,lastHistory=null,lastWindow=null,first=true,poisoned=false,completedCard=null;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
   const origin=()=>need(isSabyProfileUrl(page.url()),"ORIGIN");
   // Detect even an unfamiliar matching notification without title; the
   // exact observed header is required for interaction, not detection.
   const toasts=()=>visible(page.locator(UI.toast).filter({has:page.locator(".controls-Header__caption").filter({hasText:/^\s*Выгрузка: Экспорт сведений по контрагенту\s*$/u})}));
   const histories=()=>visible(page.locator(UI.history));
-  const noticeEvidence=async()=>{
-    return toasts().evaluateAll((els,header)=>{
+  const noticeEvidence=async(owner=null)=>{
+    const observations=await toasts().evaluateAll((els,header)=>{
       const show=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);
         return r.width>0&&r.height>0&&s.display!=="none"&&!["hidden","collapse"].includes(s.visibility)&&s.opacity!=="0";};
       const text=e=>String(e?.textContent||"").replace(/\s+/gu," ").trim();
-      return els.map(el=>({
+      return els.map(el=>{
+        const reports=[...el.querySelectorAll("span,div")].filter(e=>show(e)&&
+          /^Сформирована печатная форма /u.test(text(e))&&/Сведения по контрагенту/u.test(text(e)))
+          .map(text).sort((a,b)=>a.length-b.length);
+        return {
+        report:reports[0]||"",
         header_count:[...el.querySelectorAll(header)].filter(e=>show(e)&&text(e)==="Выгрузка: Экспорт сведений по контрагенту").length,
         success:el.classList.contains("controls-Notification__success"),
         secondary:el.classList.contains("controls-Notification__secondary"),
-        ready_message:[...el.querySelectorAll("span,div")].some(e=>show(e)&&/^Сформирована печатная форма /u.test(text(e))&&/Сведения по контрагенту/u.test(text(e)))
-      }));
+        ready_message:reports.length>0
+      };});
     },HEADER);
+    // Raw document text never leaves this local adapter or reaches logs.
+    return observations.map(({report,...e})=>({...e,owner_matched:!!owner&&matchSabyExportDocumentOwner(report,owner)}));
   };
   const captureAndCloseHistory=async(owner,onDiagnostic,completedKey=null)=>{
     origin();
@@ -327,12 +369,13 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     lastHistory=await collectSabySerialBaseline({
       previous,timeout:Math.min(receiptTimeout,20000),onDiagnostic,
       read:async()=>{origin();const entries=(await readHistory(page,owner,uiTimeout)).entries;
-        if(completedKey)snapshots.push(entries);return entries;}
+        snapshots.push(entries);if(snapshots.length>2)snapshots.shift();return entries;}
     });
     const close=await one(history.locator(HISTORY_CLOSE),"HISTORY_CLOSE",uiTimeout);
     origin();await close.click({timeout:uiTimeout});
     await histories().waitFor({state:"hidden",timeout:uiTimeout});
     origin();need(await histories().count()===0,"HISTORY_NOT_CLOSED");
+    lastWindow=stableSabySerialReadyWindow(snapshots);
     onDiagnostic({stage:"baseline_history_closed",known_exports:lastHistory.length});
     return Boolean(completedKey&&canReuseSabyCompletedHistory(previous,snapshots,completedKey));
   };
@@ -526,6 +569,15 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(dialog)),request),"SELECTION_CHANGED");
       await guard();
       need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
+      // Persist the precise pre-click history evidence before Save. The
+      // earlier failed run never had this sidecar and cannot be upgraded
+      // retrospectively to an acknowledged receipt.
+      const before=lastWindow?structuredClone(lastWindow):null,known=lastHistory?structuredClone(lastHistory):null;
+      const intent=persistReceiptIntent?{version:1,ticket_id:ticket.id,inn:ticket.owner.inn,
+        created_at:ticket.created_at,before,known,excluded_receipt_keys:[...excludedKeys]}:null;
+      if(intent){await persistReceiptIntent(ticket,intent);await guard();
+        need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
+        need(sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(dialog)),request),"SELECTION_CHANGED");}
       poisoned=true;prepared=null;
       const started=performance.now();
       const diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
@@ -534,11 +586,14 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       diag("save_click_returned");
       const toast=await one(toasts(),"NEW_NOTIFICATION",uiTimeout);
       const header=await one(toast.locator(HEADER),"NOTIFICATION_HEADER",uiTimeout);
+      const observedNotices=persistFastReadyProof?await noticeEvidence(ticket.owner):[];
+      const notice=observedNotices.length===1?{state:classifySabyExportNotice(observedNotices[0]),
+        owner_matched:observedNotices[0].owner_matched}:null;
       diag("new_notification_seen");
       origin();await header.click({timeout:uiTimeout});
       diag("new_history_open_requested");
       const until=Date.now()+receiptTimeout,monotonicDeadline=started+receiptTimeout;
-      let key=null,lastState="";
+      let key=null,lastState="",readyWindow=null;
       while(Date.now()<until){
         origin();
         const {entries}=await readHistory(page,ticket.owner,uiTimeout);
@@ -576,8 +631,32 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
               diag("pending_finance_read",{observed,read_ms:Math.round(performance.now()-began)});
             }
           }
-          // An already-ready unknown row is never accepted as a fresh receipt.
-          // Wait for grid hydration only; do not send another Save.
+          // If the pending transition was too brief, require the much
+          // stronger ordered-window proof. A failed proof does not
+          // extend the deadline, authorize another click, or select a
+          // different existing same-company file.
+          if(!key&&persistFastReadyProof){
+            const candidate=readyWindow&&selectSabySerialFastReady({
+              before,known,after:readyWindow,confirmation:entries,notice,excludedReceiptKeys:excludedKeys});
+            if(candidate){
+              await guard();
+              const confirmed=(await readHistory(page,ticket.owner,uiTimeout)).entries;
+              need(selectSabySerialFastReady({before,known,after:entries,confirmation:confirmed,
+                notice,excludedReceiptKeys:excludedKeys})===candidate,"FAST_READY_CHANGED");
+              need(performance.now()<monotonicDeadline,"RECEIPT_TIMEOUT");
+              await persistFastReadyProof(ticket,{version:1,ticket_id:ticket.id,inn:ticket.owner.inn,
+                receipt_key:candidate,notice,first:readyWindow,second:entries,confirmed});
+              active={id:ticket.id,key:candidate,owner:structuredClone(ticket.owner)};
+              lastHistory=mergeSabySerialBaseline(known,confirmed);first=false;poisoned=false;
+              excludedKeys.push(candidate);
+              diag("fast_ready_receipt_verified",{stable_windows:3});
+              emit("save_to_ready",started);
+              return {status:"submitted",receipt_key:candidate,selected_request:structuredClone(request)};
+            }
+            // Only consecutive positive windows may be used. Do not
+            // bridge an empty/remounted or pending history snapshot.
+            readyWindow=validReadyWindow(entries)?structuredClone(entries):null;
+          }
         }else{
           const state=inspectSabySerialReady(entries,key);
           need(state!=="ambiguous","RECEIPT_OR_OWNER_AMBIGUOUS");
