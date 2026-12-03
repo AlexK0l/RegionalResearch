@@ -79,7 +79,7 @@ test("loopback server serves only synthetic XLSX and its fixed test page",async(
 test("preflight setup failure cannot authorize Saby transfer",async()=>{
   const events=[];
   const result=await runSabyTransferPreflight({newPage:async()=>{throw Error("private");}},{onDiagnostic:e=>events.push(e)});
-  assert.deepEqual(result,{http:false,blob:false,ok:false});
+  assert.deepEqual(result,{http:false,blob:false,context_alive:true,ok:false});
   assert.ok(events.some(e=>e.phase==="new_page"&&e.status==="failed"));
   assert.equal(events.filter(e=>e.stage==="download_preflight"&&e.status==="failed").length,2);
   assert.ok(!JSON.stringify(events).includes("private"));
@@ -126,4 +126,15 @@ test("HTTP attachment and Blob preflight are attempted on independent pages",asy
   assert.equal(result.ok,false);assert.equal(opened,2);assert.equal(closed,2);
   assert.deepEqual(events.filter(e=>e.stage==="download_preflight").map(e=>e.mode),["http","blob"]);
   assert.ok(!JSON.stringify(events).includes("private"));
+});
+
+test("closed context stops the local preflight before another page",async()=>{
+  const browser=new EventEmitter(),context=new EventEmitter(),events=[];
+  let connected=true,opens=0;
+  browser.isConnected=()=>connected;context.browser=()=>browser;
+  context.newPage=async()=>{opens++;connected=false;context.emit("close");browser.emit("disconnected");
+    throw Error("Target page, context or browser has been closed");};
+  const result=await runSabyTransferPreflight(context,{onDiagnostic:e=>events.push(e)});
+  assert.equal(opens,1);assert.deepEqual(result,{http:false,blob:false,context_alive:false,ok:false});
+  assert.ok(events.some(e=>e.stage==="download_preflight_aborted"&&e.mode==="blob"));
 });

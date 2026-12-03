@@ -267,6 +267,10 @@ export async function runSabyTransferPreflight(context,{timeout=12000,onDiagnost
     // Independent pages: an HTTP attachment may initiate a navigation
     // or close its source page. That must not contaminate the Blob test.
     for(const mode of ["http","blob"]){
+      const current=life.snapshot();
+      if(current.context_closed||current.browser_disconnected||current.browser_connected===false){
+        onDiagnostic({stage:"download_preflight_aborted",mode,reason:"target_closed",...current});break;
+      }
       let download,page,network,phase="new_page",completed=false;
       const started=Date.now();
       try{

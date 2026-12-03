@@ -17,7 +17,7 @@ import {readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {openSabyExportCard,readSabyExportFirstEvidence,collectSabySectionsOnExportCard,
   collectSabySections,SabyReview,resetSabyExportCardUi} from "./sabyBrowser.js";
 import {sabyProfileSessionReady} from "./sabyAuth.js";
-import {runSabyTransferPreflight} from "./sabyExportTransferDiagnostics.js";
+import {runSabyTransferPreflight,safeSabyTransferException} from "./sabyExportTransferDiagnostics.js";
 import {trackSabySessionSockets} from "./sabySearchTransport.js";
 import {isMemoryPause,readMemoryHeadroom,memoryGuardSettings} from "./memoryAdmission.js";
 import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
@@ -121,14 +121,15 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const errorOf=async(error,x)=>{
     if(isMemoryPause(error)||signal?.aborted||error?.message==="JOB_CANCELLED"||isSabyBrowserSessionLost(error))throw error;
+    // Storage/programming failures retain priority over session loss.
+    if(/^SABY_(?:STAGE12_EXPORT_STORE|EXPORT_QUEUE)_/.test(error?.message||"")||["EIO","ENOSPC","EROFS","EACCES","EEXIST"].includes(error?.code))throw error;
+    const reason=safeSabyTransferException(error);
+    if(["target_closed","page_crashed"].includes(reason))throw new SabyBrowserSessionLost(reason);
     // Even when a collector wrapped a Playwright error as a company
     // review, the positively closed target must not consume an attempt.
     requireSabyBrowserSession(lanes[x?.lane??0]?.page??page,context);
     requireSabyBrowserSession(page,context);
     if(error instanceof SabyReview)return error;
-    // Journal errors are storage failures: do not convert them into a
-    // consumed task or a reconnect loop.
-    if(/^SABY_(?:STAGE12_EXPORT_STORE|EXPORT_QUEUE)_/.test(error?.message||"")||["EIO","ENOSPC","EROFS","EACCES","EEXIST"].includes(error?.code))throw error;
     return new SabyReview("Saby: XLSX pipeline deferred",{scope:"systemic",code:"export_pipeline_deferred"});
   };
   const fallbackOnCard=async(task,lane,error,prepared)=>{
