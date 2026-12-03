@@ -1536,3 +1536,35 @@ with the historical receipt or accept it as an automated benchmark.
 The ordinary completed-run gate still rejects the old unresolved
 submission. New fast-ready sidecars are checked in journal replay;
 an orphan, conflicting owner/key, or nonreproducible proof is rejected.
+
+### No-new-export completion of the stopped overlap cohort
+
+The operator provided an exact-INN/KPP workbook for the unresolved
+owner; without the historical fresh receipt key it is independent
+operator evidence only. Do not copy the workbook into Git, associate
+it with the unknown ticket, or release the original receipt guard.
+The new stopped-card-continuation mode validates the frozen original
+journal and retains the eight parsed rows and five local reviews.
+It reads only the unresolved owner and untouched suffix (17 owners)
+through normal verified cards, with one next-owner lookup in a spare
+page during the current section read. No export adapter, Save or
+download is reachable. It uses exact historical navigation hints
+only, rechecks actual page/INN/name/KPP at handoff, applies the
+configured pacing and memory limits, and never retries a failed
+speculative lookup. If the read-only continuation completes, it runs
+the exact 187 baseline on the original 30 owners. Both profiles are
+separate and the same frozen order is retained. The original hashes
+must remain unchanged. The result is a mixed-route quality diagnostic
+and a suffix-only elapsed comparison, not uninterrupted acceptance
+or a measured regional speedup. It is intentionally impossible to
+promote the unknown Save from this mode.
+
+The original 648-company objective cannot be met by the previous
+serial all-owner export path alone: the eight completed overlap
+exports spent 157018 ms in prepare/generation, already 19.6 s per
+export before reading sections or searching cards. Retain Excel for
+selective future use where independent live evidence warrants it,
+rather than require an export for every company. Use the same
+operator wrapper and one --stopped-card-continuation=1796277846
+invocation to exercise the optimized card route and compare the
+existing mixed cohort without generating another workbook.

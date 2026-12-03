@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--single-visit-overlap-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--stopped-card-continuation=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--single-visit-overlap-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -25,6 +25,7 @@ HANDOFF=0
 INLINE=0
 SIZED=0
 OVERLAP=0
+STOPPED_CARD=""
 case "$#" in
   1) ;;
   2)
@@ -34,6 +35,7 @@ case "$#" in
       --single-visit-overlap-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; OVERLAP=1; BATCH="${2#--single-visit-overlap-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-size-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; BATCH="${2#--single-visit-size-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-batch=*) PILOT=1; ISOLATED=1; INLINE=1; BATCH="${2#--single-visit-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
+      --stopped-card-continuation=*) PILOT=1; STOPPED_CARD="${2#--stopped-card-continuation=}"; [[ "$STOPPED_CARD" =~ ^[0-9]{9,12}$ ]] ;;
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair=*) PILOT=1; REPAIR="${2#--gap-repair=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
       --gap-repair-owner=*) PILOT=1; HANDOFF=1; REPAIR="${2#--gap-repair-owner=}"; [[ "$REPAIR" =~ ^[0-9]{9,12}$ ]] ;;
@@ -83,7 +85,10 @@ test -d "$CODE/node_modules"
 STAMP=${BATCH:-$(date +%s)}
 OUT="$RUNROOT/result-$STAMP"
 UNIT="regionalresearch-saby-export-$STAMP"
-if [ -n "$REPAIR" ]; then
+if [ -n "$STOPPED_CARD" ]; then
+  OUT="$RUNROOT/card-continuation-$STOPPED_CARD"
+  test ! -e "$OUT"
+elif [ -n "$REPAIR" ]; then
   if [ "$HANDOFF" = 1 ]; then OUT="$RUNROOT/repair-owner-$REPAIR"; else OUT="$RUNROOT/repair-$REPAIR"; fi
   test ! -e "$OUT"
 elif [ -n "$BASELINE" ]; then
@@ -156,7 +161,12 @@ check_queue
 PILOT_ARGS=()
 RUNTIME=480
 RUNNER="$CODE/scripts/saby-export-live-smoke.js"
-if [ -n "$REPAIR" ]; then
+if [ -n "$STOPPED_CARD" ]; then
+  RUNNER="$CODE/scripts/saby-stopped-card-continuation.js"
+  PILOT_ARGS=(--candidate="$RUNROOT/result-$STOPPED_CARD" --pilot="$RUNROOT/pilot-$STOPPED_CARD.json" --code-root="$APP")
+  sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --expected-sha="$REV" --out="$OUT" "${PILOT_ARGS[@]}"
+  RUNTIME=7200
+elif [ -n "$REPAIR" ]; then
   RUNNER="$CODE/scripts/saby-export-benchmark.js"
   PILOT_ARGS=(--repair-gaps --candidate="$RUNROOT/result-$REPAIR" --pilot="$RUNROOT/pilot-$REPAIR.json" --code-root="$APP")
   if [ "$HANDOFF" = 1 ]; then PILOT_ARGS+=(--repair-owner-handoff); fi
@@ -331,7 +341,7 @@ if ps -u regionalresearch -o comm= | grep -Eq '^[[:space:]]*(node|nodejs|chrome|
 fi
 
 RESOURCE_ARGS=()
-if [ "$OVERLAP" = 1 ]; then
+if [ "$OVERLAP" = 1 ] || [ -n "$STOPPED_CARD" ]; then
   echo "=== OVERLAP RESOURCE PREFLIGHT ==="
   free -m
   df -h "$RUNROOT"
