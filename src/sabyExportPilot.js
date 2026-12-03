@@ -8,6 +8,7 @@ import {sabyInn,sabyNameMatches,sabyStoredSectionCoverage,sabyStoredVehicleFleet
 import {parsePhoneEntries} from "./phoneExport.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
+import {buildSabyRegionalPhoneClaims,validateSabyRegionalPhonePlan} from "./sabyRegionalPhoneClaims.js";
 
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 const hash=x=>createHash("sha256").update(String(x)).digest("hex");
@@ -67,6 +68,7 @@ export function buildSabyExportPilot(cp,{sourceId,excluded=[],excludedReceiptKey
   need(selected.length>=2,"INSUFFICIENT_NEW_COMPANIES");
   const cohort=validateFleetCohort({...base,selected});
   return validateSabyExportPilot({version:1,cohort,
+    regional_phone_claims:buildSabyRegionalPhoneClaims(cp.final_result),
     ...(excludedReceiptKeys.length?{excluded_receipt_keys:distinct(excludedReceiptKeys)}:{}),
     references:selected.map(e=>{
     const inn=sabyInn(e.row["ИНН"]);
@@ -98,6 +100,7 @@ export function validateSabyExportPilot(p){
       need(e.size_count===count&&e.size_basis===basis,"SIZE_REFERENCE");
     }
   }
+  if(p.regional_phone_claims!==undefined)validateSabyRegionalPhonePlan(p.regional_phone_claims,c.selected);
   return p;
 }
 // Bind live supplements to the fresh exact owner and submission ticket.

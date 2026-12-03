@@ -2,6 +2,7 @@
 // unaugmented workbook and never historical-only contact hashes.
 import {compareSabyExportAcceptance} from "./sabyExportAcceptance.js";
 import {summarizeSabySizePerformance} from "./sabyExportSizePilot.js";
+import {compareSabyRegionalPhoneClaims} from "./sabyRegionalPhoneClaims.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_INLINE_ACCEPTANCE_"+c);};
 const critical=new Set(["card_identity_conflict","fresh_revenue_conflict","fresh_employees_conflict",
   "export_employee_conflict","fresh_fleet_conflict","export_total_conflict",
@@ -50,12 +51,17 @@ export function compareSabySingleVisitAcceptance({journal,baseline,candidates,ba
     deferred:journal.deferred,candidates});
   const c=compareSabyExportAcceptance({ids,baseline,candidate:final,baselineMs,candidateMs:r.wall_ms,
     baselineComplete,candidateComplete:true,singleVisit:true});
+  const regional=journal.pilot?.regional_phone_claims?compareSabyRegionalPhoneClaims({
+    index:journal.pilot.regional_phone_claims,selected:journal.pilot.cohort.selected,baseline,candidate:final}):null;
   return {...c,scope:"matched_187_full_card_vs_single_visit_gaps_v2",
+    ...(regional?{regional_phone_qa:regional,quality_pass:c.quality_pass&&regional.gate_pass,
+      acceptance_pass:c.acceptance_pass&&regional.gate_pass}:{}),
+    ...(journal.run.lookup_overlap?{lookup_overlap:journal.run.lookup_overlap}:{}),
     candidate_sources:{parsed:r.inline_repair.parsed_exports,rejected:r.inline_repair.rejected_exports,
       deferred:r.inline_repair.deferred_companies,card_only:final.filter(x=>x.file_source==="card_only").length},
     candidate_fresh_phone_companies:final.filter(x=>x.status==="verified"&&x.phones.length>0).length,
     baseline_fresh_phone_companies:baseline.filter(x=>x.status==="verified"&&x.phones.length>0).length,
-    ...(journal.pilot?.cohort.size_policy==="known_fleet_size_strata_v1"?{
+    ...(journal.pilot?.cohort.size_policy==="known_fleet_size_strata_v1"&&!journal.run.lookup_overlap?{
       size_performance:summarizeSabySizePerformance({journal,baseline,candidate:final,comparison:c})
     }:{})};
 }

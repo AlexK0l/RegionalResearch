@@ -11,7 +11,7 @@ BASE=fcc849f05bfc4089fcdd4775ff34dd72041269e0
 REV="${1:-}"
 
 if [ "$REV" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--pilot|--resume-pilot=RUN_STAMP|--resume-pilot-clean=RUN_STAMP|--resume-pilot-file=RUN_STAMP SHA256|--pilot-batch=RUN_STAMP|--benchmark-base=RUN_STAMP|--gap-repair=RUN_STAMP|--gap-repair-owner=RUN_STAMP|--single-visit-batch=RUN_STAMP|--single-visit-size-batch=RUN_STAMP|--single-visit-overlap-batch=RUN_STAMP|--resume-single-visit=RUN_STAMP]"
   exit 0
 fi
 PILOT=0
@@ -24,12 +24,14 @@ REPAIR=""
 HANDOFF=0
 INLINE=0
 SIZED=0
+OVERLAP=0
 case "$#" in
   1) ;;
   2)
     case "$2" in
       --pilot) PILOT=1 ;;
       --pilot-batch=*) PILOT=1; ISOLATED=1; BATCH="${2#--pilot-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
+      --single-visit-overlap-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; OVERLAP=1; BATCH="${2#--single-visit-overlap-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-size-batch=*) PILOT=1; ISOLATED=1; INLINE=1; SIZED=1; BATCH="${2#--single-visit-size-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --single-visit-batch=*) PILOT=1; ISOLATED=1; INLINE=1; BATCH="${2#--single-visit-batch=}"; [[ "$BATCH" =~ ^[0-9]{9,12}$ ]] ;;
       --benchmark-base=*) PILOT=1; BASELINE="${2#--benchmark-base=}"; [[ "$BASELINE" =~ ^[0-9]{9,12}$ ]] ;;
@@ -257,6 +259,7 @@ JS
   if [ -n "$BATCH" ]; then
     PILOT_ARGS+=(--isolated-profile)
     if [ "$INLINE" = 1 ]; then PILOT_ARGS+=(--single-visit-gaps); fi
+    if [ "$OVERLAP" = 1 ]; then PILOT_ARGS+=(--overlap-lookup); fi
     RUNTIME=5400
   fi
 fi

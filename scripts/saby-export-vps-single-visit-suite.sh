@@ -4,14 +4,16 @@
 set -Eeuo pipefail
 umask 077
 if [ "$#" = 1 ] && [ "$1" = "--help" ]; then
-  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--optimized]"
+  echo "Usage (root, idle queue, exclusive Saby account): bash $0 <exact tested git SHA> [--optimized|--overlap]"
   echo "Fixed 30-company single-visit export then matched 187 baseline; no deployment."
   echo "--optimized: new fixed size-balanced cohort; first validate historical replay without new exports."
+  echo "--overlap: new fixed size-balanced cohort, two-page read-only lookahead; one receipt at a time."
   exit 0
 fi
-test "$#" = 1 || { test "$#" = 2 && test "$2" = "--optimized"; }
+test "$#" = 1 || { test "$#" = 2 && { test "$2" = "--optimized" || test "$2" = "--overlap"; }; }
 OPTIMIZED=0
-if [ "$#" = 2 ]; then OPTIMIZED=1; fi
+OVERLAP=0
+if [ "$#" = 2 ]; then OPTIMIZED=1; if [ "$2" = "--overlap" ]; then OVERLAP=1; fi; fi
 REV="$1"
 [[ "$REV" =~ ^[a-f0-9]{40}$ ]]
 test "$(id -u)" = 0
@@ -56,6 +58,10 @@ if [ "$OPTIMIZED" = 1 ]; then
   sudo -u regionalresearch "$NODE" "$CODE/scripts/saby-export-replay-audit.js" --runroot="$RUNROOT" --stamp="$OLD_STAMP"
   MARKER="$RUNROOT/suite-single-visit-size-v1.stamp"
   BATCH_MODE=--single-visit-size-batch
+  if [ "$OVERLAP" = 1 ]; then
+    MARKER="$RUNROOT/suite-single-visit-overlap-v1.stamp"
+    BATCH_MODE=--single-visit-overlap-batch
+  fi
 fi
 if [ ! -e "$MARKER" ]; then
   sudo -u regionalresearch "$NODE" --input-type=module - "$CODE" "$RUNROOT" <<'JS'

@@ -17,6 +17,7 @@ import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 import {materializeSabyExportRecord,auditSabyExportRowApplication} from "../src/sabyExportRecord.js";
 import {parsePhoneEntries as parseShadowPhones} from "../src/phoneExport.js";
+import {readSabyRegionalPhoneClaims,addFrozenSabyPhoneCompetitors} from "../src/sabyRegionalPhoneClaims.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 import {prepareSabyIsolatedExportSession} from "../src/sabyExportIsolatedSession.js";
@@ -119,6 +120,7 @@ async function main(){
   const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
+  const regionalClaims=pilot?.regional_phone_claims?readSabyRegionalPhoneClaims(pilot.regional_phone_claims):null;
   const supplements=new Map(),pendingFinance=new Map();
   const extended=pilot?.references.length===30;
   need(!inline||extended,"INLINE_PLAN");
@@ -232,8 +234,8 @@ async function main(){
         const event=e=>log({...e,inn:r.inn});
         let card=prefetchedCard;
         if(card){
-          need(card.owner.inn===r.inn&&cardPage.url()===card.owner.source_url&&await card.verifyOwner()===true,
-            "OWNER_CHANGED");
+          if(card.owner.inn!==r.inn||cardPage.url()!==card.owner.source_url||await card.verifyOwner()!==true)
+            throw Error("SABY_EXPORT_OWNER_CHANGED");
           // Refresh the timestamp only after the actual current owner proof.
           card.owner.verified_at=new Date().toISOString();
         }else card=await openSabyExportCard(cardPage,r,collectionSettings,pilot?{sourceRow,onEvent:event}:{});
@@ -343,7 +345,8 @@ async function main(){
           }
           const materialized=materializeSabyExportRecord({ticket,evidence,reference,row:sourceRow,planSha:pilotSha,
             entry,observation:o,cardRecord});
-          log({stage:"shadow_row_application",inn,...auditSabyExportRowApplication({
+          addFrozenSabyPhoneCompetitors(owners,regionalClaims,sourceRow,materialized);
+          log({stage:"shadow_row_application",regional_phone_claims:Boolean(regionalClaims),inn,...auditSabyExportRowApplication({
             record:materialized,row:sourceRow,phoneOwners:owners,transport:true})});
         }catch(error){
           log({stage:"shadow_row_application",inn,status:"review",

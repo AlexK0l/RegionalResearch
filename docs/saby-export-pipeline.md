@@ -1431,3 +1431,29 @@ routing replay omits that estimate while aggregate wall and strict
 matched quality checks remain applicable. Live validation is still
 required for browser focus, cross-tab notification behavior, account
 limits, RAM and elapsed improvement; no production enablement.
+
+### Full-region phone ownership gate and one-command overlap acceptance
+
+New pilot plans freeze a hash-only contact-claim index from all three
+commercial sheets, including visible contacts and existing trusted Saby
+contacts outside the selected cohort. Invalid or duplicate-INN rows are
+distinct unresolved claimants. The isolated materializer's shadow merge
+now checks all frozen regional claimants. The paired acceptance also
+checks all fresh candidate owners simultaneously, so a phone claimed
+by two new owners cannot win merely because one was visited first.
+Uncontested does NOT establish independent ownership; conflicts remain
+review, not automatically reassigned. The new gate disallows lost
+uncontested baseline phones/first-phone coverage and increased
+conflicting assignments. Historical plans without the index keep their
+original comparison semantics. The overlap mode cannot produce valid
+disjoint size timings; both the matched acceptance and routing audit
+omit them, not invent timings.
+
+Use the existing exclusive VPS suite with --overlap to run a fresh
+fixed size-stratified cohort, the full offline regression suite and
+the matched 187 baseline in one invocation. A separate immutable
+marker prevents recycling the older completed cohort. Production
+is restarted by the existing guarded wrapper. This test remains an
+architecture capability and matched quality test, not a 648-owner
+regional speed acceptance. Do not spend hundreds of exports before
+proving the cross-tab ordinary UI is safe and actually faster.

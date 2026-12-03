@@ -9,7 +9,7 @@ export function createSabyLookupOverlap({initialPage,openPage,lookup,delayMs=150
   need(initialPage&&typeof openPage==="function"&&typeof lookup==="function"&&typeof wait==="function"&&
     typeof onEvent==="function"&&Number.isInteger(delayMs)&&delayMs>=250&&delayMs<=30000,"CONFIG");
   let active=initialPage,spare=null,pending=null,closed=false;
-  const seen=new Set(),emit=(stage,inn,fields={})=>onEvent({stage,inn,...fields});
+  const seen=new Set(),emit=(stage,inn,fields={})=>{try{onEvent({stage,inn,...fields});}catch{/* diagnostics only */}};
   function start(ticket,next){
     need(!closed&&!pending&&ticket?.state==="submitted"&&/^[a-f0-9]{64}$/.test(ticket.receipt_key||"")&&
       /^\d{10}$/.test(ticket.owner?.inn||"")&&!seen.has(ticket.receipt_key),"DURABLE_RECEIPT");
