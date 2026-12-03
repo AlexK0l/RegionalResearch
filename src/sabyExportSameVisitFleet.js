@@ -242,6 +242,19 @@ export function inspectSabyIndependentCategories({ticket,evidence,reference,summ
     ticket.selected_request?.fleet_unavailable===true||c.fleet?.full_inventory===true||
     reference?.inn!==owner.inn||!Array.isArray(reference.fleet?.groups)||!reference.trucks)
     return result("owner_or_ticket_invalid");
+  return inspectSabyIndexedWorkbookCategories({fleet:f,exportedRows:c.exported_rows,
+    livePositiveTotal:c.live_positive_total,reference,summary});
+}
+
+// Shared, PURE candidate inspection. No receipt, timestamp, or
+// permission to skip is established by this function. Automated
+// callers above still need the existing exact durable ticket and live
+// owner proof; operator diagnostics use their own separate proof.
+export function inspectSabyIndexedWorkbookCategories({fleet:f,exportedRows,livePositiveTotal,reference,summary}={}){
+  const c={exported_rows:exportedRows,live_positive_total:livePositiveTotal};
+  const result=(reason,plan=null,categories=[])=>({reason,plan,categories});
+  if(!reference||!Array.isArray(reference.fleet?.groups)||!reference.trucks)
+    return result("reference_invalid");
   if(f?.sheet_status!=="visible"||!["exported","index_reconciled_partial"].includes(f.status)||
     f.duplicate_vin_rows!==0||!Number.isSafeInteger(f.exported_rows)||f.exported_rows<1||f.exported_rows>=10000||
     !Number.isSafeInteger(f.model_rows)||f.model_rows<1||f.model_rows>f.exported_rows||

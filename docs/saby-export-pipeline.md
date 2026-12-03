@@ -1607,3 +1607,34 @@ to the existing pipeline defaults, and no new production integration.
 The old unknown receipt remains unresolved; no new live selective run
 is authorized by this change. A real large-fleet workbook and its
 independent counts/model completeness must be checked before activation.
+
+### Real 2601-row large-fleet sample: operator workbook, 2026-12-03
+
+The supplied Tagras-Transservice workbook (INN 1644037241, KPP
+164401001) has SHA-256 04567125a3cb6c2e9babde977eed8fad996fb18b7dd920a4d53de227f92058a5.
+Exactly two visible sheets, 35 templates total, fleet template
+dimension A1:K2 but 2601 actual vehicle records. Independent local
+read-only inspection gives the same category counts as the 187 card:
+415 passenger, 964 commercial, 541 trucks, 671 buses, 10 special.
+Of these 2380 pass the existing model-label rules (533 trucks and 458
+buses); 221 do not, including 210 buses with both make/model blank and
+11 explicit unknown-model rows. 2600 valid production years. 168
+nonblank VIN fields, no duplicates; no VIN values retained. Six
+valid distinct-format phone rows and four emails; headcount is a range
+and annual revenue is a rounded banner without a fiscal year.
+A count match is NOT complete model coverage or phone ownership proof.
+
+Three complete-model categories cover 1389 rows, so at most those
+categories can be skipped, subject to prior model hash and actual
+current category/owner proof. Trucks (541, eight missing models) and
+buses (671, 213 missing) remain required. Do not silently use make as
+an unknown model or declare full model inventory. The new synthetic
+real-sized regression reproduces these counts without copying source
+contact, vehicle or VIN values. Separate operator proof and historical
+audit reuse the existing pure category candidate check without a
+synthetic receipt. For either proven workbook-assisted path, permit
+release of a reconciled expanded category under the original exact
+header/count/route guard, preserving its separate evidence source;
+prioritize the unresolved truck category without dropping any other
+required category. Ordinary 187 card path is unchanged. No new export
+or authorization to replay the existing unknown receipt.
