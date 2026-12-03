@@ -593,6 +593,11 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(await quiet(),peers.length?"PARALLEL_UI_BUSY":"LATE_PREEXISTING_NOTIFICATION");
       prepared={dialog,selection,parallelBefore,peers:[...peers]};emit("prepare",started);return structuredClone(selection);
     },
+    async canSubmitPrepared(owner,request){
+      if(!prepared||active||poisoned||!sameOwner(card?.owner,owner)||!sameSabyExportSelection(prepared.selection,request))return false;
+      try{await guard();return await quiet()&&sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(prepared.dialog)),request);}
+      catch{return false;}
+    },
     async submit(ticket,request){
       need(!active&&!poisoned&&prepared&&ticket?.state==="reserved"&&sameOwner(ticket.owner,card.owner)&&
         sameSabyExportSelection(ticket.selected_request,request)&&sameSabyExportSelection(prepared.selection,request),"SUBMIT");
@@ -671,7 +676,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         if(state!==lastState){diag("receipt_history_state",info);lastState=state;}
         if(!key){
           key=selectSabySerialPending(lastHistory,entries,{
-            allowNoBaseline:first&&allowFirstUnbaselinedSmoke,excludedReceiptKeys:excludedKeys
+            allowNoBaseline:first&&allowFirstUnbaselinedSmoke&&(!parallel||notice?.state==="pending"),excludedReceiptKeys:excludedKeys
           });
           if(key){
             diag("new_pending_receipt_seen");

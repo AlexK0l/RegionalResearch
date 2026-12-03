@@ -1,0 +1,215 @@
+// Concrete Stage12 data path, not a standalone pilot. Uses ordinary
+// authenticated Saby UI and the original source-record importer.
+// All parsed bytes are committed before a same-card gap supplement.
+import path from "node:path";
+import os from "node:os";
+import {setTimeout as sleep} from "node:timers/promises";
+import {createHash} from "node:crypto";
+import {createSabySerialExportAdapter} from "./sabyExportSerialAdapter.js";
+import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
+import {runSabyStage12AsyncBatch} from "./sabyStage12AsyncBatch.js";
+import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback} from "./sabyWorkbookFirstRecord.js";
+import {parseSabyExportPilot} from "./sabyExportPilot.js";
+import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
+import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
+import {verifiedSabyVehicleFleet} from "./sabyVehicleInventory.js";
+import {readSabyVehicleSummary} from "./sabyVehicleSummary.js";
+import {openSabyExportCard,readSabyExportFirstEvidence,collectSabySectionsOnExportCard,
+  collectSabySections,SabyReview,resetSabyExportCardUi} from "./sabyBrowser.js";
+import {sabyProfileSessionReady} from "./sabyAuth.js";
+import {runSabyTransferPreflight} from "./sabyExportTransferDiagnostics.js";
+import {trackSabySessionSockets} from "./sabySearchTransport.js";
+import {isMemoryPause} from "./memoryAdmission.js";
+const any=s=>s.contacts||s.financials||s.trucks;
+const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_XLSX_"+c);};
+export const sabyStage12ExcelEnabled=env=>String(env?.SABY_STAGE12_XLSX_PIPELINE_ENABLED??"false").toLowerCase()==="true";
+export async function createSabyStage12ExcelSession({page,context,settings,env=process.env,sweepId,signal,
+  phoneOwners,collectCard=collectSabySections,onEvent=()=>{},openStore=openSabyStage12ExportStore,
+  transferPreflight=runSabyTransferPreflight,makeAdapter=createSabySerialExportAdapter,
+  openCard=openSabyExportCard,readEvidence=readSabyExportFirstEvidence,collectOnCard=collectSabySectionsOnExportCard,
+  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>os.freemem()}={}){
+  const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
+  const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
+  const lanes=[{page}],active=new Map(),trackers=[];
+  let store=null,closed=false,visitCount=0,unsafe=false;
+  const emit=(stage,fields={})=>onEvent({stage,...fields});
+  const pace=async()=>{abort();if(visitCount++)await sleep(settings.delayMs,undefined,{signal:signal??undefined});};
+  try{
+    if(settings.login&&context&&await sessionReady(page)){
+      store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
+        account:settings.login,sweepId});
+      if(store?.canSave()){
+        // The old persistent-profile cancellation bug is checked on
+        // synthetic local files BEFORE any actual Saby Save.
+        const probe=await transferPreflight(context,{onDiagnostic:onEvent});
+        if(!probe?.ok)store.block();
+      }
+    }
+  }catch(error){
+    await store?.close();throw error;
+  }
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
+  const getLane=async i=>{
+    if(!lanes[i]){
+      need(i===1&&context.pages().length===1,"PAGE_LIMIT");
+      const p=await context.newPage();p.setDefaultTimeout(6000);trackers.push(trackSabySessionSockets(p));lanes[i]={page:p};
+    }
+    const l=lanes[i];
+    if(!l.adapter&&store){
+      const otherKeys=()=>[...active.values()].filter(x=>x.lane!==i).map(x=>x.ticket.receipt_key);
+      l.adapter=makeAdapter({page:l.page,exclusiveSession:true,retainCompletedCard:true,durablePending:true,
+        allowFirstUnbaselinedSmoke:true,receiptTimeout:90000,excludedReceiptKeys:store.excludedKeys(),
+        resetCardUi:p=>resetSabyExportCardUi(p,settings),
+        parallel:{otherKeys,peerWindow:async(owner,keys)=>{
+          const peer=[...active.values()].find(x=>x.lane!==i&&keys.includes(x.ticket.receipt_key));
+          return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
+        }},
+        persistReceiptIntent:(t,p)=>store.persistIntent(t,p),persistFastReadyProof:(t,p)=>store.persistProof(t,p),
+        onEvent,openVerifiedCard:async(row)=>{
+          const card=await openCard(l.page,row,settings,{sourceRow:l.task.row,onEvent});
+          l.card=card;l.evidence=await readEvidence(l.page,card,{onEvent});
+          return card;
+        }});
+    }
+    return l;
+  };
+  const errorOf=async(error,x)=>{
+    if(isMemoryPause(error)||signal?.aborted||error?.message==="JOB_CANCELLED")throw error;
+    if(error instanceof SabyReview)return error;
+    // Journal errors are storage failures: do not convert them into a
+    // consumed task or a reconnect loop.
+    if(/^SABY_STAGE12_EXPORT_STORE_/.test(error?.message||"")||["EIO","ENOSPC","EROFS","EACCES"].includes(error?.code))throw error;
+    return new SabyReview("Saby: XLSX pipeline deferred",{scope:"systemic",code:"export_pipeline_deferred"});
+  };
+  const fallbackOnCard=async(task,lane,error,prepared)=>{
+    const l=await getLane(lane),mask=prepared?.mask??task.sections;
+    if(prepared?.cached){
+      const supplement=any(mask)?await collectCard(l.page,task.row,settings,mask):null;
+      // The generic card collector lacks the stricter repair proof. A
+      // cached workbook is still valid independently; collect separately
+      // through the normal guarded path on the next missing-field retry.
+      if(supplement?.identity?.verified===true&&supplement.identity.inn===task.inn&&
+         supplement.identity.kpp===prepared.owner.kpp&&supplement.source_url===prepared.owner.source_url){
+        return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
+      }
+      return prepared.cached.record;
+    }
+    if(l.card&&l.task?.key===task.key&&l.page.url()===l.card.owner.source_url){
+      // Only if there was no modal preparation failure. A busy export
+      // dialog is not a valid contact/fleet scope.
+      if(!error&&!prepared?.selection)return collectOnCard(l.page,task.row,settings,mask,l.card);
+    }
+    return collectCard(l.page,task.row,settings,mask);
+  };
+  async function collectBatch(tasks){
+    need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=2,"BATCH");
+    const result=await runSabyStage12AsyncBatch({tasks,capacity,lanes:2,
+      canUseSpare:async()=>!!store?.canSave()&&freeMemory()>=512*1024*1024,
+      abort,onEvent,onError:errorOf,
+      async prepare(task,i,{active:peers}){
+        await pace();const l=await getLane(i);l.task=task;l.card=null;l.evidence=null;
+        const previous=store?.ticketFor(task.inn);
+        if(previous?.state==="parsed"){
+          const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
+          const cached=buildSabyWorkbookFirstRecord({row:task.row,owner,observation:c.observation,ticket:c.ticket,
+            sections:task.sections,phoneOwners});
+          if(!any(cached.fallback))return {kind:"record",record:cached.record};
+          // Cached file already satisfies fleet. A later retry requests
+          // only remaining fields, never another export.
+          return {kind:"card",cached,owner,mask:cached.fallback};
+        }
+        if(!task.sections.trucks||task.inn.length!==10||previous||!store?.canSave())return {kind:"card"};
+        const owner=await l.adapter.openVerified({inn:task.inn,name:task.row["Организация"]});
+        let evidence=l.evidence;
+        if(evidence?.index&&evidence.navigation_total>0&&evidence.navigation_total<=50){
+          const s=await readSummary(l.page,owner.source_url),fleet=s?verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups}):null;
+          if(fleet&&await l.card.verifyOwner()===true)evidence={...evidence,visible_fleet:fleet};
+        }
+        const route=selectSabyWorkbookVisibleRoute({owner,evidence,needsFleet:true});
+        if(route.route==="card"){
+          const mask={...task.sections,trucks:false},record={source:"SABY",source_url:owner.source_url,
+            verified_navigation_url:owner.source_url,identity:{...owner},collected_at:new Date().toISOString(),
+            repair_owner_proof:owner,vehicle_fleet:route.visible_fleet,contacts:{status:"missing"},financials:{status:"missing"},trucks:{status:"missing"}};
+          if(any(mask)){
+            try{
+              const r=await collectOnCard(l.page,task.row,settings,mask,l.card);
+              if(r?.identity?.verified===true&&r.identity.inn===owner.inn&&r.identity.kpp===owner.kpp&&r.source_url===owner.source_url)
+                Object.assign(record,r,{vehicle_fleet:route.visible_fleet});
+            }catch(e){if(isMemoryPause(e)||signal?.aborted)throw e;}
+          }
+          emit("stage12_visible_fleet",{inn:task.inn,new_save:false});return {kind:"record",record};
+        }
+        const selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);
+        return {kind:"export",owner,selection,evidence:l.evidence};
+      },
+      async submit(prepared,task,i){
+        const l=lanes[i];abort();
+        // Another lane can finish while this dialog is being prepared.
+        // Recheck BEFORE reservation; a late notice is a safe card-only
+        // fallback, not an unknown Save.
+        if(!store?.canSave()||await l.adapter.canSubmitPrepared(prepared.owner,prepared.selection)!==true)return null;
+        const t=await store.queue.reserve(prepared.owner,prepared.selection);
+        await store.persistSupplement(t,prepared.evidence);
+        try{
+          const r=await l.adapter.submit(t,t.selected_request);
+          need(r?.status==="submitted"&&sameSabyExportSelection(r.selected_request,t.selected_request),"SUBMISSION");
+          store.rememberKey(r.receipt_key);
+          const submitted=await store.queue.submitted(t.id,r.receipt_key);
+          active.set(t.id,{lane:i,ticket:submitted});return submitted;
+        }catch(e){
+          store.block();unsafe=true;await store.queue.uncertain(t.id,"submission_uncertain");throw e;
+        }
+      },
+      async finish(x){
+        const l=lanes[x.lane],t=x.ticket;let ready;
+        try{
+          for(let n=0;n<360;n++){
+            abort();const r=await l.adapter.poll(t);
+            need(r.receipt_key===t.receipt_key,"POLL_RECEIPT");
+            if(r.status==="ready"){ready=await store.queue.ready(t.id,t.receipt_key);break;}
+            need(r.status==="pending","POLL_STATE");await sleep(250,undefined,{signal:signal??undefined});
+          }
+          need(ready,"POLL_BUDGET");
+          const d=await l.adapter.download(ready);
+          need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"DOWNLOAD");
+          let observation;
+          try{observation=parseSabyExportPilot(d.bytes,t.owner,t,x.prepared.evidence);}
+          catch(e){
+            await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),reason:"parse_failed"});
+            const terminal=await store.queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
+            active.delete(t.id);return {terminal,record:null,plan:null};
+          }
+          await store.persistObservation(ready,observation);
+          const terminal=await store.queue.parsed(t.id,t.receipt_key,observation);
+          active.delete(t.id);
+          const plan=buildSabyWorkbookFirstRecord({row:x.task.row,owner:x.prepared.owner,observation,ticket:terminal,
+            sections:x.task.sections,phoneOwners});
+          return {terminal,record:plan.record,plan};
+        }catch(e){
+          store.block();unsafe=true;
+          const state=store.ticketFor(t.owner.inn);
+          if(state&&!["parsed","fallback"].includes(state.state))await store.queue.uncertain(t.id,ready?"download_failed":"manual_review");
+          throw e;
+        }
+      },
+      async repair(x){
+        const l=lanes[x.lane];
+        try{
+          const c=await l.adapter.takeCompletedCard(x.terminal);
+          if(!c)return x.record;
+          if(!x.plan)return collectOnCard(l.page,x.task.row,settings,x.task.sections,c);
+          if(!any(x.plan.fallback))return x.record;
+          const supplement=await collectOnCard(l.page,x.task.row,settings,{...x.task.sections,...x.plan.fallback},c);
+          return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
+        }catch(e){store.block();unsafe=true;throw e;}
+      },readCard:fallbackOnCard});
+    if(result.rotate||unsafe||active.size){store?.block();return {...result,rotate:true};}
+    return result;
+  }
+  return {collectBatch,async close(){
+    if(closed)return;closed=true;
+    for(const stop of trackers)stop?.();
+    for(const l of lanes.slice(1))await l.page.close().catch(()=>{});
+    await store?.close();
+  }};
+}
