@@ -34,6 +34,7 @@ export function auditCompletedSabyExports(root){
     }
     const ledger=createSabyExportQueue({snapshot:load(ledgerPath),maxPending:1,persist:async()=>{}}).snapshot();
     const run=load(path.join(dir,"run.json"));
+    need(run.strategy!=="workbook_first_region_v1","WORKBOOK_REGION_RECONCILIATION_REQUIRED");
     if(run.strategy===SABY_SINGLE_VISIT){
       const x=loadSabySingleVisitJournal(dir,path.join(root,"pilot-"+entry.name.slice(7)+".json"),{requireComplete:true});
       for(const inn of x.run.companies){need(!excluded.has(inn),"PRIOR_DUPLICATE_OWNER");excluded.add(inn);}

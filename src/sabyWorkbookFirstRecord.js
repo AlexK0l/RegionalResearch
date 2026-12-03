@@ -7,7 +7,9 @@ import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {sabyInn,sabyNameMatches,sabyFinancialGaps,sabyStoredVehicleFleet,sabyStoredVehiclePartial,
   applySabyEnrichment,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
-import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree} from "./sabyWorkbookInventory.js";
+import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree,normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
+import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
+import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {companyEmailCell} from "./emailContact.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
@@ -103,4 +105,52 @@ export function importSabyWorkbookBytes({bytes,row,owner,selection,importedAt,se
   const result=applySabyEnrichment(row,plan.record,{phoneOwners,transport:sections?.trucks!==false});
   need(result.status==="ok","APPLICATION");
   return {...plan,application:result,stored_reported_count:sabyStoredVehicleWorkbook(row)?.count??null};
+}
+
+// Add only verified requested fields from the same existing card.
+// Failure to get a new card proof cannot invalidate an otherwise
+// exact-owner workbook. The source rows remain separate from any
+// historical receipt, independently verified model inventory or fallback.
+export function mergeSabyWorkbookCardFallback({row,owner,plan,card}={}){
+  checkOwner(row,owner);
+  const base=plan?.record;
+  need(base?.identity?.inn===owner.inn&&base.identity.kpp===owner.kpp&&base.source_url===owner.source_url&&
+    ["contacts","financials","trucks"].every(k=>typeof plan.fallback?.[k]==="boolean"),"FALLBACK_PLAN");
+  if(!card)return {record:base,fallback_verified:false,reason:"same_card_unavailable"};
+  const projection=projectSaby187Acceptance(card,row,1,{requireRepairOwner:true});
+  if(projection.status!=="verified"||projection.owner.kpp!==owner.kpp||
+    !sabyNameMatches(owner.name,projection.owner.name)||!compareSabyVerifiedFleetDetail(owner.source_url,projection.owner.source_url).ok)
+    return {record:base,fallback_verified:false,reason:"same_card_owner_unverified"};
+  const record=structuredClone(base),mask=plan.fallback;
+  if(mask.contacts&&card.contacts?.status==="collected"){
+    record.contacts={status:"collected",
+      phones:[...new Set([...base.contacts.phones,...(card.contacts.phones||[])].flatMap(x=>parsePhoneEntries(x).map(p=>p.phone)))],
+      emails:[...new Set([...base.contacts.emails,...(card.contacts.emails||[])].map(x=>String(x).trim().toLowerCase()).filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))],
+      phone_details:card.contacts.phone_details||[]};
+  }
+  if(mask.financials){
+    const a=validSabyFinancialEvidence(base.financials),b=validSabyFinancialEvidence(card.financials);
+    const latest=[a,b].filter(x=>Number.isSafeInteger(x?.revenue_rub)).sort((x,y)=>y.revenue_year-x.revenue_year)[0];
+    const revenueConflict=Boolean(a?.revenue_year!=null&&a.revenue_year===b?.revenue_year&&a.revenue_rub!==b.revenue_rub);
+    const staffConflict=a?.employees!=null&&b?.employees!=null&&a.employees!==b.employees;
+    record.financials=validSabyFinancialEvidence({status:"collected",
+      ...(!revenueConflict&&latest?{revenue_rub:latest.revenue_rub,revenue_year:latest.revenue_year}:{}),
+      ...(!staffConflict&&!base.workbook_import?.exact_employee_conflict&&(a?.employees!=null||b?.employees!=null)?
+        {employees:a?.employees??b.employees}:{})})??{status:"missing"};
+    if(revenueConflict||staffConflict)record.errors.push("financials: conflicting_sources");
+  }
+  if(mask.trucks){
+    const whole=verifiedSabyVehicleFleet(card.vehicle_fleet),partial=whole?null:verifiedSabyVehiclePartial(card.vehicle_fleet_partial);
+    const candidate=normalizeSabyWorkbookFleet(base.workbook_import?.candidate_fleet);
+    if(whole)record.vehicle_fleet=whole;
+    if(partial)record.vehicle_fleet_partial=partial;
+    if(card.trucks?.status==="verified")record.trucks=card.trucks;
+    if(candidate&&(whole||partial)&&sabyWorkbookCountsAgree(candidate,whole||partial)){
+      record.workbook_fleet={...candidate,count_basis:"live_index_matched"};
+      record.workbook_import.fleet_status="reported_rows_after_index_check";
+      delete record.workbook_import.candidate_fleet;
+    }
+  }
+  record.collected_at=card.collected_at;
+  return {record,fallback_verified:true,reason:"same_card_fields_collected"};
 }

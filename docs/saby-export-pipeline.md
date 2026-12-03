@@ -1686,3 +1686,19 @@ use the existing CRM ownership guard. Previously known contacts and
 other source data are carried under the same owner check. Preserve
 the old card backup branch and strict card reader. No new VPS tests,
 production deployment or new Saby exports in this change.
+
+The regional scheduler now uses the new import record rather than the
+old same-visit full-model acceptance for every successful receipt.
+Every fleet-needed legal entity can use the serial native Excel path;
+contact/finance-only owners and individual entrepreneurs stay on the
+existing card route. A valid populated file with unknown models does
+not schedule another vehicle read. Missing/contradictory requested
+data may use the retained exact same card once. The existing unknown
+receipt guard remains mandatory. All fresh records are staged in
+private per-owner artifacts before applying them: a two-pass claim
+index includes all existing and fresh regional phones, so conflicting
+fresh numbers never win by traversal order. No raw VIN/GRZ is stored.
+The full-region diagnostic is not enabled in production. Its new
+receipt journal is deliberately fail-closed in the old pilot gate;
+never bypass an unresolved old or new receipt by changing directory
+names or creating another experimental profile.

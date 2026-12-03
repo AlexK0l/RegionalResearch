@@ -1,0 +1,195 @@
+// Regional Excel-first data path. Uses the existing exact-owner serial
+// native-export adapter, one outstanding receipt, and ordinary card
+// collection only for gaps. No database or browser setup in this module.
+// Durable per-owner sidecars permit two-pass whole-region phone claims.
+import {createHash} from "node:crypto";
+import {runSabyExportPipeline} from "./sabyExportPipeline.js";
+import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback} from "./sabyWorkbookFirstRecord.js";
+import {sabyInn,sabyNameMatches,isSabyProfileUrl,sabyEligibleRows,sabyWorkGaps,sabyHasWork,
+  sabyStoredSectionCoverage,applySabyEnrichment,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
+import {parsePhoneEntries} from "./phoneExport.js";
+import {acceptedLegalStatusProof} from "./qualificationSafety.js";
+import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
+import {validSabyExportDeferredReview} from "./sabyExportDeferred.js";
+const sheets=["direct_buyers","intermediaries","leasing"];
+const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_REGION_"+c);};
+const hash=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
+const any=s=>s.contacts||s.financials||s.trucks;
+const own=(record,row)=>record?.identity?.verified===true&&record.identity.inn===sabyInn(row["ИНН"])&&
+  sabyNameMatches(record.identity.name,row["Организация"])&&isSabyProfileUrl(record.source_url);
+const mask=g=>({contacts:g.contacts,financials:g.financials,trucks:g.trucks});
+export function planSabyWorkbookRegion(result,{excludedInns=[]}={}){
+  need(sheets.every(s=>Array.isArray(result?.[s]))&&Array.isArray(excludedInns)&&
+    excludedInns.every(x=>/^\d{10}$/.test(x)),"PLAN");
+  const e=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}),excluded=new Set(excludedInns);
+  const entries=e.eligible.filter(x=>!acceptedLegalStatusProof(x.row)).flatMap(entry=>{
+    const sections=mask(sabyWorkGaps(entry,{allVehicleCategories:true}));
+    if(!any(sections))return [];
+    const inn=sabyInn(entry.row["ИНН"]);
+    return [{inn,name:String(entry.row["Организация"]).trim(),row:entry.row,sections,
+      route:inn.length===10&&sections.trucks&&!excluded.has(inn)?"excel":"card"}];
+  });
+  need(entries.length<=10000,"REGION_LIMIT");
+  return {entries,invalid:e.invalid.length,duplicate:e.duplicates.length,
+    already_complete:e.eligible.length-entries.length,
+    excel:entries.filter(e=>e.route==="excel"),card:entries.filter(e=>e.route==="card")};
+}
+function claim(map,phone,row){
+  if(!map.has(phone))map.set(phone,new Set());map.get(phone).add(row);
+}
+function rowClaims(result){
+  const map=new Map();
+  for(const s of sheets)for(const row of result[s]){
+    for(const {phone} of parsePhoneEntries(row["Телефон"]))claim(map,phone,row);
+    if(sabyStoredSectionCoverage(row).contacts)for(const p of row.__evidence.saby.phones||[])
+      for(const {phone} of parsePhoneEntries(p))claim(map,phone,row);
+  }
+  return map;
+}
+function recordClaims(map,record,row){
+  if(record?.contacts?.status==="collected")for(const p of record.contacts.phones||[])
+    for(const {phone} of parsePhoneEntries(p))claim(map,phone,row);
+}
+function newCardResult(row,record,elapsedMs,{strict=false}={}){
+  const p=projectSaby187Acceptance(record,row,elapsedMs,{requireRepairOwner:strict});
+  if(p.status!=="verified"||!own(record,row))return null;
+  const old=row.__evidence?.saby;
+  if(old?.inn===p.inn&&old.kpp&&record.identity.kpp&&old.kpp!==record.identity.kpp)return null;
+  return record;
+}
+// Use exactly the stored, validated source records for both claim
+// collection and application. A later fresh competing phone cannot win
+// by traversal order. Existing visible phones are not removed.
+export async function applySabyWorkbookRegionRecords({result,entries,index,readRecord}={}){
+  const claims=rowClaims(result),byInn=new Map(entries.map(e=>[e.inn,e]));
+  const read=async item=>{
+    const x=await readRecord(item.inn);
+    need(x?.inn===item.inn&&hash(x)===item.sha&&byInn.has(x.inn)&&
+      (!x.record||own(x.record,byInn.get(x.inn).row)),"RECORD_HASH");
+    return x;
+  };
+  for(const item of index){
+    const x=await read(item);if(x.record)recordClaims(claims,x.record,byInn.get(x.inn).row);
+  }
+  let applied=0,phoneConflicts=0,reportedCompanies=0,reportedVehicles=0,reportedModels=0;
+  let phonesAdded=0,emailsAdded=0,revenuesAdded=0,employeesAdded=0;
+  for(const item of index){
+    const x=await read(item);if(!x.record)continue;
+    const entry=byInn.get(x.inn),r=applySabyEnrichment(entry.row,x.record,{phoneOwners:claims,transport:true});
+    need(r.status==="ok","APPLICATION");applied++;phoneConflicts+=r.phoneConflicts||0;
+    phonesAdded+=Number(r.phoneAdded);emailsAdded+=Number(r.emailAdded);
+    revenuesAdded+=Number(r.revenueAdded);employeesAdded+=Number(r.employeesAdded);
+    const f=sabyStoredVehicleWorkbook(entry.row);
+    if(f){reportedCompanies++;reportedVehicles+=f.count;reportedModels+=f.model_rows;}
+  }
+  return {applied,phone_conflicts:phoneConflicts,phones_added:phonesAdded,emails_added:emailsAdded,
+    revenues_added:revenuesAdded,employees_added:employeesAdded,
+    reported_companies:reportedCompanies,reported_vehicles:reportedVehicles,reported_models:reportedModels};
+}
+export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter,parse,collectOnCard,collectCard,
+  persistLedger,persistObservation,persistRecord,readRecord,beforeCompany=async()=>{},
+  classifyCardError=()=>null,onDiagnostic=()=>{},signal=null,allowCardOnlyAfterDefiniteFailure=true}={}){
+  need(["openVerified","prepareExport","submit","poll","download","takeCompletedCard","currentPage"]
+    .every(k=>typeof adapter?.[k]==="function")&&adapter.maxPending===1&&
+    [parse,collectOnCard,collectCard,persistLedger,persistObservation,persistRecord,readRecord,beforeCompany,
+      classifyCardError,onDiagnostic].every(f=>typeof f==="function"),"CONFIG");
+  // This is the isolated private regional result, never the active
+  // production checkpoint. No mutation until the all-owner claim pass.
+  const plan=planSabyWorkbookRegion(result,{excludedInns}),byInn=new Map(plan.entries.map(e=>[e.inn,e]));
+  const claims=rowClaims(result),index=[],seen=new Set();
+  const begin=performance.now();
+  const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
+  const save=async(entry,record,route,reason,fields={})=>{
+    abort();need(!seen.has(entry.inn)&&(!record||own(record,entry.row)),"OUTCOME_OWNER");
+    const x={version:1,inn:entry.inn,route,reason,record:record??null,...fields};
+    await persistRecord(x);index.push({inn:x.inn,sha:hash(x),route,reason});seen.add(x.inn);
+    if(record)recordClaims(claims,record,entry.row);
+    onDiagnostic({stage:"workbook_region_owner",inn:entry.inn,route,reason,
+      reported_rows:record?.workbook_fleet?.count??null,unknown_models:record?.workbook_fleet?
+        record.workbook_fleet.count-record.workbook_fleet.model_rows:null,
+      processed:index.length,scheduled:plan.entries.length});
+  };
+  const fullMask=sections=>({...sections,optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true});
+  const runCard=async entry=>{
+    abort();await beforeCompany(entry);
+    let r=null,reason="card_fields_collected";const started=performance.now();
+    try{
+      r=newCardResult(entry.row,await collectCard(entry,fullMask(entry.sections)),Math.max(1,Math.round(performance.now()-started)));
+      if(!r)reason="card_owner_unverified";
+    }catch(error){
+      const code=await classifyCardError(error,{row:{inn:entry.inn,name:entry.name}});
+      if(!validSabyExportDeferredReview({inn:entry.inn,reason:code}))throw error;
+      reason=code;
+    }
+    await save(entry,r,"card",reason);
+  };
+  let transfer=null,stopped=null;
+  // A durable empty ledger is required even if every legal owner needs
+  // only contacts/finance or is already present in prior experiments.
+  if(plan.excel.length){
+    transfer=await runSabyExportPipeline({
+      companies:plan.excel.map(({inn,name})=>({inn,name})),adapter,maxPending:1,pollMs:250,maxIdlePolls:200,
+      parse,persistLedger,persistObservation,
+      beforeCompany:async row=>{abort();await beforeCompany(byInn.get(row.inn));},
+      classifyCardError,
+      persistDeferred:async review=>save(byInn.get(review.inn),null,"review",review.reason),
+      onDiagnostic,
+      afterTerminal:async(ticket,o)=>{
+        abort();
+        const entry=byInn.get(ticket.owner.inn),owner={...ticket.owner,verified:true};
+        // A terminal parse failure can use the original card ONCE.
+        // An unknown/pending receipt never reaches this callback.
+        if(!o){
+          const c=await adapter.takeCompletedCard(ticket);
+          let record=null;
+          if(c)record=newCardResult(entry.row,await collectOnCard(entry,c,fullMask(entry.sections)),1,{strict:true});
+          await save(entry,record,"card_fallback",record?"workbook_rejected_card_collected":"workbook_rejected_card_unavailable");
+          return;
+        }
+        const prepared=buildSabyWorkbookFirstRecord({row:entry.row,owner,observation:o,ticket,
+          sections:entry.sections,phoneOwners:claims});
+        let record=prepared.record,fallbackStatus="not_needed";
+        if(any(prepared.fallback)){
+          const c=await adapter.takeCompletedCard(ticket);
+          let supplement=null;
+          if(c){
+            try{supplement=await collectOnCard(entry,c,fullMask(prepared.fallback));}
+            catch(error){
+              const code=await classifyCardError(error,{row:{inn:entry.inn,name:entry.name}});
+              if(!validSabyExportDeferredReview({inn:entry.inn,reason:code})){
+                // Preserve validated XLSX fields before stopping the
+                // entire session on a systemic repair failure.
+                await save(entry,record,"excel","fallback_systemic",{fallback:prepared.fallback});
+                throw error;
+              }
+            }
+          }
+          const merged=mergeSabyWorkbookCardFallback({row:entry.row,owner,plan:prepared,card:supplement});
+          record=merged.record;fallbackStatus=merged.reason;
+        }
+        await save(entry,record,"excel",prepared.reason,{fallback:prepared.fallback,fallback_status:fallbackStatus});
+      }});
+    stopped=transfer.stopped;
+    // Do not continue browser activity after an unresolved receipt or
+    // service/auth/storage failure. A positively terminal export failure
+    // without an in-session completed-card handoff can use an ordinary
+    // card read once, only if the entire export queue finished safely.
+    if(!stopped&&allowCardOnlyAfterDefiniteFailure){
+      for(const t of transfer.ledger.items.filter(t=>t.state==="fallback"&&!seen.has(t.owner.inn)))
+        await runCard(byInn.get(t.owner.inn));
+    }
+  }else await persistLedger({version:3,max_pending:1,export_request:{format:"xlsx",sections:["О компании","Автопарк компании"]},items:[]});
+  if(!stopped){
+    try{for(const entry of plan.card)await runCard(entry);}
+    catch{stopped="card_fallback_systemic";}
+  }
+  const applied=await applySabyWorkbookRegionRecords({result,entries:plan.entries,index,readRecord});
+  const unknown=plan.entries.filter(e=>!seen.has(e.inn)).map(e=>e.inn);
+  const deferred=plan.entries.filter(e=>sabyHasWork(sabyWorkGaps({row:e.row,transport:true},{allVehicleCategories:true}))).length;
+  return {version:1,scope:"workbook_first_region_v1",scheduled:plan.entries.length,
+    planned_excel:plan.excel.length,planned_card:plan.card.length,invalid:plan.invalid,duplicate:plan.duplicate,
+    processed:index.length,unprocessed:unknown,remaining_gaps:deferred,complete:!stopped&&!unknown.length,
+    stopped,wall_ms:Math.max(1,Math.round(performance.now()-begin)),row_index:index,
+    receipts:transfer?.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason??null}))||[],
+    ...applied,production_sqlite_writes:0,openai_requests:0};
+}

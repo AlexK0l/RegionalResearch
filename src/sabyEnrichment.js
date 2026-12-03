@@ -419,9 +419,9 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
   const workbook=incomingWorkbook||priorWorkbook;
   const currentIndex=freshWhole||freshPartial;
   const workbookConflict=Boolean(workbook&&(currentIndex&&!sabyWorkbookCountsAgree(workbook,currentIndex)||
-    freshFleet&&workbook.groups.find(g=>g.category==="Грузовые")&&
-      freshFleet.count!==workbook.groups.find(g=>g.category==="Грузовые").count));
-  const workbookCurrent=workbook&&!workbookConflict&&(incomingWorkbook||existingSaby.collection?.workbook_fleet==="reported")?workbook:null;
+    freshFleet&&freshFleet.count!==(workbook.groups.find(g=>g.category==="Грузовые")?.count??0)));
+  const workbookCurrent=workbook&&!workbookConflict&&!record.workbook_import?.candidate_fleet&&
+    (incomingWorkbook||existingSaby.collection?.workbook_fleet==="reported")?workbook:null;
   const collection=safeCollectionStatus(record);
   if(workbook)collection.workbook_fleet=workbookCurrent?"reported":"review";
   if(keepContacts||freshContacts)collection.contacts="collected";
@@ -552,6 +552,11 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
       row["Наличие транспорта"]=next;
       if(line)transportAdded=true;
     }
+  }
+  if(transport&&workbook&&!workbookCurrent){
+    const original=String(row["Наличие транспорта"]||"");
+    const next=original.split(/\r?\n/).filter(s=>!/^Saby \(автопарк\): по данным Excel Saby:/.test(s)).join("\n");
+    if(next!==original)row["Наличие транспорта"]=next;
   }
   // Preserve the historic email line in the company note too; keep source
   // provenance out of the visible e-mail address column.
