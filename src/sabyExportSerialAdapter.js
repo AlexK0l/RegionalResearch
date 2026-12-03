@@ -289,14 +289,16 @@ export function canRecoverSabyDownload(ticket){
 // subsequent ordinary export clicks. It never works on a shared session.
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
-  resetCardUi=null,retainCompletedCard=false,observePending=null,durablePending=false,onEvent=()=>{}}={}){
+  resetCardUi=null,retainCompletedCard=false,observePending=null,durablePending=false,takePrefetchedCard=null,onEvent=()=>{}}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
     excludedReceiptKeys.every(k=>/^[a-f0-9]{64}$/.test(k||""))&&
     (resetCardUi===null||typeof resetCardUi==="function")&&typeof retainCompletedCard==="boolean"&&
     (observePending===null||retainCompletedCard&&typeof observePending==="function")&&
-    typeof durablePending==="boolean"&&(!durablePending||retainCompletedCard),"CONFIG");
+    typeof durablePending==="boolean"&&(!durablePending||retainCompletedCard)&&
+    (takePrefetchedCard===null||durablePending&&retainCompletedCard&&typeof takePrefetchedCard==="function"),"CONFIG");
+  const browserContext=takePrefetchedCard?page.context():null;
   const excludedKeys=[...new Set(excludedReceiptKeys)];
   let card=null,prepared=null,active=null,lastHistory=null,first=true,poisoned=false,completedCard=null;
   const emit=(stage,started)=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started)});
@@ -404,6 +406,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   const expectTicket=t=>need(active&&active.id===t?.id&&active.key===t.receipt_key&&sameOwner(active.owner,t.owner),"TICKET");
   const adapter={
     maxPending:1,
+    currentPage:()=>page,
     async resetPreSubmit(row){
       need(!active&&!poisoned&&resetCardUi!==null,"RESET_UNAVAILABLE");
       origin();
@@ -411,7 +414,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // No new Save is reachable here or in the caller's reset.
       await reconcileOldNotifications(row,onEvent);
       need(await toasts().count()===0&&await histories().count()===0,"RESET_NOT_QUIET");
-      need(await resetCardUi()===true,"RESET_SESSION_UNVERIFIED");
+      need(await resetCardUi(page)===true,"RESET_SESSION_UNVERIFIED");
       origin();
       await reconcileOldNotifications(row,onEvent);
       need(await toasts().count()===0&&await histories().count()===0&&
@@ -429,7 +432,19 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // a persistent notification only after the card opens.
       const prior=performance.now();
       await reconcileOldNotifications(row,e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-prior)}));
-      const started=performance.now();card=await openVerifiedCard(row);prepared=null;
+      const started=performance.now();
+      const prefetched=takePrefetchedCard?await takePrefetchedCard(row,page):null;
+      if(prefetched){
+        // No active or uncertain receipt can reach openVerified. The old
+        // page has already reconciled its notifications. Only switch to
+        // an independently verified card in this very browser context.
+        need(prefetched.page&&prefetched.page!==page&&prefetched.page.context()===browserContext&&
+          !prefetched.page.isClosed()&&prefetched.card?.root?.page()===prefetched.page,"PREFETCH_PAGE");
+        page=prefetched.page;
+        await page.bringToFront();origin();
+        await reconcileOldNotifications(row,onEvent);
+      }
+      card=await openVerifiedCard(row,{page,prefetchedCard:prefetched?.card??null});prepared=null;
       const o=card?.owner;
       need(o?.verified===true&&sabyInn(o.inn)===row.inn&&sabyNameMatches(row.name,o.name)&&
         /^\d{9}$/.test(o.kpp||"")&&card.root&&typeof card.verifyOwner==="function","OWNER");
@@ -443,7 +458,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(!active&&!prepared&&!poisoned&&canRecoverSabyDownload(ticket),"RECOVERY_TICKET");
       const started=performance.now();
       const diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
-      card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket});
+      card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket,page});
       need(card?.owner?.verified===true&&sameOwner(card.owner,ticket.owner),"RECOVERY_OWNER");
       await guard();
       const end=Date.now()+Math.min(receiptTimeout,15000);

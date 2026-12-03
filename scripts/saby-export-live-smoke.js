@@ -27,6 +27,8 @@ import {planSabyExportGaps} from "../src/sabyExportGapPlan.js";
 import {observeSabySameVisitFleetProof,observeSabyIndependentCategoryProof,
   combineSabySameVisitCategoryProof} from "../src/sabyExportSameVisitFleet.js";
 import {observeSabyPendingFinance,attachSabyPendingFinance} from "../src/sabyExportPendingFinance.js";
+import {createSabyLookupOverlap,SABY_LOOKUP_OVERLAP} from "../src/sabyExportLookupOverlap.js";
+import {trackSabySessionSockets} from "../src/sabySearchTransport.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
   summarizeSabySingleVisit,sabySingleVisitCollectionSettings} from "../src/sabyExportSingleVisit.js";
 
@@ -71,6 +73,8 @@ async function main(){
   const inside=(base,file)=>file===base||file.startsWith(base+path.sep);
   need(![root,profile,"/opt/regionalresearch"].some(base=>inside(base,canonical)),"OUTPUT_SCOPE");
   const resuming=has("resume-existing"),pilotPath=arg("pilot-file"),isolated=has("isolated-profile"),inline=has("single-visit-gaps");
+  const overlap=has("overlap-lookup");
+  need(!overlap||inline&&isolated&&!resuming,"LOOKUP_OVERLAP_OPT_IN");
   need(!inline||isolated&&Boolean(pilotPath),"INLINE_OPT_IN");
   need(!isolated||resuming||Boolean(pilotPath),"ISOLATED_PROFILE_REQUIRES_PILOT");
   const manual=has("operator-confirm-existing"),operatorFile=arg("operator-file"),operatorSha=arg("operator-sha256");
@@ -123,7 +127,8 @@ async function main(){
   // Keep the original aggregate timing, and add disjoint per-owner
   // intervals only for the size-stratified comparison. Deliberate
   // inter-company throttle and preflight are outside these intervals.
-  const sizeTiming=inline&&pilot?.cohort.size_policy==="known_fleet_size_strata_v1";
+  const overlapRun=overlap||resume?.run.lookup_overlap===SABY_LOOKUP_OVERLAP;
+  const sizeTiming=inline&&!overlapRun&&pilot?.cohort.size_policy==="known_fleet_size_strata_v1";
   let companyClock=null;
   const emitEvent=e=>{events.push(e);console.log("[SABY_EXPORT_SMOKE_TIMING] "+JSON.stringify(e));};
   const log=e=>{
@@ -140,7 +145,7 @@ async function main(){
   if(!resume){
     await atomicJson(dest,"run.json",{version:1,commit:arg("expected-sha"),max_pending:1,
       companies:samples.map(x=>x.inn),pilot_sha256:pilotSha,
-      ...(inline?{strategy:SABY_SINGLE_VISIT}:{})},{exclusive:true});
+      ...(inline?{strategy:SABY_SINGLE_VISIT}:{}),...(overlap?{lookup_overlap:SABY_LOOKUP_OVERLAP}:{})},{exclusive:true});
     // Even an entirely reviewed plan must have a durable empty ledger.
     // If preflight fails, this is a stopped report, not a completed run.
     await atomicJson(dest,"ledger.json",createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot(),{exclusive:true});
@@ -207,13 +212,31 @@ async function main(){
     }
     const collectionSettings=inline?sabySingleVisitCollectionSettings(settings,{isolated,ready:true,
       scopedEmpty:String(process.env.SABY_SCOPED_EMPTY_ENABLED??"true").toLowerCase()!=="false"}):settings;
-    const openCard=async(r,{recoveryTicket=null}={})=>{
+    const lookup=async(cardPage,r)=>openSabyExportCard(cardPage,r,collectionSettings,{
+      sourceRow:sourceRows.get(r.inn),onEvent:e=>emitEvent({...e,inn:r.inn,lookup_prefetch:true})});
+    const spareTrackers=[];
+    if(overlap)need(context.pages().length===1,"LOOKUP_OVERLAP_CONTEXT");
+    const overlapLookup=overlap?createSabyLookupOverlap({initialPage:page,delayMs:settings.delayMs,
+      openPage:async()=>{
+        need(context.pages().length===1,"LOOKUP_OVERLAP_PAGE_CAP");
+        const spare=await context.newPage();spare.setDefaultTimeout(6000);
+        spareTrackers.push(trackSabySessionSockets(spare));
+        need(context.pages().length===2,"LOOKUP_OVERLAP_PAGE_CAP");
+        return spare;
+      },lookup,onEvent:emitEvent}):null;
+    const openCard=async(r,{recoveryTicket=null,page:cardPage=page,prefetchedCard=null}={})=>{
         // The persisted verified ticket's exact route is the navigation
         // hint for recovery, not an older hint from the checkpoint.
         const sourceRow=recoveryTicket?freshSabyExportSourceRow(r,{...recoveryTicket.owner,verified:true}):
           sourceRows.get(r.inn);
         const event=e=>log({...e,inn:r.inn});
-        let card=await openSabyExportCard(page,r,collectionSettings,pilot?{sourceRow,onEvent:event}:{});
+        let card=prefetchedCard;
+        if(card){
+          need(card.owner.inn===r.inn&&cardPage.url()===card.owner.source_url&&await card.verifyOwner()===true,
+            "OWNER_CHANGED");
+          // Refresh the timestamp only after the actual current owner proof.
+          card.owner.verified_at=new Date().toISOString();
+        }else card=await openSabyExportCard(cardPage,r,collectionSettings,pilot?{sourceRow,onEvent:event}:{});
         if(pilot){
           if(recoveryTicket&&resume?.priorSupplement){
             supplements.set(r.inn,{evidence:resume.priorSupplement,after:false});
@@ -222,7 +245,7 @@ async function main(){
             // passive-only. Existing durable pre-submission supplements
             // above remain unchanged. After-receipt evidence can never
             // retroactively verify the historical inventory.
-            const evidence=await readSabyExportFirstEvidence(page,card,{onEvent:event});
+            const evidence=await readSabyExportFirstEvidence(cardPage,card,{onEvent:event});
             supplements.set(r.inn,{evidence,after:Boolean(recoveryTicket)});
           }
         }
@@ -245,9 +268,11 @@ async function main(){
       allowFirstUnbaselinedSmoke:(!resume||manual||["continue_unsubmitted","inline_continue"].includes(resume.mode))&&has("first-unbaselined-smoke"),
       excludedReceiptKeys:[...new Set([...(pilot?.excluded_receipt_keys||[]),
         ...(resume?.ledger.items.map(t=>t.receipt_key).filter(Boolean)||[])])],
-      openVerifiedCard:openCard,resetCardUi:()=>resetSabyExportCardUi(page,settings),onEvent:log});
+      openVerifiedCard:openCard,resetCardUi:p=>resetSabyExportCardUi(p,settings),onEvent:log,
+      ...(overlapLookup?{takePrefetchedCard:overlapLookup.take}:{})});
     let attemptedCompanies=0;
-    return runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+    try{return await runSabyExportPipeline({companies:samples,adapter,maxPending:1,onDiagnostic:log,
+      ...(overlapLookup?{afterSubmitted:overlapLookup.start}:{}),
       // Adapter retains its bounded receipt deadline. Do not exhaust
       // generic idle polls earlier; no other company enters this slot.
       ...(inline?{pollMs:250,maxIdlePolls:200}:{}),
@@ -269,7 +294,7 @@ async function main(){
             else if(candidate?.revenue_rub!=null)row["Выручка последнего подтвержденного года"]=candidate.revenue_rub;
             if(gaps.employees)row["Численность"]="";
             try{
-              const record=await collectSabySectionsOnExportCard(page,row,collectionSettings,{
+              const record=await collectSabySectionsOnExportCard(adapter.currentPage(),row,collectionSettings,{
                 contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
                 visibleContactsOnly:gaps.reasons.includes("contacts_visible_crosscheck"),
                 freshContactFields:{phones:!candidate?.phones.length,emails:!candidate?.emails.length},
@@ -430,7 +455,10 @@ async function main(){
         await atomicJson(dest,"observation-"+ticket.id+".json",summary,{exclusive:true});
         observations.push(summary);
       }
-    });
+    });}finally{
+      await overlapLookup?.drain();
+      for(const stop of spareTrackers)stop?.();
+    }
   },{env:{...process.env,SABY_SMOKE_ONLY:"true",SABY_HEADLESS:"false",SABY_STAGE12_ENABLED:"false",
     ...(pilot?{SABY_REUSE_CATALOG_HISTORY_ENABLED:"true",SABY_PUBLIC_IDENTITY_FALLBACK_ENABLED:"true"}:{}),
     ...(isolated?{SABY_PROFILE_DIR:isolatedProfile}:{})},
@@ -463,6 +491,7 @@ async function main(){
       ...(!inline?{cumulative_wall_ms:(resume.report.cumulative_wall_ms||resume.report.wall_ms)+wall}:{})}:{}),
     ...(inline?{timing_complete:!resume||resume.report.timing_complete===true,
       cumulative_wall_ms:!resume?wall:resume.report.timing_complete===true?resume.report.cumulative_wall_ms+wall:null}:{}),
+    ...(overlapRun?{lookup_overlap:SABY_LOOKUP_OVERLAP}:{}),
     wall_ms:wall,profile_mode:isolated?"new_isolated":"existing",
     max_pending:1,pilot_sha256:pilotSha,stopped:result.stopped,states:result.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason,...(t.file_source?{file_source:t.file_source}:{})})),
     review:result.review,unprocessed:result.unprocessed,observations,events,

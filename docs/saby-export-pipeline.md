@@ -1400,3 +1400,34 @@ claims, without logging private contacts or models. A post-Stage13
 snapshot is not the original frozen roster. Historical stage duration
 without the new scope marker remains unreliable. The report never
 retroactively infers continuous full-region wall time.
+
+### Isolated two-page read-only lookahead (experimental, 2026-12-03)
+
+The December 2 regional audit showed 3531 attempts for 1797 owners in
+four problematic legacy sweeps. The measured search and identity
+components dominate; serial report generation alone also exceeds the
+original full-region time budget. Do not claim a fivefold improvement
+from this optimization.
+
+The new explicit --overlap-lookup mode in the isolated single-visit
+runner leaves the actual export owner page and its exact pending
+receipt in place. Only after the SUBMITTED ledger write completes may
+one spare page in the same authenticated context run the ordinary
+read-only resolver for the next frozen owner. There are never two
+outstanding native exports, no guessed routes, additional profile,
+private API, or increased concurrency of Save actions. The normal
+configured lookup delay remains. The spare page never gets export
+controls. On terminal receipt and completed same-visit repair,
+reconcile old notifications on both pages, switch to the exact
+prefetched page, recheck scoped owner/KPP and collect current passive
+evidence before the usual reservation/selection. On failure retain
+the original ledger and use existing review/stop rules. The
+coordinator drains on exit; no automatic replay of an uncertain
+submission. Existing 187 and serial mode are unchanged.
+
+The run manifest explicitly records the overlap mode. Disjoint
+per-owner timing cannot be inferred in overlapping runs, so historical
+routing replay omits that estimate while aggregate wall and strict
+matched quality checks remain applicable. Live validation is still
+required for browser focus, cross-tab notification behavior, account
+limits, RAM and elapsed improvement; no production enablement.

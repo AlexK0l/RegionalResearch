@@ -470,3 +470,47 @@ test("serial pending receipt is durable before polling, and no next company open
   assert.equal(failed.ledger.items[0].receipt_key,hash(companies[0].inn));
   assert.equal(broken.calls.filter(x=>x.startsWith("submit:")).length,1);
 });
+
+test("read-only overlap starts only after durable submitted receipt, and retains serial Save/terminal ordering",async()=>{
+  const h=harness(),events=[];
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,
+    afterSubmitted:async(t,next)=>{
+      assert.equal(h.saved.items.find(i=>i.id===t.id).state,"submitted");
+      assert.equal(h.saved.items.filter(i=>i.state==="submitted").length,1);
+      events.push(["submitted",t.owner.inn,next?.inn??null]);
+    },
+    afterTerminal:async t=>{
+      assert.equal(h.saved.items.find(i=>i.id===t.id).state,"parsed");
+      events.push(["terminal",t.owner.inn]);
+    }});
+  assert.equal(out.stopped,null);
+  assert.deepEqual(events,companies.flatMap((r,i)=>[
+    ["submitted",r.inn,companies[i+1]?.inn??null],["terminal",r.inn]
+  ]));
+  assert.equal(h.peak,1);
+});
+test("overlap hook failure drains acknowledged receipt and prevents later Save",async()=>{
+  const h=harness();
+  const out=await runSabyExportPipeline({...h.opts,maxPending:1,afterTerminal:async()=>{},
+    afterSubmitted:()=>{throw Error("overlap unavailable");}});
+  assert.equal(out.stopped,"post_terminal_error");
+  assert.equal(out.ledger.items.length,1);
+  assert.equal(out.ledger.items[0].state,"parsed");
+  assert.equal(h.calls.filter(c=>c.startsWith("submit:")).length,1);
+});
+test("overlap never starts for an uncertain or unpersisted submit",async()=>{
+  for(const kind of ["submit","disk"]){
+    const h=harness();let starts=0;
+    if(kind==="submit")h.opts.adapter.submit=async()=>{throw Error("uncertain");};
+    else {
+      const persist=h.opts.persistLedger;
+      h.opts.persistLedger=async state=>{
+        if(state.items.some(t=>t.state==="submitted"))throw Error("disk");
+        await persist(state);
+      };
+    }
+    const out=await runSabyExportPipeline({...h.opts,maxPending:1,afterTerminal:async()=>{},
+      afterSubmitted:()=>{starts++;}});
+    assert.equal(starts,0);assert.equal(out.stopped,"submission_uncertain");
+  }
+});

@@ -19,6 +19,7 @@ export async function runSabyExportPipeline({
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
   maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,afterTerminal=null,resumeTerminalSnapshot=false,
+  afterSubmitted=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -36,6 +37,7 @@ export async function runSabyExportPipeline({
     (!resumeTerminalSnapshot||afterTerminal!==null&&snapshot!==null)&&
     (afterTerminal===null||typeof afterTerminal==="function"&&maxPending===1&&
       (snapshot===null||resumeTerminalSnapshot)&&!recoverDownload&&operatorRecovery===null),"INLINE_CONFIG");
+  need(afterSubmitted===null||typeof afterSubmitted==="function"&&maxPending===1&&afterTerminal!==null&&snapshot===null,"LOOKUP_OVERLAP_CONFIG");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
   need(plan.every(r=>r.inn.length===10&&r.name)&&
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
@@ -62,7 +64,7 @@ export async function runSabyExportPipeline({
     (beforeCompany===null||typeof beforeCompany==="function")&&
     (persistRejected===null||typeof persistRejected==="function"),"DEFERRED_CIRCUIT");
   const review=structuredClone(priorDeferred);
-  let idle=0,stopped=null,consecutiveDeferred=0;
+  let idle=0,stopped=null,consecutiveDeferred=0,stopAfterTerminal=false;
   const summary=()=>({
     stopped,ledger:queue.snapshot(),review,
     unprocessed:plan.filter(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn)).map(r=>r.inn)
@@ -132,6 +134,7 @@ export async function runSabyExportPipeline({
     try{await afterTerminal(committed,observation);}
     catch{stopped="post_terminal_error";onDiagnostic({stage:"inline_repair_stopped",inn:t.owner.inn,
       reason:"supplement_unavailable",new_save:false});}
+    if(stopAfterTerminal)stopped="post_terminal_error";
   };
   const finishReady=async(t)=>{
     let download,observation;
@@ -186,6 +189,7 @@ export async function runSabyExportPipeline({
       }else if(status.status==="failed"&&status.confirmed_terminal===true&&terminalReasons.has(status.reason)){
         await queue.fallback(t.id,status.reason,{confirmedTerminal:true});progress=true;
         if(status.reason==="service_limit")stopped="service_limit";
+        else if(stopAfterTerminal)stopped="post_terminal_error";
       }else if(status.status!=="pending")await uncertain(t,"manual_review");
       if(stopped)break;
     }
@@ -248,11 +252,22 @@ export async function runSabyExportPipeline({
         if(!sameSabyExportSelection(ticket.selected_request,receipt.selected_request)){
           await uncertain(ticket,"submission_uncertain");break;
         }
-        try{await queue.submitted(ticket.id,receipt.receipt_key);}
+        let submitted;
+        try{submitted=await queue.submitted(ticket.id,receipt.receipt_key);}
         catch(error){
           // A duplicate or missing receipt is ambiguous. A failed
           // durable write also leaves a reserved intent for recovery.
           await uncertain(ticket,"submission_uncertain");break;
+        }
+        if(afterSubmitted){
+          const next=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
+          try{await afterSubmitted(submitted,next?structuredClone(next):null);}
+          catch{
+            // The receipt is already durable: finish it, but never
+            // start another Save after an unexpected overlap failure.
+            stopAfterTerminal=true;
+            onDiagnostic({stage:"lookup_overlap_start_failed",inn:ticket.owner.inn,new_save:false});
+          }
         }
       }else if(receipt?.status==="failed"&&receipt.confirmed_terminal===true&&terminalReasons.has(receipt.reason)){
         await queue.fallback(ticket.id,receipt.reason,{confirmedTerminal:true});

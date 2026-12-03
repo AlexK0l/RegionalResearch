@@ -42,7 +42,7 @@ function serialCost(journal){
   // reserved owner, and the two operations must fit inside that owner's
   // disjoint work interval. Old untimed logs only support aggregate
   // arithmetic, never a per-owner or parallel scheduling claim.
-  if(journal.pilot?.cohort.size_policy==="known_fleet_size_strata_v1"){
+  if(journal.pilot?.cohort.size_policy==="known_fleet_size_strata_v1"&&!journal.run.lookup_overlap){
     const times=readSabySizeCompanyIntervals(journal);
     for(const t of journal.ledger.items){
       const p=rows.filter(e=>e.stage==="prepare"&&e.inn===t.owner.inn);
@@ -70,7 +70,7 @@ export function auditSabyRegionalRouting({journal,baseline,candidates,comparison
   const bm=new Map(baseline.map(r=>[r.inn,r])),cm=new Map(final.map(r=>[r.inn,r])),
     qm=new Map(comparison.rows.map(r=>[r.inn,r]));
   need([bm,cm,qm].every(m=>m.size===ids.length&&ids.every(id=>m.has(id))),"COVERAGE");
-  const timed=journal.pilot.cohort.size_policy==="known_fleet_size_strata_v1";
+  const timed=journal.pilot.cohort.size_policy==="known_fleet_size_strata_v1"&&!journal.run.lookup_overlap;
   const times=timed?readSabySizeCompanyIntervals(journal):null;
   const timeAvailable=timed&&baseline.every(b=>positive(b.elapsed_ms))&&
     ids.every(id=>positive(times.get(id)));

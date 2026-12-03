@@ -128,6 +128,7 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
   const manifest=read(dir,"run.json"),run=manifest.value,saved=read(dir,"ledger.json");
   const samples=pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()}));
   const ids=samples.map(x=>x.inn);
+  need(run.lookup_overlap===undefined||run.lookup_overlap==="two_page_one_receipt_v1","LOOKUP_OVERLAP_MANIFEST");
   need(run.version===1&&run.strategy===SABY_SINGLE_VISIT&&sha40(run.commit)&&run.max_pending===1&&
     run.pilot_sha256===plan.sha&&ids.length===30&&same(run.companies,ids),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
@@ -189,6 +190,7 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
     report=persisted.value;
     need(report.version===1&&report.strategy===SABY_SINGLE_VISIT&&sha40(report.commit)&&
       run.commit===(report.origin_commit??report.commit)&&report.pilot_sha256===plan.sha&&
+      run.lookup_overlap===report.lookup_overlap&&
       report.max_pending===1&&report.production_sqlite_writes===0&&report.openai_requests===0&&
       report.profile_mode==="new_isolated"&&stops.has(report.stopped)&&ms(report.wall_ms)&&
       typeof report.timing_complete==="boolean"&&
