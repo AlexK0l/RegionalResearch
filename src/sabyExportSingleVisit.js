@@ -12,6 +12,7 @@ import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {planSabyExportGaps,mergeSabyExportGapEvidence,summarizeSabyExportGapRepair} from "./sabyExportGapPlan.js";
 import {validateSabySameVisitFleetProof,combineSabySameVisitCategoryProof} from "./sabyExportSameVisitFleet.js";
 import {combineSabyPendingFinance} from "./sabyExportPendingFinance.js";
+import {validateSabyReceiptSidecars} from "./sabyExportReceiptAudit.js";
 
 export const SABY_SINGLE_VISIT="single_visit_gaps_v2";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_INLINE_"+c);};
@@ -119,7 +120,8 @@ export function summarizeSabySingleVisit({ids,ledger,review,unprocessed,stopped,
     interrupted_repairs:rows.filter(r=>r.repair_status==="same_visit_interrupted").length,
     not_repaired:ids.filter(inn=>!rows.some(r=>r.inn===inn)),complete,acceptance_pass:false};
 }
-export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}={}){
+export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false,diagnosticUncertain=false}={}){
+  need(typeof diagnosticUncertain==="boolean"&&(!diagnosticUncertain||!requireComplete),"DIAGNOSTIC_SCOPE");
   const root=fs.realpathSync(path.dirname(dir));
   need(path.dirname(dir)===root&&/^result-\d+$/.test(path.basename(dir))&&
     fs.lstatSync(dir).isDirectory()&&path.dirname(pilotPath)===root&&
@@ -132,11 +134,17 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
   need(run.version===1&&run.strategy===SABY_SINGLE_VISIT&&sha40(run.commit)&&run.max_pending===1&&
     run.pilot_sha256===plan.sha&&ids.length===30&&same(run.companies,ids),"MANIFEST");
   const ledger=createSabyExportQueue({snapshot:saved.value,maxPending:1,persist:async()=>{}}).snapshot();
-  need(ledger.items.every(terminal),"UNRESOLVED_RECEIPT");
+  const unresolved=ledger.items.filter(t=>!terminal(t));
+  // Deliberately separate READ-ONLY inspection from any resume or
+  // completed-run gate. An unknown submission is not a terminal export.
+  need(diagnosticUncertain?unresolved.length===1&&unresolved[0]===ledger.items.at(-1)&&
+    unresolved[0].state==="uncertain"&&unresolved[0].reason==="submission_uncertain"&&!unresolved[0].receipt_key:
+    unresolved.length===0,"UNRESOLVED_RECEIPT");
   need(ledger.items.every(t=>samples.some(s=>s.inn===t.owner.inn&&sabyNameMatches(s.name,t.owner.name))&&
     !(pilot.excluded_receipt_keys||[]).includes(t.receipt_key)),"LEDGER_OWNER");
   validateSabyExportRejections(dir,ledger.items,readSabyResumeFile);
   const files=fs.readdirSync(dir);
+  validateSabyReceiptSidecars(dir,ledger.items,files,readSabyResumeFile);
   // A partial atomic write or unrecognized/orphan evidence is not
   // automatically removed. An operator must reconcile it offline.
   need(!files.some(n=>n.endsWith(".tmp")),"PARTIAL_WRITE");
@@ -157,12 +165,20 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
   for(const name of files.filter(n=>/^(?:observation|comparison|vehicle-evidence|supplement|rejected|inline-repair)-/.test(n))){
     const m=name.match(/^(observation|comparison|vehicle-evidence|supplement|rejected|inline-repair)-([a-f0-9-]{36})\.json$/);
     const t=m&&ledger.items.find(x=>x.id===m[2]);
-    need(t&&(m[1]==="supplement"||m[1]==="inline-repair"||
+    need(t&&(m[1]==="supplement"||m[1]==="inline-repair"&&terminal(t)||
       (m[1]==="rejected"?t.state==="fallback":t.state==="parsed")),"ORPHAN_ARTIFACT");
   }
   const observations=[],inlineRows=[],missingRows=[];
   for(const t of ledger.items){
     const i=ids.indexOf(t.owner.inn),reference=pilot.references[i],row=pilot.cohort.selected[i].row;
+    if(!terminal(t)){
+      const s=read(dir,"supplement-"+t.id+".json").value;
+      need(diagnosticUncertain&&sameOwner(s.owner,t.owner)&&s.owner.verified_at===t.owner.verified_at&&
+        date(s.observed_at)&&Date.parse(s.observed_at)>=Date.parse(t.owner.verified_at)&&
+        Date.parse(s.observed_at)<=Date.parse(t.created_at)&&
+        Date.parse(t.created_at)-Date.parse(s.observed_at)<=180000,"UNCERTAIN_SUPPLEMENT");
+      continue;
+    }
     const evidence=readSabySingleVisitTicket(dir,t);
     if(evidence.observation)observations.push(evidence.observation);
     const filename="inline-repair-"+t.id+".json";
@@ -192,7 +208,7 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
       run.commit===(report.origin_commit??report.commit)&&report.pilot_sha256===plan.sha&&
       run.lookup_overlap===report.lookup_overlap&&
       report.max_pending===1&&report.production_sqlite_writes===0&&report.openai_requests===0&&
-      report.profile_mode==="new_isolated"&&stops.has(report.stopped)&&ms(report.wall_ms)&&
+      report.profile_mode==="new_isolated"&&(diagnosticUncertain?report.stopped==="submission_uncertain":stops.has(report.stopped))&&ms(report.wall_ms)&&
       typeof report.timing_complete==="boolean"&&
       (report.timing_complete?ms(report.cumulative_wall_ms)&&report.cumulative_wall_ms>=report.wall_ms:
         report.cumulative_wall_ms===null)&&
@@ -208,6 +224,7 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
       unprocessed:report.unprocessed,stopped:report.stopped,rows:inlineRows});
     need(same(report.inline_repair,summary),"REPORT_SUMMARY");
   }else{
+    need(!diagnosticUncertain,"DIAGNOSTIC_REPORT_REQUIRED");
     // An unreported segment has unknown elapsed time. This is safe
     // diagnostic continuation, NEVER a matched speed measurement.
     report={version:1,strategy:SABY_SINGLE_VISIT,commit:run.commit,max_pending:1,
@@ -217,8 +234,8 @@ export function loadSabySingleVisitJournal(dir,pilotPath,{requireComplete=false}
   }
   const complete=Boolean(persisted&&report.inline_repair.complete&&missingRows.length===0);
   need(!requireComplete||complete,"INCOMPLETE");
-  return {pilot,pilotSha:plan.sha,samples,ledger,ticket:null,run,report,remaining,deferred,
-    inlineRows,missingRows,complete,mode:"inline_continue",priorSupplement:null,
+  return {pilot,pilotSha:plan.sha,samples,ledger,ticket:diagnosticUncertain?unresolved[0]:null,run,report,remaining,deferred,
+    inlineRows,missingRows,complete,mode:diagnosticUncertain?"diagnostic_only":"inline_continue",priorSupplement:null,
     reportPresent:Boolean(persisted),originalHashes:{manifest:manifest.sha,report:persisted?.sha??null,ledger:saved.sha}};
 }
 

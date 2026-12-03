@@ -369,7 +369,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     lastHistory=await collectSabySerialBaseline({
       previous,timeout:Math.min(receiptTimeout,20000),onDiagnostic,
       read:async()=>{origin();const entries=(await readHistory(page,owner,uiTimeout)).entries;
-        snapshots.push(entries);if(snapshots.length>2)snapshots.shift();return entries;}
+        snapshots.push(entries);return entries;}
     });
     const close=await one(history.locator(HISTORY_CLOSE),"HISTORY_CLOSE",uiTimeout);
     origin();await close.click({timeout:uiTimeout});

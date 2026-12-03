@@ -1525,3 +1525,14 @@ a fresh card guard. Persist the proof before returning SUBMITTED;
 the existing durable submitted/ready/download/workbook gates remain.
 No unbaselined fast READY, unknown notice, same-name-only proof,
 automatic repeat, or retroactive claim from the interrupted run.
+
+The stopped-run audit has an explicit diagnostic-only path for one
+last uncertain submission with no acknowledged key. It validates the
+original plan, report, ledger, terminal evidence, and unknown owner's
+pre-Save supplement without changing any artifact or permitting resume.
+It may check an already-downloaded operator workbook against exact
+reserved owner/KPP and selected sections, but does NOT associate it
+with the historical receipt or accept it as an automated benchmark.
+The ordinary completed-run gate still rejects the old unresolved
+submission. New fast-ready sidecars are checked in journal replay;
+an orphan, conflicting owner/key, or nonreproducible proof is rejected.
