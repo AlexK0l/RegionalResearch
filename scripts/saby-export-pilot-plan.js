@@ -5,7 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {createHash} from "node:crypto";
-import {buildSabyExportPilot} from "../src/sabyExportPilot.js";
+import {buildSabyExportPilot,validateSabyExportPilot} from "../src/sabyExportPilot.js";
+import {createSabyHistoricalNavigationIndex} from "../src/sabyHistoricalNavigation.js";
 import {auditCompletedSabyExports} from "../src/sabyExportCompleted.js";
 import {chooseSabySizePilot,describeSabySizePilot} from "../src/sabyExportSizePilot.js";
 const arg=k=>process.argv.slice(2).find(x=>x.startsWith("--"+k+"="))?.slice(k.length+3);
@@ -20,6 +21,9 @@ function main(){
   const limit=Number(arg("limit")??8);
   need(Number.isInteger(limit)&&limit>=2&&limit<=30,"LIMIT");
   need(!sizeBalanced||limit===30,"SIZE_LIMIT");
+  const reuseNavigation=process.argv.includes("--reuse-navigation");
+  need(!reuseNavigation||region==="auto"&&sizeBalanced,"NAVIGATION_SCOPE");
+  const navigation=reuseNavigation?createSabyHistoricalNavigationIndex():null;
   const db=new DatabaseSync(dbfile,{readOnly:true});
   let plan;
   try{
@@ -34,6 +38,7 @@ function main(){
       need(row?.id&&row?.payload,"COMPLETED_CHECKPOINT_MISSING");
       const cp=JSON.parse(row.payload);
       need(cp.region===selectedRegion,"CHECKPOINT_REGION");
+      navigation?.addResult(cp.final_result);
       return buildSabyExportPilot(cp,{sourceId:row.id,excluded,excludedReceiptKeys:prior.receiptKeys,limit,sizeBalanced});
     };
     if(region==="auto"){
@@ -68,6 +73,10 @@ function main(){
     }
   }finally{db.close();}
   if(limit===30)need(plan.references.length===30,"INSUFFICIENT_30_NEW_COMPANIES");
+  if(navigation){
+    plan=validateSabyExportPilot({...plan,candidate_navigation_hints:navigation.plan(plan.cohort.selected)});
+    console.log("[SABY_HISTORICAL_NAVIGATION_PLAN] "+JSON.stringify(plan.candidate_navigation_hints.summary));
+  }
   const bytes=JSON.stringify(plan,null,2)+"\n";
   need(Buffer.byteLength(bytes)<=32*1024*1024,"PLAN_SIZE");
   const fd=fs.openSync(out,"wx",0o600);

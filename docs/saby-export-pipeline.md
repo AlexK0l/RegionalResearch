@@ -1457,3 +1457,20 @@ is restarted by the existing guarded wrapper. This test remains an
 architecture capability and matched quality test, not a 648-owner
 regional speed acceptance. Do not spend hundreds of exports before
 proving the cross-tab ordinary UI is safe and actually faster.
+
+### Historical navigation reuse without transferring company data
+
+The new overlap planner also scans the already-read latest completed
+regional checkpoints for historical exact INN/name, nine-digit KPP
+and safe observed private card route. Only a consistent same-owner
+route can become a candidate navigation hint; conflicting route IDs,
+KPPs or names block the shortcut. No phone, email, finance or vehicle
+value is imported from another regional study. Existing own navigation
+hints are not overwritten. The historical verification timestamp is
+preserved, and the live export resolver still proves the current
+scoped owner and matching KPP. The immutable pilot records the
+candidate-only hints separately from the original baseline rows.
+This reuses existing bounded read-only planning, with no second
+SQLite scan and no extra Saby request to discover the hint. The
+aggregate preflight reports usable hints; it does not claim that a
+historical route will still be live or that a full region is faster.

@@ -238,6 +238,7 @@ elif [ "$PILOT" = 1 ]; then
   REGION="Республика Карелия"
   SIZE_ARGS=()
   if [ "$SIZED" = 1 ]; then REGION=auto; SIZE_ARGS=(--size-balanced); fi
+  if [ "$OVERLAP" = 1 ]; then SIZE_ARGS+=(--reuse-navigation); fi
   sudo -u regionalresearch "$NODE" --max-old-space-size=512 "$CODE/scripts/saby-export-pilot-plan.js" \
     --runroot="$RUNROOT" \
     --db="$APP/data/checkpoints.sqlite" \

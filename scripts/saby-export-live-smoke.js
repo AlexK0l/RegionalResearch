@@ -30,6 +30,7 @@ import {observeSabySameVisitFleetProof,observeSabyIndependentCategoryProof,
 import {observeSabyPendingFinance,attachSabyPendingFinance} from "../src/sabyExportPendingFinance.js";
 import {createSabyLookupOverlap,SABY_LOOKUP_OVERLAP} from "../src/sabyExportLookupOverlap.js";
 import {trackSabySessionSockets} from "../src/sabySearchTransport.js";
+import {withSabyHistoricalNavigationHint} from "../src/sabyHistoricalNavigation.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal,readSabySingleVisitTicket,makeSabySingleVisitRow,
   summarizeSabySingleVisit,sabySingleVisitCollectionSettings} from "../src/sabyExportSingleVisit.js";
 
@@ -119,6 +120,9 @@ async function main(){
   }
   const samples=pilot?pilot.cohort.selected.map(e=>({inn:sabyInn(e.row["ИНН"]),name:String(e.row["Организация"]).trim()})):smokeSamples;
   const sourceRows=new Map((pilot?.cohort.selected||[]).map(e=>[sabyInn(e.row["ИНН"]),e.row]));
+  const lookupRows=new Map(sourceRows);
+  for(const hint of pilot?.candidate_navigation_hints?.hints||[])
+    lookupRows.set(hint.inn,withSabyHistoricalNavigationHint(sourceRows.get(hint.inn),hint));
   const references=new Map((pilot?.references||[]).map(e=>[e.inn,e]));
   const regionalClaims=pilot?.regional_phone_claims?readSabyRegionalPhoneClaims(pilot.regional_phone_claims):null;
   const supplements=new Map(),pendingFinance=new Map();
@@ -215,7 +219,7 @@ async function main(){
     const collectionSettings=inline?sabySingleVisitCollectionSettings(settings,{isolated,ready:true,
       scopedEmpty:String(process.env.SABY_SCOPED_EMPTY_ENABLED??"true").toLowerCase()!=="false"}):settings;
     const lookup=async(cardPage,r)=>openSabyExportCard(cardPage,r,collectionSettings,{
-      sourceRow:sourceRows.get(r.inn),onEvent:e=>emitEvent({...e,inn:r.inn,lookup_prefetch:true})});
+      sourceRow:lookupRows.get(r.inn),onEvent:e=>emitEvent({...e,inn:r.inn,lookup_prefetch:true})});
     const spareTrackers=[];
     if(overlap)need(context.pages().length===1,"LOOKUP_OVERLAP_CONTEXT");
     const overlapLookup=overlap?createSabyLookupOverlap({initialPage:page,delayMs:settings.delayMs,
@@ -230,7 +234,7 @@ async function main(){
         // The persisted verified ticket's exact route is the navigation
         // hint for recovery, not an older hint from the checkpoint.
         const sourceRow=recoveryTicket?freshSabyExportSourceRow(r,{...recoveryTicket.owner,verified:true}):
-          sourceRows.get(r.inn);
+          lookupRows.get(r.inn);
         const event=e=>log({...e,inn:r.inn});
         let card=prefetchedCard;
         if(card){
