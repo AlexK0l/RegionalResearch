@@ -1474,3 +1474,18 @@ This reuses existing bounded read-only planning, with no second
 SQLite scan and no extra Saby request to discover the hint. The
 aggregate preflight reports usable hints; it does not claim that a
 historical route will still be live or that a full region is faster.
+
+Resource and contact safeguards for the live overlap suite: two worker
+pages may coexist with the existing short-lived public registered-name
+verification tab (not two total browser pages). The isolated VPS unit
+has a 1500 MiB memory and 512 MiB swap limit; before service stop the
+ordinary queue guards remain mandatory, after stop the overlap
+preflight checks at least 1 GiB available memory and 2 GiB free disk.
+Before each speculative lookup require at least 512 MiB host available
+RAM; otherwise skip only lookahead, not the next sequential company.
+An OOM or uncertain export still stops and requires ledger
+reconciliation; never automatically replay Save. For overlap
+acceptance, allow the full existing owner-scoped contact disclosure
+when the workbook requires cross-checking, not just the previously
+visible fields. This is intended to address lost fresh baseline
+contacts and must be measured, not presumed.

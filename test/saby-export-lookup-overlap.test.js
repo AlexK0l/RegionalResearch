@@ -46,3 +46,17 @@ test("drain cancels a not-yet-started read and disallows future work",async()=>{
   assert.equal(opens,0);
   assert.throws(()=>o.start(ticket(b,"b"),c),/DURABLE_RECEIPT/);
 });
+
+test("low memory skips only lookahead, not the next sequential owner",async()=>{
+  const first={},second={};let opens=0,reads=0,allowed=false;
+  const o=createSabyLookupOverlap({initialPage:first,openPage:async()=>{opens++;return second;},
+    wait:async()=>{},canLookup:async()=>allowed,lookup:async(page,row)=>{
+      reads++;return {owner:{...row,verified:true},verifyOwner:async()=>true};
+    }});
+  o.start(ticket(a,"a"),b);assert.equal(await o.take(b,first),null);
+  assert.equal(opens,0);assert.equal(reads,0);
+  allowed=true;o.start(ticket(b,"b"),c);
+  assert.equal((await o.take(c,first)).page,second);
+  assert.equal(opens,1);assert.equal(reads,1);
+  await o.drain();
+});

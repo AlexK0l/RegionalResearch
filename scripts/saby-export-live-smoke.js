@@ -223,6 +223,13 @@ async function main(){
     const spareTrackers=[];
     if(overlap)need(context.pages().length===1,"LOOKUP_OVERLAP_CONTEXT");
     const overlapLookup=overlap?createSabyLookupOverlap({initialPage:page,delayMs:settings.delayMs,
+      // Leave headroom for the existing temporary public identity tab.
+      // Do not turn low memory into a company review or another Save.
+      canLookup:async()=>{
+        const info=await fs.readFile("/proc/meminfo","utf8");
+        const available=Number(/^MemAvailable:\s+(\d+)\s+kB$/m.exec(info)?.[1]);
+        return Number.isSafeInteger(available)&&available>=524288;
+      },
       openPage:async()=>{
         need(context.pages().length===1,"LOOKUP_OVERLAP_PAGE_CAP");
         const spare=await context.newPage();spare.setDefaultTimeout(6000);
@@ -302,7 +309,7 @@ async function main(){
             try{
               const record=await collectSabySectionsOnExportCard(adapter.currentPage(),row,collectionSettings,{
                 contacts:gaps.contacts,financials:gaps.financials,trucks:gaps.trucks,
-                visibleContactsOnly:gaps.reasons.includes("contacts_visible_crosscheck"),
+                visibleContactsOnly:!overlapRun&&gaps.reasons.includes("contacts_visible_crosscheck"),
                 freshContactFields:{phones:!candidate?.phones.length,emails:!candidate?.emails.length},
                 reconcileExportSummary:(summary,readOwner)=>observeSabySameVisitFleetProof({ticket,evidence,reference,summary,readOwner,
                   onDiagnostic:d=>log({stage:"fleet_export_proof",inn,...d})}),

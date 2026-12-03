@@ -5,9 +5,9 @@ import {setTimeout as sleep} from "node:timers/promises";
 export const SABY_LOOKUP_OVERLAP="two_page_one_receipt_v1";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_LOOKUP_"+c);};
 const key=r=>JSON.stringify([r?.inn,r?.name]);
-export function createSabyLookupOverlap({initialPage,openPage,lookup,delayMs=1500,wait=sleep,onEvent=()=>{}}={}){
+export function createSabyLookupOverlap({initialPage,openPage,lookup,delayMs=1500,wait=sleep,canLookup=async()=>true,onEvent=()=>{}}={}){
   need(initialPage&&typeof openPage==="function"&&typeof lookup==="function"&&typeof wait==="function"&&
-    typeof onEvent==="function"&&Number.isInteger(delayMs)&&delayMs>=250&&delayMs<=30000,"CONFIG");
+    typeof onEvent==="function"&&typeof canLookup==="function"&&Number.isInteger(delayMs)&&delayMs>=250&&delayMs<=30000,"CONFIG");
   let active=initialPage,spare=null,pending=null,closed=false;
   const seen=new Set(),emit=(stage,inn,fields={})=>{try{onEvent({stage,inn,...fields});}catch{/* diagnostics only */}};
   function start(ticket,next){
@@ -26,6 +26,8 @@ export function createSabyLookupOverlap({initialPage,openPage,lookup,delayMs=150
       try{
         emit("lookup_overlap_started",row.inn,{after_durable_receipt:true});
         await wait(delayMs);
+        if(closed)return {cancelled:true};
+        if(await canLookup()!==true){emit("lookup_overlap_skipped",row.inn,{reason:"resource_guard"});return {skipped:true};}
         if(closed)return {cancelled:true};
         if(!spare)spare=await openPage();
         need(spare&&spare!==ownerPage&&active===ownerPage,"PAGE_ISOLATION");
@@ -47,6 +49,7 @@ export function createSabyLookupOverlap({initialPage,openPage,lookup,delayMs=150
     const began=performance.now(),result=await job.promise;
     pending=null;
     if(result.error)throw result.error;
+    if(result.skipped)return null;
     need(!result.cancelled&&result.page===spare&&spare!==active,"HANDOFF");
     // The adapter will independently check browser context, bind the
     // live card again and reconcile old notifications before any Save.

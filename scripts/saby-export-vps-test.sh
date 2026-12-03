@@ -330,6 +330,17 @@ if ps -u regionalresearch -o comm= | grep -Eq '^[[:space:]]*(node|nodejs|chrome|
   exit 1
 fi
 
+RESOURCE_ARGS=()
+if [ "$OVERLAP" = 1 ]; then
+  echo "=== OVERLAP RESOURCE PREFLIGHT ==="
+  free -m
+  df -h "$RUNROOT"
+  test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 1048576
+  test "$(df -Pk "$RUNROOT" | awk 'NR==2 {print $4}')" -ge 2097152
+  # Two persistent worker pages plus the existing short-lived public
+  # identity verifier. Bound the entire isolated cgroup, not just Node.
+  RESOURCE_ARGS=(-p MemoryAccounting=yes -p MemoryMax=1500M -p MemorySwapMax=512M)
+fi
 echo "=== LIVE EXPORT DIAGNOSTIC ==="
 systemd-run \
   --unit="$UNIT" \
@@ -341,6 +352,7 @@ systemd-run \
   -p TimeoutStopSec=15 \
   -p KillMode=control-group \
   -p UMask=0077 \
+  "${RESOURCE_ARGS[@]}" \
   "${BENV[@]}" \
   --setenv=SABY_PROFILE_DIR="$PROFILE" \
   --setenv=SABY_HEADLESS=false \
