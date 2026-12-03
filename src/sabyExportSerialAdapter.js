@@ -8,6 +8,7 @@ import {sabyInn,sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";
 import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
   readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
+import {stableSabyConcurrentWindow,selectSabyConcurrentReceipt} from "./sabyConcurrentReceipt.js";
 import {observeSabyDownloadNetwork,inspectChromiumDownload,classifySabyDownloadFailure,observeSabyTransferLifecycle}
   from "./sabyExportTransferDiagnostics.js";
 export {classifySabyDownloadFailure} from "./sabyExportTransferDiagnostics.js";
@@ -114,10 +115,11 @@ export function selectSabySerialFastReady({before,known,after,confirmation,notic
   return candidate;
 }
 
-export function inspectSabySerialReady(rows,key){
+export function inspectSabySerialReady(rows,key,allowedPendingKeys=[]){
   if(!Array.isArray(rows))return "ambiguous";
   const matches=rows.filter(r=>r.receipt_key===key);
-  if(matches.length!==1||rows.some(r=>r.receipt_key!==key&&r.pending))return "ambiguous";
+  if(!Array.isArray(allowedPendingKeys)||matches.length!==1||rows.some(r=>r.receipt_key!==key&&r.pending&&
+    !allowedPendingKeys.includes(r.receipt_key)))return "ambiguous";
   const r=matches[0];
   return r.pending&&!r.ready?"pending":r.ready&&r.owner_matched===true?"ready":"ambiguous";
 }
@@ -127,7 +129,7 @@ export function inspectSabySerialReady(rows,key){
 // export or navigation operation. A missing, foreign, or second pending
 // receipt fails closed instead of being treated as an ordinary wait.
 export async function inspectSabyDurablePendingReceipt({ticket,generation,read,
-  observe=null,now=()=>performance.now()}={}){
+  observe=null,allowedPendingKeys=[],now=()=>performance.now()}={}){
   need(ticket?.state==="submitted"&&/^[a-f0-9]{64}$/.test(ticket.receipt_key||"")&&
     generation?.key===ticket.receipt_key&&Number.isFinite(generation.deadline)&&
     typeof generation.observed==="boolean"&&typeof read==="function"&&
@@ -135,7 +137,7 @@ export async function inspectSabyDurablePendingReceipt({ticket,generation,read,
   need(now()<generation.deadline,"RECEIPT_TIMEOUT");
   const rows=await read();
   need(now()<generation.deadline,"RECEIPT_TIMEOUT");
-  const status=inspectSabySerialReady(rows,ticket.receipt_key);
+  const status=inspectSabySerialReady(rows,ticket.receipt_key,allowedPendingKeys);
   need(status!=="ambiguous","RECEIPT_OR_OWNER_AMBIGUOUS");
   if(status==="pending"&&!generation.observed){
     generation.observed=true;
@@ -322,7 +324,7 @@ export function canRecoverSabyDownload(ticket){
 export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSession=false,
   allowFirstUnbaselinedSmoke=false,excludedReceiptKeys=[],uiTimeout=6000,receiptTimeout=45000,downloadTimeout=45000,
   resetCardUi=null,retainCompletedCard=false,observePending=null,durablePending=false,takePrefetchedCard=null,
-  persistReceiptIntent=null,persistFastReadyProof=null,onEvent=()=>{}}={}){
+  persistReceiptIntent=null,persistFastReadyProof=null,onEvent=()=>{},parallel=null}={}){
   need(page&&typeof openVerifiedCard==="function"&&exclusiveSession===true&&typeof onEvent==="function"&&
     [uiTimeout,receiptTimeout,downloadTimeout].every(n=>Number.isInteger(n)&&n>=1000&&n<=90000)&&
     Array.isArray(excludedReceiptKeys)&&excludedReceiptKeys.length<=10000&&
@@ -332,7 +334,9 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     typeof durablePending==="boolean"&&(!durablePending||retainCompletedCard)&&
     (takePrefetchedCard===null||durablePending&&retainCompletedCard&&typeof takePrefetchedCard==="function")&&
     (persistReceiptIntent===null&&persistFastReadyProof===null||durablePending&&
-      typeof persistReceiptIntent==="function"&&typeof persistFastReadyProof==="function"),"CONFIG");
+      typeof persistReceiptIntent==="function"&&typeof persistFastReadyProof==="function")&&
+    (parallel===null||durablePending&&retainCompletedCard&&typeof persistReceiptIntent==="function"&&
+      typeof persistFastReadyProof==="function"&&typeof parallel.otherKeys==="function"&&typeof parallel.peerWindow==="function"),"CONFIG");
   const browserContext=takePrefetchedCard?page.context():null;
   const excludedKeys=[...new Set(excludedReceiptKeys)];
   let card=null,prepared=null,active=null,lastHistory=null,lastWindow=null,first=true,poisoned=false,completedCard=null;
@@ -445,11 +449,22 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     }while(Date.now()<until);
     throw Error("SABY_EXPORT_SERIAL_OLD_NOTIFICATION_NOT_CLEARED");
   };
+  const otherKeys=()=>parallel?parallel.otherKeys():[];
+  const quiet=async()=>await toasts().count()===0&&await histories().count()===0;
   const guard=async()=>{origin();need(card&&await card.verifyOwner()===true,"OWNER_CHANGED");};
   const expectTicket=t=>need(active&&active.id===t?.id&&active.key===t.receipt_key&&sameOwner(active.owner,t.owner),"TICKET");
   const adapter={
     maxPending:1,
     currentPage:()=>page,
+    // The coordinator reads only the visible existing history of an
+    // acknowledged peer. All UI actions are still serialized.
+    async concurrentWindow(owner,keys){
+      need(parallel&&active&&keys.includes(active.key)&&!poisoned,"PEER_SCOPE");
+      const a=(await readHistory(page,owner,uiTimeout)).entries;
+      await sleep(100);
+      const b=(await readHistory(page,owner,uiTimeout)).entries;
+      return stableSabyConcurrentWindow(a,b,keys);
+    },
     async resetPreSubmit(row){
       need(!active&&!poisoned&&resetCardUi!==null,"RESET_UNAVAILABLE");
       origin();
@@ -474,7 +489,9 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // runs again after verified-card hydration, since Saby can restore
       // a persistent notification only after the card opens.
       const prior=performance.now();
-      await reconcileOldNotifications(row,e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-prior)}));
+      if(otherKeys().length){
+        need(await quiet(),"PARALLEL_UI_BUSY");
+      }else await reconcileOldNotifications(row,e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-prior)}));
       const started=performance.now();
       const prefetched=takePrefetchedCard?await takePrefetchedCard(row,page):null;
       if(prefetched){
@@ -557,21 +574,29 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       await guard();
       const started=performance.now();
       const onDiagnostic=e=>onEvent({...e,elapsed_ms:Math.round(performance.now()-started)});
-      await reconcileOldNotifications(owner,onDiagnostic);
-      need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
+      const peers=otherKeys();
+      let parallelBefore=null;
+      if(peers.length){
+        need(peers.length===1&&await quiet(),"PARALLEL_UI_BUSY");
+        parallelBefore=await parallel.peerWindow(owner,peers);
+        need(parallelBefore&&await quiet(),"PARALLEL_UI_BUSY");
+      }else{
+        await reconcileOldNotifications(owner,onDiagnostic);
+        need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
+      }
       await guard();
       need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
       const dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
       const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
       // A late notification may have been restored during dialog
       // hydration. Stop before reservation, not after Save.
-      need(await toasts().count()===0&&await histories().count()===0,"LATE_PREEXISTING_NOTIFICATION");
-      prepared={dialog,selection};emit("prepare",started);return structuredClone(selection);
+      need(await quiet(),peers.length?"PARALLEL_UI_BUSY":"LATE_PREEXISTING_NOTIFICATION");
+      prepared={dialog,selection,parallelBefore,peers:[...peers]};emit("prepare",started);return structuredClone(selection);
     },
     async submit(ticket,request){
       need(!active&&!poisoned&&prepared&&ticket?.state==="reserved"&&sameOwner(ticket.owner,card.owner)&&
         sameSabyExportSelection(ticket.selected_request,request)&&sameSabyExportSelection(prepared.selection,request),"SUBMIT");
-      const {dialog}=prepared;
+      const {dialog,parallelBefore,peers=[]}=prepared;
       // All of this occurs AFTER the pipeline's durable reservation.
       // Set poisoned before the click: any uncertain result forbids replay.
       await guard();
@@ -583,9 +608,11 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // Persist the precise pre-click history evidence before Save. The
       // earlier failed run never had this sidecar and cannot be upgraded
       // retrospectively to an acknowledged receipt.
-      const before=lastWindow?structuredClone(lastWindow):null,known=lastHistory?structuredClone(lastHistory):null;
+      const before=parallelBefore?structuredClone(parallelBefore):lastWindow?structuredClone(lastWindow):null,
+        known=parallelBefore?structuredClone(parallelBefore):lastHistory?structuredClone(lastHistory):null;
       const intent=persistReceiptIntent?{version:1,ticket_id:ticket.id,inn:ticket.owner.inn,
-        created_at:ticket.created_at,before,known,excluded_receipt_keys:[...excludedKeys]}:null;
+        created_at:ticket.created_at,before,known,excluded_receipt_keys:[...excludedKeys],
+        ...(parallelBefore?{mode:"known_peer_window_v1",peer_keys:peers}:{})}:null;
       if(intent){await persistReceiptIntent(ticket,intent);await guard();
         need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
         need(sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(dialog)),request),"SELECTION_CHANGED");}
@@ -605,6 +632,34 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       diag("new_history_open_requested");
       const until=Date.now()+receiptTimeout,monotonicDeadline=started+receiptTimeout;
       let key=null,lastState="",readyWindow=null;
+      // A second Save requires the exact known peer to remain visible
+      // and the new ordered first row to be positively attested twice.
+      // This is a separate proof; never reinterpret an old serial intent.
+      if(parallelBefore){
+        let prior=null;
+        while(Date.now()<until){
+          origin();
+          const entries=(await readHistory(page,ticket.owner,uiTimeout)).entries;
+          const candidate=prior&&selectSabyConcurrentReceipt({before,after:prior,confirmation:entries,
+            activeKeys:peers,excludedKeys:excludedKeys,notice});
+          if(candidate){
+            await guard();
+            const confirmed=(await readHistory(page,ticket.owner,uiTimeout)).entries;
+            need(selectSabyConcurrentReceipt({before,after:entries,confirmation:confirmed,
+              activeKeys:peers,excludedKeys:excludedKeys,notice})===candidate&&performance.now()<monotonicDeadline,
+              "PARALLEL_RECEIPT_CHANGED");
+            await persistFastReadyProof(ticket,{version:1,mode:"known_peer_window_v1",ticket_id:ticket.id,
+              inn:ticket.owner.inn,receipt_key:candidate,notice,first:prior,second:entries,confirmed,peer_keys:peers});
+            active={id:ticket.id,key:candidate,owner:structuredClone(ticket.owner),
+              ...(confirmed[0].pending?{generation:{key:candidate,started,deadline:monotonicDeadline,observed:false}}:{})};
+            lastHistory=mergeSabySerialBaseline(known,confirmed);excludedKeys.push(candidate);
+            poisoned=false;first=false;diag("parallel_receipt_verified",{known_peer_count:peers.length});
+            return {status:"submitted",receipt_key:candidate,selected_request:structuredClone(request)};
+          }
+          prior=entries;await sleep(100);
+        }
+        throw Error("SABY_EXPORT_SERIAL_PARALLEL_RECEIPT_TIMEOUT");
+      }
       while(Date.now()<until){
         origin();
         const {entries}=await readHistory(page,ticket.owner,uiTimeout);
@@ -690,6 +745,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         const generation=active.generation;
         need(!poisoned&&page.url()===ticket.owner.source_url,"PENDING_CARD_CHANGED");
         const observed=await inspectSabyDurablePendingReceipt({ticket,generation,
+          allowedPendingKeys:otherKeys(),
           read:async()=>{origin();return (await readHistory(page,ticket.owner,uiTimeout)).entries;},
           observe:observePending?async()=>{
             const began=performance.now();let found=false;
@@ -707,7 +763,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         return {status:"ready",receipt_key:active.key};
       }
       const {entries}=await readHistory(page,ticket.owner,uiTimeout);
-      need(inspectSabySerialReady(entries,active.key)==="ready","READY_CHANGED");
+      need(inspectSabySerialReady(entries,active.key,otherKeys())==="ready","READY_CHANGED");
       return {status:"ready",receipt_key:active.key};
     },
     async download(ticket){
@@ -715,7 +771,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       need(ticket.state==="ready"&&!active.generation,"DOWNLOAD_NOT_READY");
       poisoned=true;
       const started=performance.now(),h=await readHistory(page,ticket.owner,uiTimeout);
-      need(inspectSabySerialReady(h.entries,active.key)==="ready","READY_CHANGED");
+      need(inspectSabySerialReady(h.entries,active.key,otherKeys())==="ready","READY_CHANGED");
       const rows=h.raw.filter(r=>r.title===TITLE&&hash(r.key)===active.key&&r.ready&&r.downloads===1&&matchSabyExportDocumentOwner(r.report,ticket.owner));
       need(rows.length===1,"DOWNLOAD_ROW");
       // Bind the locator itself to the key, not even a checked nth()
@@ -731,7 +787,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       const button=await one(row.locator(UI.download).filter({hasText:/^\s*Скачать\s*$/u}),"DOWNLOAD_BUTTON",uiTimeout);
       need(await row.getAttribute("item-key")===rows[0].key,"DOWNLOAD_ROW_CHANGED");
       const final=await readHistory(page,ticket.owner,uiTimeout);
-      need(inspectSabySerialReady(final.entries,active.key)==="ready"&&await row.getAttribute("item-key")===rows[0].key,"READY_CHANGED");
+      need(inspectSabySerialReady(final.entries,active.key,otherKeys())==="ready"&&await row.getAttribute("item-key")===rows[0].key,"READY_CHANGED");
       const clickedAt=Date.now(),context=page.context();
       const network=observeSabyDownloadNetwork(context);
       const life=observeSabyTransferLifecycle(context);life.add(page);

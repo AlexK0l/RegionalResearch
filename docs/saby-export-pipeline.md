@@ -1813,3 +1813,7 @@ route sidecars distinguish these card-only owners from actual
 receipt owners in the full-region report. The initial local-review
 circuit is bounded at ten consecutive company-specific reviews for
 this full regional plan, not three as in the small pilot.
+
+### Stage12 asynchronous transport capability
+
+The new two-slot transport extension does not reuse the failed concurrent card-lookahead benchmark. It serializes UI actions and permits one additional server-side generation only when the exact already acknowledged peer remains visible and the second card has no competing notification/history. Before the second Save it captures two stable ordered history reads from the peer page. After Save, a unique new first key, unchanged older ordered keys, known peer visibility, positive notice and three reads are required; a ready row must match its own owner. Foreign pending entries are never ignored. A busy peer UI is a pre-Save deferral, not permission to dismiss a pending toast. Existing serial callers retain their original semantics. Actual two-pending Saby behavior is not yet demonstrated; this capability alone is not a speed claim or a production rollout.
