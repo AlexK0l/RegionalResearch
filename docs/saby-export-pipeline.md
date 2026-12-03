@@ -1769,3 +1769,18 @@ or an exact receipt key for the manual file. The ordinary exclusive
 session, visible-notification guard, single new outstanding request,
 and exact receipt-to-owner/file checks remain mandatory. No live
 request is made by retirement itself.
+
+The approved retired journal is now an input source for the new
+regional runner. Restore raw model/year/publication rows and exact
+finance candidates from the eight already parsed vehicle sidecars;
+the old experiment intentionally saved only phone/email digests,
+so those are NOT converted back to numbers or addresses. The two
+original operator files (Arslan and Tagras) are independently parsed
+against the exact prior owner proof, SHA-bound, and staged as manual
+sources, never as the old unknown receipt. The planning copy uses
+these inputs before scheduling remaining work; no duplicate Save is
+permitted for either manual file or the nine old reserved owners.
+All seed and live phone claims participate in a common final
+whole-region ownership pass. Original input rows are unchanged
+until that pass. The new journal stores exact seed hashes and
+provenance separately from live receipt observations.

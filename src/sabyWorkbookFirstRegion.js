@@ -18,19 +18,20 @@ const any=s=>s.contacts||s.financials||s.trucks;
 const own=(record,row)=>record?.identity?.verified===true&&record.identity.inn===sabyInn(row["ИНН"])&&
   sabyNameMatches(record.identity.name,row["Организация"])&&isSabyProfileUrl(record.source_url);
 const mask=g=>({contacts:g.contacts,financials:g.financials,trucks:g.trucks});
-export function planSabyWorkbookRegion(result,{excludedInns=[]}={}){
+export function planSabyWorkbookRegion(result,{excludedInns=[],seedRecords=[]}={}){
   need(sheets.every(s=>Array.isArray(result?.[s]))&&Array.isArray(excludedInns)&&
     excludedInns.every(x=>/^\d{10}$/.test(x)),"PLAN");
-  const e=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}),excluded=new Set(excludedInns);
+  const seeded=prepareSeedPlanningRows(result,seedRecords),
+    e=sabyEligibleRows(seeded.result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}),excluded=new Set(excludedInns);
   const entries=e.eligible.filter(x=>!acceptedLegalStatusProof(x.row)).flatMap(entry=>{
     const sections=mask(sabyWorkGaps(entry,{allVehicleCategories:true}));
     if(!any(sections))return [];
     const inn=sabyInn(entry.row["ИНН"]);
-    return [{inn,name:String(entry.row["Организация"]).trim(),row:entry.row,sections,
+    return [{inn,name:String(entry.row["Организация"]).trim(),row:seeded.originals.get(inn)??entry.row,sections,
       route:inn.length===10&&sections.trucks&&!excluded.has(inn)?"excel":"card"}];
   });
   need(entries.length<=10000,"REGION_LIMIT");
-  return {entries,invalid:e.invalid.length,duplicate:e.duplicates.length,
+  return {entries,seedEntries:seeded.entries,invalid:e.invalid.length,duplicate:e.duplicates.length,
     already_complete:e.eligible.length-entries.length,
     excel:entries.filter(e=>e.route==="excel"),card:entries.filter(e=>e.route==="card")};
 }
@@ -50,6 +51,29 @@ function recordClaims(map,record,row){
   if(record?.contacts?.status==="collected")for(const p of record.contacts.phones||[])
     for(const {phone} of parsePhoneEntries(p))claim(map,phone,row);
 }
+// Compute the remaining tasks using temporary row copies of only the
+// seeded owners. Do not assign new phones in the real result until all
+// live and archival claims have been collected together.
+function prepareSeedPlanningRows(result,seeds){
+  need(Array.isArray(seeds)&&seeds.length<=1000&&new Set(seeds.map(x=>x.inn)).size===seeds.length,"SEEDS");
+  const originals=new Map(),entries=[];
+  if(!seeds.length)return {result,originals,entries};
+  const eligible=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}).eligible;
+  const byInn=new Map(eligible.map(e=>[sabyInn(e.row["ИНН"]),e.row])),copies=new Map();
+  for(const s of seeds){
+    const row=byInn.get(s.inn);
+    need(row&&!acceptedLegalStatusProof(row)&&s.version===1&&["archived_export","operator_supplied"].includes(s.route)&&
+      own(s.record,row)&&s.record.workbook_import&&s.provenance?.file_sha256===s.record.workbook_import.file_sha256,"SEED_OWNER");
+    originals.set(s.inn,row);copies.set(row,structuredClone(row));entries.push({inn:s.inn,row});
+  }
+  const planning={...result};
+  for(const s of sheets)planning[s]=result[s].map(row=>copies.get(row)??row);
+  const claims=rowClaims(planning);
+  for(const s of seeds)recordClaims(claims,s.record,copies.get(originals.get(s.inn)));
+  for(const s of seeds)need(applySabyEnrichment(copies.get(originals.get(s.inn)),s.record,
+    {phoneOwners:claims,transport:true}).status==="ok","SEED_APPLICATION");
+  return {result:planning,originals,entries};
+}
 function newCardResult(row,record,elapsedMs,{strict=false}={}){
   const p=projectSaby187Acceptance(record,row,elapsedMs,{requireRepairOwner:strict});
   if(p.status!=="verified"||!own(record,row))return null;
@@ -60,7 +84,7 @@ function newCardResult(row,record,elapsedMs,{strict=false}={}){
 // Use exactly the stored, validated source records for both claim
 // collection and application. A later fresh competing phone cannot win
 // by traversal order. Existing visible phones are not removed.
-export async function applySabyWorkbookRegionRecords({result,entries,index,readRecord}={}){
+export async function applySabyWorkbookRegionRecords({result,entries,index,readRecord,seedRecords=[]}={}){
   const claims=rowClaims(result),byInn=new Map(entries.map(e=>[e.inn,e]));
   const read=async item=>{
     const x=await readRecord(item.inn);
@@ -68,25 +92,29 @@ export async function applySabyWorkbookRegionRecords({result,entries,index,readR
       (!x.record||own(x.record,byInn.get(x.inn).row)),"RECORD_HASH");
     return x;
   };
+  for(const s of seedRecords){need(byInn.has(s.inn)&&own(s.record,byInn.get(s.inn).row),"SEED_OWNER");
+    recordClaims(claims,s.record,byInn.get(s.inn).row);}
   for(const item of index){
     const x=await read(item);if(x.record)recordClaims(claims,x.record,byInn.get(x.inn).row);
   }
-  let applied=0,phoneConflicts=0,reportedCompanies=0,reportedVehicles=0,reportedModels=0;
+  const applied=new Set();let phoneConflicts=0,reportedCompanies=0,reportedVehicles=0,reportedModels=0;
   let phonesAdded=0,emailsAdded=0,revenuesAdded=0,employeesAdded=0;
-  for(const item of index){
-    const x=await read(item);if(!x.record)continue;
+  const apply=x=>{
+    if(!x.record)return;
     const entry=byInn.get(x.inn),r=applySabyEnrichment(entry.row,x.record,{phoneOwners:claims,transport:true});
-    need(r.status==="ok","APPLICATION");applied++;phoneConflicts+=r.phoneConflicts||0;
+    need(r.status==="ok","APPLICATION");applied.add(x.inn);phoneConflicts+=r.phoneConflicts||0;
     phonesAdded+=Number(r.phoneAdded);emailsAdded+=Number(r.emailAdded);
     revenuesAdded+=Number(r.revenueAdded);employeesAdded+=Number(r.employeesAdded);
-    const f=sabyStoredVehicleWorkbook(entry.row);
-    if(f){reportedCompanies++;reportedVehicles+=f.count;reportedModels+=f.model_rows;}
-  }
-  return {applied,phone_conflicts:phoneConflicts,phones_added:phonesAdded,emails_added:emailsAdded,
+  };
+  for(const s of seedRecords)apply(s);
+  for(const item of index)apply(await read(item));
+  for(const inn of applied){const f=sabyStoredVehicleWorkbook(byInn.get(inn).row);
+    if(f){reportedCompanies++;reportedVehicles+=f.count;reportedModels+=f.model_rows;}}
+  return {applied:applied.size,phone_conflicts:phoneConflicts,phones_added:phonesAdded,emails_added:emailsAdded,
     revenues_added:revenuesAdded,employees_added:employeesAdded,
     reported_companies:reportedCompanies,reported_vehicles:reportedVehicles,reported_models:reportedModels};
 }
-export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter,parse,collectOnCard,collectCard,
+export async function runSabyWorkbookFirstRegion({result,excludedInns=[],seedRecords=[],adapter,parse,collectOnCard,collectCard,
   persistLedger,persistObservation,persistRejected=null,persistRecord,readRecord,beforeCompany=async()=>{},
   classifyCardError=()=>null,onDiagnostic=()=>{},signal=null,allowCardOnlyAfterDefiniteFailure=true}={}){
   need(["openVerified","prepareExport","submit","poll","download","takeCompletedCard","currentPage"]
@@ -96,8 +124,9 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
     (persistRejected===null||typeof persistRejected==="function"),"CONFIG");
   // This is the isolated private regional result, never the active
   // production checkpoint. No mutation until the all-owner claim pass.
-  const plan=planSabyWorkbookRegion(result,{excludedInns}),byInn=new Map(plan.entries.map(e=>[e.inn,e]));
+  const plan=planSabyWorkbookRegion(result,{excludedInns,seedRecords}),byInn=new Map(plan.entries.map(e=>[e.inn,e]));
   const claims=rowClaims(result),index=[],seen=new Set();
+  for(const s of seedRecords)recordClaims(claims,s.record,plan.seedEntries.find(e=>e.inn===s.inn).row);
   const begin=performance.now();
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const save=async(entry,record,route,reason,fields={})=>{
@@ -190,13 +219,15 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
     try{for(const entry of plan.card)await runCard(entry);}
     catch{stopped="card_fallback_systemic";}
   }
-  const applied=await applySabyWorkbookRegionRecords({result,entries:plan.entries,index,readRecord});
+  const allEntries=[...new Map([...plan.seedEntries,...plan.entries].map(e=>[e.inn,e])).values()];
+  const applied=await applySabyWorkbookRegionRecords({result,entries:allEntries,index,readRecord,seedRecords});
   const unknown=plan.entries.filter(e=>!seen.has(e.inn)).map(e=>e.inn);
-  const deferred=plan.entries.filter(e=>sabyHasWork(sabyWorkGaps({row:e.row,transport:true},{allVehicleCategories:true}))).length;
+  const deferred=allEntries.filter(e=>sabyHasWork(sabyWorkGaps({row:e.row,transport:true},{allVehicleCategories:true}))).length;
   return {version:1,scope:"workbook_first_region_v1",scheduled:plan.entries.length,
     planned_excel:plan.excel.length,planned_card:plan.card.length,invalid:plan.invalid,duplicate:plan.duplicate,
     processed:index.length,unprocessed:unknown,remaining_gaps:deferred,complete:!stopped&&!unknown.length,
     stopped,wall_ms:Math.max(1,Math.round(performance.now()-begin)),row_index:index,
+    ...(seedRecords.length?{seeded_companies:seedRecords.length,seed_index:seedRecords.map(s=>({inn:s.inn,sha:hash(s),route:s.route}))}:{}),
     receipts:transfer?.ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason??null}))||[],
     ...applied,production_sqlite_writes:0,openai_requests:0};
 }

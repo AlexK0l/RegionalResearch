@@ -102,3 +102,24 @@ test("completed regional journal preserves exact receipt and row bindings; unkno
     assert.throws(()=>auditCompletedSabyExports(root),/ROW_HASH/);
   }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test("seeded Excel inventory avoids a new Save and is applied with all later phone claims",async()=>{
+  const h=harness(),o=owners[0],fileBytes=file(o);
+  const {importSabyWorkbookBytes}=await import("../src/sabyWorkbookFirstRecord.js");
+  const plan=importSabyWorkbookBytes({bytes:fileBytes,row:h.result.direct_buyers[0],owner:o,
+    selection:SABY_EXPORT_REQUEST,importedAt:new Date().toISOString(),sections:{contacts:true,financials:true,trucks:true}});
+  const seed={version:1,inn:o.inn,route:"operator_supplied",reason:plan.reason,record:plan.record,
+    provenance:{kind:"independent_operator_workbook",file_sha256:plan.record.workbook_import.file_sha256,
+      historical_receipt_correlated:false}};
+  const before=structuredClone(h.result);
+  const frozen=planSabyWorkbookRegion(h.result,{excludedInns:[o.inn],seedRecords:[seed]});
+  assert.deepEqual(h.result,before);
+  assert.ok(!frozen.excel.some(e=>e.inn===o.inn));
+  const report=await runSabyWorkbookFirstRegion({...h.opts,excludedInns:[o.inn],seedRecords:[seed]});
+  assert.equal(report.complete,true);assert.equal(report.seeded_companies,1);assert.equal(report.reported_vehicles,4);
+  assert.deepEqual(h.calls.filter(x=>x.startsWith("save:")),["save:"+ids[1]]);
+  assert.ok(!h.calls.includes("card:"+o.inn));
+  assert.equal(h.result.direct_buyers[0]["Телефон"],"");
+  assert.equal(h.result.direct_buyers[1]["Телефон"],"");
+  assert.equal(report.phone_conflicts,2);
+});

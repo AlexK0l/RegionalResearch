@@ -11,6 +11,7 @@ import {spawnSync} from "node:child_process";
 import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {auditCompletedSabyExports} from "../src/sabyExportCompleted.js";
+import {loadRetiredWorkbookSeeds} from "../src/sabyRetiredWorkbookSeeds.js";
 import {planSabyWorkbookRegion,runSabyWorkbookFirstRegion} from "../src/sabyWorkbookFirstRegion.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {readSabyResumeFile} from "../src/sabyExportResume.js";
@@ -59,22 +60,38 @@ async function main(){
   const s=source(region);
   // This guard is deliberately BEFORE any browser, output journal or Save.
   // Never start from a new directory/profile to evade an older unknown receipt.
-  const prior=auditCompletedSabyExports(root);
-  const plan=planSabyWorkbookRegion(s.result,{excludedInns:prior.excluded});
+  // This is the only caller opting into the exact approved historical
+  // retirement; other unknown receipts still block before any browser.
+  const prior=auditCompletedSabyExports(root,{allowRetiredArslanPilot:true});
+  const old=prior.retired?.length?loadRetiredWorkbookSeeds(root,s.result):{seeds:[],skipped:[],decision:null};
+  const seedRecords=old.seeds;
+  const excluded=[...new Set([...prior.excluded,...seedRecords.map(x=>x.inn)])];
+  const plan=planSabyWorkbookRegion(s.result,{excludedInns:excluded,seedRecords});
+  const seedIndex=seedRecords.map(x=>({inn:x.inn,sha:sha(JSON.stringify(x)),route:x.route}));
+  // Source SHA freezes SQLite; input proof additionally freezes exact
+  // archival/manual source files independent of import-time timestamps.
+  const inputProof=sha(JSON.stringify({checkpoint:s.source_sha256,retired:prior.retired??[],
+    seeds:seedRecords.map(x=>({inn:x.inn,provenance:x.provenance})),skipped:old.skipped}));
   const manifest={version:1,strategy:"workbook_first_region_v1",commit:rev,max_pending:1,region,
     source_checkpoint:s.checkpoint,source_sha256:s.source_sha256,companies:plan.entries.map(e=>e.inn),
     excel_inns:plan.excel.map(e=>e.inn),card_inns:plan.card.map(e=>e.inn),
-    excluded_receipt_keys:prior.receiptKeys};
+    excluded_receipt_keys:prior.receiptKeys,
+    ...(old.decision?{retired_experiments:prior.retired}:{}),input_sha256:inputProof,
+    ...(seedIndex.length?{seed_index:seedIndex}:{}),seed_reviews:old.skipped};
   if(has("verify-only")){
     emit("SABY_WORKBOOK_REGION_PLAN",{source_checkpoint:s.checkpoint,source_sha256:s.source_sha256,region,
-      scheduled:plan.entries.length,excel:plan.excel.length,card:plan.card.length,
+      input_sha256:inputProof,scheduled:plan.entries.length,excel:plan.excel.length,card:plan.card.length,
+      archived_seed_companies:seedRecords.filter(x=>x.route==="archived_export").length,
+      manual_seed_companies:seedRecords.filter(x=>x.route==="operator_supplied").length,
+      retired_experiments:prior.retired?.map(x=>({stamp:x.stamp,inn:x.inn,receipt_still_unknown:true}))??[],
       original_goal_measured:false,production_sqlite_writes:0,new_exports:0});return;
   }
   need(has("idle-confirmed")&&has("exclusive-session-confirmed")&&has("live-confirmed")&&
-    arg("source-sha256")===s.source_sha256&&cmd("systemctl",["show","regionalresearch","-p","ActiveState","--value"])==="inactive","OPT_IN");
+    arg("source-sha256")===s.source_sha256&&arg("input-sha256")===inputProof&&cmd("systemctl",["show","regionalresearch","-p","ActiveState","--value"])==="inactive","OPT_IN");
   await fs.mkdir(out,{mode:0o700});
   await write(out,"run.json",manifest);
   await write(out,"ledger.json",createSabyExportQueue({maxPending:1,persist:async()=>{}}).snapshot());
+  for(const seed of seedRecords)await write(out,"seed-"+seed.inn+".json",seed);
   const profile=await fs.mkdtemp(path.join(out,"profile-")),downloads=await fs.mkdtemp(path.join(out,"downloads-"));
   await fs.chmod(profile,0o700);await fs.chmod(downloads,0o700);
   let report=null;
@@ -98,7 +115,7 @@ async function main(){
         persistFastReadyProof:(t,proof)=>write(out,"receipt-fast-ready-"+t.id+".json",proof)});
       let visits=0;
       const classify=e=>e instanceof browser.SabyReview&&e.scope==="company"&&isSabyExportDeferredReason(e.code)?e.code:null;
-      report=await runSabyWorkbookFirstRegion({result:s.result,excludedInns:prior.excluded,adapter,
+      report=await runSabyWorkbookFirstRegion({result:s.result,excludedInns:excluded,seedRecords,adapter,
         parse:(bytes,owner,t)=>parseSabyExportPilot(bytes,owner,t,supplements.get(owner.inn)),
         persistLedger:async ledger=>{
           for(const t of ledger.items.filter(x=>x.state==="reserved"))
@@ -130,6 +147,7 @@ async function main(){
   await write(out,"regional-result.json",s.result);
   await write(out,"regional-result.xlsx",buildWorkbookBuffer(decorateCompanyBasisForExport(s.result)),{binary:true});
   const result={...report,commit:rev,region,source_sha256:s.source_sha256,source_checkpoint:s.checkpoint,
+    input_sha256:inputProof,retired_experiments:prior.retired??[],seed_reviews:old.skipped,
     baseline_scope:"saved_region_remaining_gaps",original_goal_measured:false,regional_speed_measured:false};
   await write(out,"report.json",result);
   emit("SABY_WORKBOOK_REGION_RESULT",result);

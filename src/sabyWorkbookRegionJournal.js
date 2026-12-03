@@ -33,7 +33,17 @@ export function auditSabyWorkbookRegionJournal(dir){
       (t.state==="parsed"||t.state==="fallback"&&["parse_failed","file_mismatch","export_failed"].includes(t.reason))),
     "UNRESOLVED");
   need(same(report.receipts,ledger.items.map(t=>({inn:t.owner.inn,state:t.state,reason:t.reason??null}))),"STATES");
-  const files=fs.readdirSync(dir);
+  const files=fs.readdirSync(dir),seeds=run.seed_index??[];
+  need(Array.isArray(seeds)&&seeds.length<=1000&&new Set(seeds.map(x=>x.inn)).size===seeds.length&&
+    same(seeds,report.seed_index??[])&&(run.input_sha256===undefined||hex(run.input_sha256)&&
+      run.input_sha256===report.input_sha256)&&same(run.retired_experiments??[],report.retired_experiments??[]),"SEED_MANIFEST");
+  for(const s of seeds){
+    need(/^\d{10}$/.test(s.inn)&&hex(s.sha)&&["archived_export","operator_supplied"].includes(s.route)&&
+      !ledger.items.some(t=>t.owner.inn===s.inn),"SEED_SCOPE");
+    const x=load("seed-"+s.inn+".json");
+    need(x.inn===s.inn&&x.route===s.route&&hash(x)===s.sha&&x.record?.identity?.inn===s.inn&&
+      x.record.identity.verified===true&&x.provenance?.file_sha256===x.record.workbook_import?.file_sha256,"SEED_HASH");
+  }
   need(!files.some(n=>n.endsWith(".tmp")),"PARTIAL_WRITE");
   validateSabyReceiptSidecars(dir,ledger.items,files,readSabyResumeFile);
   validateSabyExportRejections(dir,ledger.items,readSabyResumeFile);
@@ -54,6 +64,7 @@ export function auditSabyWorkbookRegionJournal(dir){
     const o=/^observation-([a-f0-9-]{36})\.json$/.exec(f),r=/^record-(\d{10}|\d{12})\.json$/.exec(f);
     if(f.startsWith("observation-"))need(o&&ledger.items.some(t=>t.id===o[1]&&t.state==="parsed"),"ORPHAN");
     if(f.startsWith("record-"))need(r&&ids.includes(r[1]),"ORPHAN");
+    if(f.startsWith("seed-"))need(seeds.some(s=>f==="seed-"+s.inn+".json"),"ORPHAN");
   }
   return {owners:ledger.items.map(t=>t.owner.inn),receiptKeys:ledger.items.map(t=>t.receipt_key),
     companies:ids.length,parsed:ledger.items.filter(t=>t.state==="parsed").length,
