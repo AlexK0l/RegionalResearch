@@ -34,11 +34,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   phoneOwners,collectCard=collectSabySections,onEvent=()=>{},openStore=openSabyStage12ExportStore,
   transferPreflight=runSabyTransferPreflight,makeAdapter=createSabySerialExportAdapter,
   openCard=openSabyExportCard,readEvidence=readSabyExportFirstEvidence,collectOnCard=collectSabySectionsOnExportCard,
-  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=availableMemory}={}){
+  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=availableMemory,
+  recoveryAttempted=new Set()}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
-  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null,latestReceiptKey=null;
+  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null,latestReceiptKey=null,transferReady=false;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
   const pace=async()=>{
     abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
@@ -50,17 +51,16 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(authenticated){
       store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
         account:settings.login,sweepId});
-      if(store?.canSave()){
+      if(store&&(store.canSave()||store.recoverable?.().some(x=>!recoveryAttempted.has(x.ticket.id)))){
         // The old persistent-profile cancellation bug is checked on
         // synthetic local files BEFORE any actual Saby Save.
         const probe=await transferPreflight(context,{onDiagnostic:onEvent});
-        if(!probe?.ok)store.block();
+        transferReady=probe?.ok===true;if(!transferReady)store.block();
       }
     }
   }catch(error){
     await store?.close();throw error;
   }
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
   const reusable=async(l,row)=>{
     const o=l.card?.owner;
     const age=Date.now()-Date.parse(o?.verified_at);
@@ -102,7 +102,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(error instanceof SabyReview)return error;
     // Journal errors are storage failures: do not convert them into a
     // consumed task or a reconnect loop.
-    if(/^SABY_STAGE12_EXPORT_STORE_/.test(error?.message||"")||["EIO","ENOSPC","EROFS","EACCES"].includes(error?.code))throw error;
+    if(/^SABY_(?:STAGE12_EXPORT_STORE|EXPORT_QUEUE)_/.test(error?.message||"")||["EIO","ENOSPC","EROFS","EACCES","EEXIST"].includes(error?.code))throw error;
     return new SabyReview("Saby: XLSX pipeline deferred",{scope:"systemic",code:"export_pipeline_deferred"});
   };
   const fallbackOnCard=async(task,lane,error,prepared)=>{
@@ -136,8 +136,54 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     }
     await pace();return collectCard(l.page,task.row,settings,mask);
   };
+  // Resume only previously acknowledged receipt keys using their
+  // original pre-Save evidence. A failed/missing history remains blocked;
+  // no new Save or paid request is issued by recovery.
+  try{
+    if(transferReady&&store?.recoverable){
+      const candidates=store.recoverable().filter(x=>!recoveryAttempted.has(x.ticket.id));
+      if(candidates.length>2){store.block();emit("stage12_recovery_blocked",{reason:"outstanding_limit"});}
+      else for(const descriptor of candidates){
+        abort();const t=descriptor.ticket;recoveryAttempted.add(t.id);
+        const l=await getLane(0),row={inn:t.owner.inn,name:t.owner.name};
+        l.task={key:"recovery:"+t.id,row:freshSabyExportSourceRow(row,{...t.owner,verified:true})};
+        l.card=null;l.evidence=null;l.modalAttempted=false;
+        let evidence;
+        try{evidence=await store.recoverySupplement(descriptor);}
+        catch(e){if(e?.code!=="ENOENT")throw e;store.block();emit("stage12_recovery_blocked",{reason:"original_supplement_missing"});break;}
+        try{
+          await l.page.bringToFront();
+          const proof=await l.adapter.recoverReady(t,{acknowledged:true});
+          const ready=await store.reconcileRecoveredReady(descriptor,proof);
+          const d=await l.adapter.download(ready);
+          need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
+          let observation,terminal;
+          try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
+          catch{terminal=await store.rejectRecovered(descriptor,{reason:"parse_failed",file_sha256:createHash("sha256").update(d.bytes).digest("hex")});}
+          if(observation)terminal=await store.persistRecovered(descriptor,observation);
+          need(terminal,"RECOVERY_TERMINAL");
+          emit("stage12_export_recovered",{inn:t.owner.inn,parsed:terminal.state==="parsed",new_save:false});
+          await l.adapter.takeCompletedCard(terminal);
+          l.card=null;l.evidence=null;l.task=null;
+        }catch(e){
+          await errorOf(e,{task:l.task});store.block();
+          // Do not continue using a history view or adapter whose exact
+          // transfer failed. Card-only collection may resume in a fresh
+          // browser session without a new export click.
+          unsafe=true;emit("stage12_recovery_blocked",{reason:"exact_receipt_unavailable",new_save:false});break;
+        }
+      }
+    }
+  }catch(error){
+    for(const stop of trackers)stop?.();await store?.close();throw error;
+  }
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
+    // Recovery may have left an unsettled history in this tab. The
+    // current invocation tried that exact key once. Rotate without
+    // touching it; subsequent sessions use cached/card-only work.
+    if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
     const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
       canUseSpare:async()=>!!store?.canSave()&&await freeMemory()>=512*1024*1024,
       abort,onEvent,onError:errorOf,

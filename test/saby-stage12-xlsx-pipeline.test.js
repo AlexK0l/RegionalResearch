@@ -188,3 +188,43 @@ test("native session imports real workbook bytes through durable receipts, then 
     assert.ok(!calls.some(x=>x.startsWith("unexpected_")));
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
+
+test("known interrupted receipt recovery unblocks new Saves only after exact ready and durable parse",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-known-recovery-"))),sweepId=randomUUID();
+  let s;
+  try{
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    const t=await s.queue.reserve(owner(0),SABY_EXPORT_REQUEST);
+    await s.persistSupplement(t,{owner:{...t.owner,verified:true}});
+    const a=await s.queue.submitted(t.id,"a".repeat(64));
+    await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    assert.equal(s.canSave(),false);
+    const candidates=s.recoverable();assert.equal(candidates.length,1);assert.equal(candidates[0].ticket.id,t.id);
+    assert.equal((await s.recoverySupplement(candidates[0])).owner.inn,t.owner.inn);
+    await assert.rejects(s.reconcileRecoveredReady(candidates[0],{status:"ready",receipt_key:"f".repeat(64)}),/RECOVERY_PROOF/);
+    const ready=await s.reconcileRecoveredReady(candidates[0],{status:"ready",receipt_key:a.receipt_key});
+    assert.equal(ready.state,"ready");assert.equal(s.canSave(),false);
+    const o={identity:{status:"matched_export",inn:t.owner.inn,kpp:t.owner.kpp,name:t.owner.name},file_sha256:"b".repeat(64)};
+    await s.persistRecovered(candidates[0],o);
+    assert.equal(s.canSave(),true);assert.equal(s.recoverable().length,0);
+    assert.equal((await s.cached(ids[0])).ticket.state,"parsed");
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
+});
+test("cross-sweep recovery cannot clear an unknown-key reservation",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-unknown-guard-"))),sweepId=randomUUID();
+  let s;
+  try{
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    const t=await s.queue.reserve(owner(0),SABY_EXPORT_REQUEST);
+    await s.queue.submitted(t.id,"a".repeat(64));
+    await s.queue.reserve(owner(1),SABY_EXPORT_REQUEST);
+    await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId:randomUUID()});
+    const [candidate]=s.recoverable();assert.equal(candidate.sweepId,sweepId);
+    await s.reconcileRecoveredReady(candidate,{status:"ready",receipt_key:"a".repeat(64)});
+    await s.persistRecovered(candidate,{identity:{status:"matched_export",inn:t.owner.inn,kpp:t.owner.kpp,name:t.owner.name},
+      file_sha256:"b".repeat(64)});
+    assert.equal(s.recoverable().length,0);assert.equal(s.canSave(),false);
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
+});

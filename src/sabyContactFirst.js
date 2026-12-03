@@ -184,7 +184,7 @@ export async function runSabyContactFirst({
     state.xlsx_pipeline_id=id;
     if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
-    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
+    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
@@ -238,6 +238,7 @@ export async function runSabyContactFirst({
   };
   if(phoneClaims){state.xlsx_phone_additions=phoneClaims.appended;refreshClaims(phoneClaims.initialReconciliation());}
   let nativeEnabled=useExcel,isolatedProfile=null;
+  const recoveryAttempted=new Set();
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   let restarts=0,consecutive=0,circuitOpen=false,browserError="";
   let releaseBrowser,phaseDone=0,phaseTotal=0,rotations=0;
@@ -320,13 +321,14 @@ export async function runSabyContactFirst({
     const {page,settings:browserSettings}=ctx;
     let visits=0;
     const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
-      phoneOwners:ownerMap,collectCard:collectSections,
+      phoneOwners:ownerMap,collectCard:collectSections,recoveryAttempted,
       onEvent:e=>{
         const m=state.xlsx_metrics;
         const key={stage12_export_in_flight:"acknowledged",stage12_export_parsed:"parsed",
           stage12_export_rejected:"rejected",stage12_export_cache_hit:"cacheHits",stage12_visible_fleet:"visibleCards",
           stage12_card_fallback:"cardFallbacks",stage12_pre_save_deferred:"preSaveDeferrals",
-          stage12_lookup_overlapped:"overlappedLookups",stage12_lookup_reused:"reusedLookups"}[e.stage];
+          stage12_lookup_overlapped:"overlappedLookups",stage12_lookup_reused:"reusedLookups",
+          stage12_export_recovered:"recoveredReceipts",stage12_recovery_blocked:"blockedRecoveries"}[e.stage];
         if(key)m[key]++;
         if(e.stage==="stage12_xlsx_session"){m.sessions++;if(!e.exports_enabled)m.blockedSessions++;}
         if(e.stage==="stage12_export_in_flight")m.maxInFlight=Math.max(m.maxInFlight,Number(e.active)||0);
@@ -502,6 +504,7 @@ export async function runSabyContactFirst({
               report.outcomes.some(x=>!delivered.has(x.key)||x.delivered!==true)||
               (!report.rotate&&!report.stoppedByPolicy&&consecutive<settings.consecutiveErrors&&report.unprocessed?.length))
               throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+            if(report.recoveryRotation===true&&report.rotate===true&&!delivered.size)return "rotate";
             if(report.stoppedByPolicy||consecutive>=settings.consecutiveErrors||!delivered.size&&report.unprocessed?.length)throw circuit;
             if(report.rotate)return "rotate";
             continue;

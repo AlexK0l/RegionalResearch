@@ -132,6 +132,15 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
         hex(item.receipt_key)&&receiptKey===item.receipt_key,"RECOVERY_READY_PROOF");
       return changed(item,"ready");
     });},
+    // A restart may interrupt a durably acknowledged generation or
+    // transfer. Only an independently observed exact READY row permits
+    // resuming that receipt. Reserved/unknown-key intents never qualify.
+    reconcileAcknowledgedReady(id,receiptKey,{verifiedReady=false}={}){return transact(s=>{
+      const item=lookup(s,id);
+      need(verifiedReady===true&&["submitted","ready","uncertain"].includes(item.state)&&
+        hex(item.receipt_key)&&receiptKey===item.receipt_key,"ACKNOWLEDGED_READY_PROOF");
+      return changed(item,"ready");
+    });},
     ready(id,receiptKey){return transact(s=>{
       const item=lookup(s,id);
       need(item.state==="submitted"&&receiptKey===item.receipt_key,"READY_RECEIPT");

@@ -312,12 +312,15 @@ export async function readSabyDownloadBytes(download,owner,timeout,{onDiagnostic
   }
 }
 
-export function canRecoverSabyDownload(ticket){
-  return ticket?.state==="uncertain"&&ticket.reason==="download_failed"&&
+export function canRecoverSabyAcknowledgedDownload(ticket){
+  return ["submitted","ready","uncertain"].includes(ticket?.state)&&
     /^[a-f0-9]{64}$/.test(ticket.receipt_key||"")&&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(ticket.id||"")&&
     /^\d{10}$/.test(ticket.owner?.inn||"")&&/^\d{9}$/.test(ticket.owner?.kpp||"")&&
     isSabyProfileUrl(ticket.owner.source_url)&&Boolean(ticket.owner.name);
+}
+export function canRecoverSabyDownload(ticket){
+  return ticket?.state==="uncertain"&&ticket.reason==="download_failed"&&canRecoverSabyAcknowledgedDownload(ticket);
 }
 
 // openVerifiedCard must provide the freshly verified own card root,
@@ -528,8 +531,8 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     // No export dialog or Save action is reachable from this operation.
     // Across browser restarts we require the exact persisted hashed key
     // and owner; never substitute a newer same-company history entry.
-    async recoverReady(ticket){
-      need(!active&&!prepared&&!poisoned&&canRecoverSabyDownload(ticket),"RECOVERY_TICKET");
+    async recoverReady(ticket,{acknowledged=false}={}){
+      need(!active&&!prepared&&!poisoned&&(acknowledged&&parallel?canRecoverSabyAcknowledgedDownload(ticket):canRecoverSabyDownload(ticket)),"RECOVERY_TICKET");
       const started=performance.now();
       const diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
       card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket,page});
