@@ -9,6 +9,7 @@ import {SABY_EXPORT_REQUEST,normalizeSabyExportSelection,sameSabyExportSelection
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {setTimeout as sleep} from "node:timers/promises";
 import {validSabyExportDeferredReview,isSabyExportDeferredReason} from "./sabyExportDeferred.js";
+import {selectSabyLargeFleetRoute} from "./sabySelectiveExportPolicy.js";
 
 const terminalReasons=new Set(["export_failed","download_failed","file_mismatch","parse_failed","service_limit"]);
 const active=new Set(["reserved","submitted","ready","uncertain"]);
@@ -19,7 +20,7 @@ export async function runSabyExportPipeline({
   maxIdlePolls=60,pollMs=1000,wait=sleep,onDiagnostic=()=>{},recoverDownload=false,operatorRecovery=null,
   priorDeferred=[],classifyCardError=null,persistDeferred=null,recoverPreSubmit=null,
   maxConsecutiveDeferred=3,beforeCompany=null,persistRejected=null,afterTerminal=null,resumeTerminalSnapshot=false,
-  afterSubmitted=null,
+  afterSubmitted=null,selectiveRouting=null,
   parse=(bytes,owner,ticket)=>parseSabyExportXlsx(bytes,owner,{expectedSelection:ticket.selected_request})
 }={}){
   need(Array.isArray(companies)&&companies.length<=10000&&typeof persistObservation==="function"&&
@@ -38,6 +39,15 @@ export async function runSabyExportPipeline({
     (afterTerminal===null||typeof afterTerminal==="function"&&maxPending===1&&
       (snapshot===null||resumeTerminalSnapshot)&&!recoverDownload&&operatorRecovery===null),"INLINE_CONFIG");
   need(afterSubmitted===null||typeof afterSubmitted==="function"&&maxPending===1&&afterTerminal!==null&&snapshot===null,"LOOKUP_OVERLAP_CONFIG");
+  // A new opt-in route can use the already verified live card without
+  // reserving a receipt. It cannot coexist with overlap, receipt recovery
+  // or an old snapshot. Existing callers retain the original behavior.
+  const selective=selectiveRouting!==null;
+  need(!selective||maxPending===1&&adapter.maxPending===1&&snapshot===null&&
+    afterSubmitted===null&&afterTerminal!==null&&!recoverDownload&&operatorRecovery===null&&
+    typeof adapter.takeUnsubmittedCard==="function"&&typeof adapter.currentPage==="function"&&
+    ["readEvidence","needsFleet","persistRoute","collectCard","persistCard"].every(k=>typeof selectiveRouting?.[k]==="function"),
+    "SELECTIVE_CONFIG");
   const plan=companies.map(r=>({inn:sabyInn(r?.inn),name:String(r?.name||"").trim()}));
   need(plan.every(r=>r.inn.length===10&&r.name)&&
     new Set(plan.map(r=>r.inn)).size===plan.length,"PLAN");
@@ -63,10 +73,11 @@ export async function runSabyExportPipeline({
   need(Number.isInteger(maxConsecutiveDeferred)&&maxConsecutiveDeferred>=1&&maxConsecutiveDeferred<=10&&
     (beforeCompany===null||typeof beforeCompany==="function")&&
     (persistRejected===null||typeof persistRejected==="function"),"DEFERRED_CIRCUIT");
-  const review=structuredClone(priorDeferred);
+  const review=structuredClone(priorDeferred),cardOnly=[];
   let idle=0,stopped=null,consecutiveDeferred=0,stopAfterTerminal=false;
   const summary=()=>({
     stopped,ledger:queue.snapshot(),review,
+    ...(selective?{card_only:structuredClone(cardOnly)}:{}),
     unprocessed:plan.filter(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn)).map(r=>r.inn)
   });
   const uncertain=async(t,reason)=>{await queue.uncertain(t.id,reason);stopped=reason;};
@@ -201,18 +212,24 @@ export async function runSabyExportPipeline({
       const row=plan.find(r=>!excluded.has(r.inn)&&!review.some(x=>x.inn===r.inn));
       if(!row)break;
       if(beforeCompany)await beforeCompany(row);
-      let owner,selected,preError=null,phase="open",retried=false;
+      let owner,selected,decision=null,preError=null,phase="open",retried=false;
       const prepare=async()=>{
         phase="open";
         owner=await adapter.openVerified(row);
         if(owner?.verified!==true||owner.inn!==row.inn||!sabyNameMatches(row.name,owner.name)||
           !/^\d{9}$/.test(owner.kpp||""))throw Error("SABY_EXPORT_PIPELINE_IDENTITY_UNVERIFIED");
+        if(selective){
+          phase="routing";
+          const evidence=await selectiveRouting.readEvidence(structuredClone(owner),structuredClone(row));
+          decision=selectSabyLargeFleetRoute({owner,evidence,needsFleet:await selectiveRouting.needsFleet(structuredClone(row))});
+          if(decision.route==="card")return;
+        }
         phase="selection";
         selected=normalizeSabyExportSelection(await adapter.prepareExport(owner,structuredClone(SABY_EXPORT_REQUEST)));
         if(!selected)throw Error("SABY_EXPORT_PIPELINE_SELECTION_UNVERIFIED");
       };
       try{await prepare();}catch(error){preError=error;}
-      if(preError&&recoverPreSubmit&&queue.pending()===0){
+      if(preError&&phase!=="routing"&&recoverPreSubmit&&queue.pending()===0){
         // No reservation exists and these adapter methods cannot Save.
         // Only the concrete adapter may positively reset its own UI.
         // Never repeat a server submission or an unresolved receipt.
@@ -236,8 +253,34 @@ export async function runSabyExportPipeline({
           }
           continue;
         }
+        if(phase==="routing"){stopped="selective_route_unverified";break;}
         review.push({inn:row.inn,reason:phase==="open"?"card_unavailable":"selection_unverified"});
         stopped=phase==="open"?"card_open_error":"selection_unverified";break;
+      }
+      if(selective){
+        // Persist the actual fresh route decision before starting its
+        // expensive work. Storage errors propagate; no implicit retry.
+        await selectiveRouting.persistRoute({owner:structuredClone(owner),decision:structuredClone(decision)});
+        onDiagnostic({stage:"selective_route",inn:row.inn,route:decision.route,reason:decision.reason,
+          navigation_total:decision.navigation_total,new_save:false});
+        if(decision.route==="card"){
+          const current=await adapter.takeUnsubmittedCard(owner);
+          need(current,"SELECTIVE_CARD_OWNER");
+          const observation=await selectiveRouting.collectCard({owner:structuredClone(owner),row:structuredClone(row),
+            decision:structuredClone(decision),card:current,page:adapter.currentPage()});
+          need(observation?.inn===row.inn&&["verified","review"].includes(observation.status)&&
+            (observation.status==="review"||observation.owner_proof==="fresh_scoped_owner"&&
+              observation.owner?.inn===owner.inn&&observation.owner?.kpp===owner.kpp&&
+              observation.owner?.source_url===owner.source_url&&sabyNameMatches(owner.name,observation.owner.name)),
+            "SELECTIVE_CARD_RESULT");
+          await selectiveRouting.persistCard({owner:structuredClone(owner),decision:structuredClone(decision),observation});
+          excluded.add(row.inn);
+          cardOnly.push({inn:row.inn,status:observation.status,reason:decision.reason});
+          progress=true;
+          consecutiveDeferred=observation.status==="review"?consecutiveDeferred+1:0;
+          if(consecutiveDeferred>=maxConsecutiveDeferred)stopped="company_review_circuit";
+          continue;
+        }
       }
       consecutiveDeferred=0;
       const ticket=await queue.reserve(owner,selected);

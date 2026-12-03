@@ -1568,3 +1568,42 @@ rather than require an export for every company. Use the same
 operator wrapper and one --stopped-card-continuation=1796277846
 invocation to exercise the optimized card route and compare the
 existing mixed cohort without generating another workbook.
+
+### 2026-12-03 completed stopped-cohort diagnostic: reject card lookahead
+
+The VPS completed the preserved 30-owner diagnostic at e8f3577.
+All 183 local export regressions passed. The original eight workbooks,
+five review dispositions and unknown Save were preserved. No new
+exports, production SQLite writes or OpenAI calls occurred.
+Pinned 187: 1690257 ms. Mixed interrupted export + continuation:
+1929433 ms (14.15% longer). The 17-owner serial baseline suffix was
+1236716 ms; read-only lookahead was 1236566 ms. Both had 21 verified
+owners overall. The mixed result added six uncontested phone pairs and
+five emails without losing matched contacts, but gained no phone owner,
+lost three annual revenues and one complete fleet. The phone owner QA
+passed; overall quality and speed did not. The 2601-vehicle owner
+(1644037241) consumed 657242 ms in the experimental card route and
+627206 ms in 187. Neither completed it, and the parallel route lost the
+415-row verified category available to 187. Do not promote either
+lookahead route or run another identical benchmark.
+
+The prior archive's bulk workbook experiment (Automation 25 pp335-346)
+found shared contacts across unrelated organizations and only 106 of
+359 valid-INN Karelia companies in the regional fleet-filtered file.
+Bulk absence is not evidence of absent vehicles; these files cannot
+replace owner checks or justify removing any regional row. No claim
+about a 10,000 export quota or automatic partner-list modification.
+
+Add a strictly opt-in selective serial scheduler. A freshly verified
+same-owner passive total >=500, or a reconciled category >=250, routes
+only a requested fleet to XLSX. Smaller and unknown fleets use the
+same verified card and original section collector, without any export
+reservation. The thresholds are conservative engineering defaults, not
+an empirically optimized cutoff. Decisions and card-only observations
+have explicit durable callbacks before the next owner. The serial
+adapter can consume a quiet unsubmitted verified card exactly once.
+No overlap, no snapshot/receipt recovery, no hidden endpoint, no change
+to the existing pipeline defaults, and no new production integration.
+The old unknown receipt remains unresolved; no new live selective run
+is authorized by this change. A real large-fleet workbook and its
+independent counts/model completeness must be checked before activation.

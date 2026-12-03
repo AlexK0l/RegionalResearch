@@ -493,6 +493,17 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         /^\d{9}$/.test(o.kpp||"")&&card.root&&typeof card.verifyOwner==="function","OWNER");
       await guard();emit("open_verified",started);return structuredClone(o);
     },
+    // A card-only route consumes the verified, unsubmitted handoff.
+    // It never opens a menu, reserves a receipt, or clicks Save.
+    async takeUnsubmittedCard(owner){
+      need(!poisoned&&!active&&!prepared&&!completedCard&&card&&sameOwner(card.owner,owner)&&
+        page.url()===owner.source_url,"CARD_ONLY_SCOPE");
+      await guard();
+      need(page.url()===owner.source_url&&await toasts().count()===0&&await histories().count()===0&&
+        await visible(page.locator(UI.dialog)).count()===0&&await visible(page.locator(UI.menu)).count()===0,
+        "CARD_ONLY_NOT_QUIET");
+      const current=card;card=null;return current;
+    },
     // Explicit recovery of a previously acknowledged READY receipt.
     // No export dialog or Save action is reachable from this operation.
     // Across browser restarts we require the exact persisted hashed key
@@ -783,7 +794,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   // Preserve the pipeline's existing stop/replay rules. Diagnostic events
   // distinguish failures without copying browser errors, selectors, URLs,
   // raw keys or company/contact text into the operator log.
-  for(const name of ["resetPreSubmit","openVerified","recoverReady","prepareExport","submit","poll","download","takeCompletedCard"]){
+  for(const name of ["resetPreSubmit","openVerified","takeUnsubmittedCard","recoverReady","prepareExport","submit","poll","download","takeCompletedCard"]){
     const operation=adapter[name];
     adapter[name]=async(...args)=>{
       const started=performance.now();
