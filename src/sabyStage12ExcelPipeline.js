@@ -38,7 +38,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
-  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null;
+  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null,latestReceiptKey=null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
   const pace=async()=>{
     abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
@@ -63,8 +63,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
   const reusable=async(l,row)=>{
     const o=l.card?.owner;
-    if(!o||o.inn!==row.inn||!sabyNameMatches(row.name,o.name)||l.page.url()!==o.source_url||
-      !l.evidence||Date.now()-Date.parse(o.verified_at)>150000)return false;
+    const age=Date.now()-Date.parse(o?.verified_at);
+    if(o?.verified!==true||o.inn!==row.inn||!sabyNameMatches(row.name,o.name)||l.page.url()!==o.source_url||
+      !l.evidence||!Number.isFinite(age)||age<0||age>150000)return false;
     try{return await l.card.verifyOwner()===true;}catch{return false;}
   };
   const lookup=async(l,row)=>{
@@ -85,7 +86,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         resetCardUi:p=>resetSabyExportCardUi(p,settings),
         parallel:{otherKeys,allowLateReady:true,excludedKeys:()=>store.excludedKeys(),
           readBaseline:()=>sharedBaseline&&structuredClone(sharedBaseline),publishBaseline:window=>{
-            if(stableSabySerialReadyWindow([window,window]))sharedBaseline=structuredClone(window);
+            if(stableSabySerialReadyWindow([window,window])&&(!latestReceiptKey||window.some(r=>r.receipt_key===latestReceiptKey)))
+              sharedBaseline=structuredClone(window);
           },peerWindow:async(owner,keys)=>{
           const peer=[...active.values()].find(x=>x.lane!==i&&keys.includes(x.ticket.receipt_key));
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
@@ -164,6 +166,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // into a second Save. Keep the verified page for continuation.
         const direct=peers.length>0||!isSabyProfileUrl(l.page.url())||l.card!==null;
         let owner=direct?(await lookup(l,row)).owner:await l.adapter.openVerified(row);
+        const expectedKpp=String(task.row["КПП"]??"").trim();
+        if(expectedKpp&&expectedKpp!==owner.kpp)throw new SabyReview("Saby: row KPP mismatch",{scope:"company",code:"card_changed"});
         let evidence=l.evidence;
         if(evidence?.index&&evidence.navigation_total>0&&evidence.navigation_total<=50){
           const s=await readSummary(l.page,owner.source_url),fleet=s?verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups}):null;
@@ -202,6 +206,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           need(r?.status==="submitted"&&sameSabyExportSelection(r.selected_request,t.selected_request),"SUBMISSION");
           store.rememberKey(r.receipt_key);
           const submitted=await store.queue.submitted(t.id,r.receipt_key);
+          latestReceiptKey=submitted.receipt_key;
           active.set(t.id,{lane:i,ticket:submitted});return submitted;
         }catch(e){
           store.block();unsafe=true;await store.queue.uncertain(t.id,"submission_uncertain");throw e;

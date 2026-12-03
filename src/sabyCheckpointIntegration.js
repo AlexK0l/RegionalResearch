@@ -36,7 +36,7 @@ export async function runCheckpointedSabyStage12({
   recoveryWait = undefined,
   girboPriorOutcomes = {},
   girboLookupFactory = undefined,
-  region="",innRecoveryPriorOutcomes={},innRecoveryPriorStats=null,
+  region="",navigationRegion=region,loadHistoricalNavigation,innRecoveryPriorOutcomes={},innRecoveryPriorStats=null,
   innRecoveryLookupRunner=undefined,onInnRecoveryProgress=async()=>{}
 } = {}) {
   if (!result || !Array.isArray(result.direct_buyers) ||
@@ -68,7 +68,8 @@ export async function runCheckpointedSabyStage12({
   }
   if(signal?.aborted)throw Error("JOB_CANCELLED");
   if(contactFirst)return runSabyContactFirst({
-    result,env,signal,passState,acquireSabyBrowser,onProgress,persistCheckpoint,
+    result,env,signal,passState,acquireSabyBrowser,onProgress,persistCheckpoint,navigationRegion,
+    ...(loadHistoricalNavigation?{loadHistoricalNavigation}:{}),
     ...(sessionRunner?{sessionRunner}:{}),
     ...(collectSections?{collectSections}:{}),
     ...(createExcelSession?{createExcelSession}:{}),

@@ -11,7 +11,8 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
       shouldStop,refreshTask].every(f=>typeof f==="function")&&
     (onOutcome===null||typeof onOutcome==="function"),"CONFIG");
   const slots=new Map(),results=new Map(),skipped=new Set();
-  let stopped=false;
+  let stopped=false,stoppedByPolicy=false;
+  const policyStop=()=>{if(shouldStop())stoppedByPolicy=true;return stoppedByPolicy;};
   const active=()=>[...slots.values()].filter(x=>x.state==="active");
   const tickets=()=>active().map(x=>x.ticket);
   const elapsed=x=>Math.max(1,Math.round(performance.now()-x.started));
@@ -137,9 +138,9 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
     await deliver(x,{record});
   }
   for(const original of tasks){
-    abort();if(stopped||shouldStop())break;
+    abort();if(stopped||policyStop())break;
     const lane=await room();
-    if(lane===null||stopped||shouldStop())break;
+    if(lane===null||stopped||policyStop())break;
     const task=refreshTask(original);
     if(!task){skipped.add(original.key);continue;}
     need(task.key===original.key,"TASK_REFRESH");
@@ -150,7 +151,7 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
     if(prepared.kind==="card"){await cardOutcome(x,prepared);continue;}
     need(prepared.kind==="export","PREPARE");
     await waitForCapacity();if(stopped)break;
-    if(shouldStop())break;
+    if(policyStop())break;
     let ticket;
     try{ticket=await submit(prepared,task,lane);}
     catch(e){await fail(x,e);break;}
@@ -164,7 +165,7 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
       catch(e){await onError(e,{...x,preSave:true});prepared={kind:"card",preError:e};}
       if(prepared.kind==="record"){await deliver(x,{record:prepared.record});continue;}
       if(prepared.kind==="export"){
-        if(shouldStop())break;
+        if(policyStop())break;
         try{ticket=await submit(prepared,task,lane);}
         catch(e){await fail(x,e);break;}
       }
@@ -191,6 +192,6 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
   for(const x of slots.values())if(x.state!=="active"&&x.record&&!results.has(x.task.key))
     await deliver(x,{record:x.record});
   return {outcomes:tasks.flatMap(t=>results.has(t.key)?[results.get(t.key)]:[]),
-    skipped:[...skipped],rotate:stopped,
+    skipped:[...skipped],rotate:stopped,stoppedByPolicy,
     unprocessed:tasks.filter(t=>!results.has(t.key)&&!skipped.has(t.key)).map(t=>t.key)};
 }

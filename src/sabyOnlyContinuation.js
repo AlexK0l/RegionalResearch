@@ -255,7 +255,7 @@ export async function runSabyOnlyContinuation({
     // a memory resume preserves the exact per-section cursor.
     outcome=await runCheckpointedSabyStage12({
       result,env:{...env,SABY_CHECKPOINT_EVERY:"1"},signal,startedAt,
-      girboPriorOutcomes:source.girbo_backfill_outcomes||{},contactFirst:true,passState:contactPassState,
+      girboPriorOutcomes:source.girbo_backfill_outcomes||{},contactFirst:true,passState:contactPassState,navigationRegion:source.region,
       acquireSabyBrowser,sessionRunner,collectSections,
       onProgress:stats=>report(stats),
       onGirboProgress:stats=>onProgress({phase:"saby",step:12,percent:0,statuses:stageStatuses,girboStats:stats}),
