@@ -6,9 +6,10 @@ import os from "node:os";
 import fs from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
 import {createHash} from "node:crypto";
-import {createSabySerialExportAdapter} from "./sabyExportSerialAdapter.js";
+import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
-import {runSabyStage12AsyncBatch} from "./sabyStage12AsyncBatch.js";
+import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
+import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
@@ -37,9 +38,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
-  let store=null,closed=false,visitCount=0,unsafe=false,authenticated=false;
+  let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,sharedBaseline=null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
-  const pace=async()=>{abort();if(visitCount++)await sleep(settings.delayMs,undefined,{signal:signal??undefined});};
+  const pace=async()=>{
+    abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
+    if(remaining>0)await sleep(Math.ceil(remaining),undefined,{signal:signal??undefined});
+    abort();lastVisitStart=performance.now();
+  };
   try{
     authenticated=Boolean(settings.login&&context&&await sessionReady(page));
     if(authenticated){
@@ -56,6 +61,17 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     await store?.close();throw error;
   }
   emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
+  const reusable=async(l,row)=>{
+    const o=l.card?.owner;
+    if(!o||o.inn!==row.inn||!sabyNameMatches(row.name,o.name)||l.page.url()!==o.source_url||
+      !l.evidence||Date.now()-Date.parse(o.verified_at)>150000)return false;
+    try{return await l.card.verifyOwner()===true;}catch{return false;}
+  };
+  const lookup=async(l,row)=>{
+    if(await reusable(l,row)){emit("stage12_lookup_reused",{inn:row.inn});return l.card;}
+    await pace();l.card=await openCard(l.page,row,settings,{sourceRow:l.task.row,onEvent});
+    l.evidence=await readEvidence(l.page,l.card,{onEvent});return l.card;
+  };
   const getLane=async i=>{
     if(!lanes[i]){
       need(i===1&&context.pages().length===1,"PAGE_LIMIT");
@@ -67,16 +83,15 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       l.adapter=makeAdapter({page:l.page,exclusiveSession:true,retainCompletedCard:true,durablePending:true,
         allowFirstUnbaselinedSmoke:true,receiptTimeout:90000,excludedReceiptKeys:store.excludedKeys(),
         resetCardUi:p=>resetSabyExportCardUi(p,settings),
-        parallel:{otherKeys,peerWindow:async(owner,keys)=>{
+        parallel:{otherKeys,allowLateReady:true,excludedKeys:()=>store.excludedKeys(),
+          readBaseline:()=>sharedBaseline&&structuredClone(sharedBaseline),publishBaseline:window=>{
+            if(stableSabySerialReadyWindow([window,window]))sharedBaseline=structuredClone(window);
+          },peerWindow:async(owner,keys)=>{
           const peer=[...active.values()].find(x=>x.lane!==i&&keys.includes(x.ticket.receipt_key));
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
         }},
         persistReceiptIntent:(t,p)=>store.persistIntent(t,p),persistFastReadyProof:(t,p)=>store.persistProof(t,p),
-        onEvent,openVerifiedCard:async(row)=>{
-          const card=await openCard(l.page,row,settings,{sourceRow:l.task.row,onEvent});
-          l.card=card;l.evidence=await readEvidence(l.page,card,{onEvent});
-          return card;
-        }});
+        onEvent,openVerifiedCard:row=>lookup(l,row)});
     }
     return l;
   };
@@ -91,6 +106,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const fallbackOnCard=async(task,lane,error,prepared)=>{
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
     await l.page.bringToFront();
+    if(error instanceof SabyReview&&error.scope==="company")throw error;
     emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
     if(prepared?.cached){
       // A cached source is not a new live card proof. Resolve its exact
@@ -99,7 +115,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         const r={inn:task.inn,name:task.row["Организация"]};
         const source=structuredClone(task.row),hint=freshSabyExportSourceRow(r,prepared.owner);
         source.__evidence={...source.__evidence,...hint.__evidence};
-        const c=await openCard(l.page,r,settings,{sourceRow:source,onEvent});
+        await pace();const c=await openCard(l.page,r,settings,{sourceRow:source,onEvent});
         if(!sameSabyExportVerifiedOwner(c.owner,prepared.owner))return prepared.cached.record;
         const supplement=await collectOnCard(l.page,task.row,settings,mask,c);
         return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
@@ -116,17 +132,21 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       // dialog is not a valid contact/fleet scope.
       if(!error&&!prepared?.selection)return collectOnCard(l.page,task.row,settings,mask,l.card);
     }
-    return collectCard(l.page,task.row,settings,mask);
+    await pace();return collectCard(l.page,task.row,settings,mask);
   };
-  async function collectBatch(tasks){
-    need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=2,"BATCH");
-    const result=await runSabyStage12AsyncBatch({tasks,capacity,lanes:2,
+  async function collectWindow(tasks,options={}){
+    need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
+    const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
       canUseSpare:async()=>!!store?.canSave()&&await freeMemory()>=512*1024*1024,
-      abort,onEvent,onError:errorOf,retryBusyPreSave:true,
-      async prepare(task,i,{active:peers,retryPreSave=false}){
-        await pace();const l=await getLane(i);await l.page.bringToFront();
-        if(retryPreSave&&l.adapter)await l.adapter.resetPreSubmit({inn:task.inn,name:task.row["Организация"]});
-        l.task=task;l.card=null;l.evidence=null;
+      abort,onEvent,onError:errorOf,
+      async prepare(task,i,{active:peers,retryPreSave=false,lookupOnly=false}){
+        const l=await getLane(i);await l.page.bringToFront();
+        const row={inn:task.inn,name:task.row["Организация"]};
+        if(l.task?.key!==task.key){l.card=null;l.evidence=null;l.modalAttempted=false;}
+        if(retryPreSave&&l.adapter&&l.modalAttempted){
+          await l.adapter.resetPreSubmit(row);l.card=null;l.evidence=null;l.modalAttempted=false;
+        }
+        l.task=task;
         const previous=store?.ticketFor(task.inn);
         if(previous?.state==="parsed"){
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
@@ -139,7 +159,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           return {kind:"card",cached,owner,mask:cached.fallback};
         }
         if(!task.sections.trucks||task.inn.length!==10||previous||!store?.canSave())return {kind:"card"};
-        const owner=await l.adapter.openVerified({inn:task.inn,name:task.row["Организация"]});
+        // The next lookup needs no report controls. Even a global
+        // pending notification cannot turn this read-only operation
+        // into a second Save. Keep the verified page for continuation.
+        const direct=peers.length>0||!isSabyProfileUrl(l.page.url())||l.card!==null;
+        let owner=direct?(await lookup(l,row)).owner:await l.adapter.openVerified(row);
         let evidence=l.evidence;
         if(evidence?.index&&evidence.navigation_total>0&&evidence.navigation_total<=50){
           const s=await readSummary(l.page,owner.source_url),fleet=s?verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups}):null;
@@ -159,6 +183,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           }
           emit("stage12_visible_fleet",{inn:task.inn,new_save:false});return {kind:"record",record};
         }
+        if(lookupOnly)return {kind:"lookup",owner};
+        if(direct)owner=await l.adapter.openVerified(row);
+        l.modalAttempted=true;
         const selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);
         return {kind:"export",owner,selection,evidence:l.evidence};
       },
@@ -214,11 +241,18 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           throw e;
         }
       },
+      async release(x,{peers}){
+        const l=lanes[x.lane];await l.page.bringToFront();
+        const r=typeof l.adapter.tryTakeCompletedCard==="function"?await l.adapter.tryTakeCompletedCard(x.terminal):
+          peers.length?{status:"blocked"}:{status:"taken",card:await l.adapter.takeCompletedCard(x.terminal)};
+        if(r.status==="taken")l.modalAttempted=false;return r;
+      },
+      canRepairWhilePending:x=>Boolean(x.plan&&!x.plan.fallback.trucks),
       async repair(x){
         const l=lanes[x.lane];
         try{
           await l.page.bringToFront();
-          const c=await l.adapter.takeCompletedCard(x.terminal);
+          const c=x.card;
           if(!c)return x.record;
           if(!x.plan)return collectOnCard(l.page,x.task.row,settings,x.task.sections,c);
           if(!any(x.plan.fallback))return x.record;
@@ -229,7 +263,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(result.rotate||unsafe||active.size){store?.block();return {...result,rotate:true};}
     return result;
   }
-  return {collectBatch,authenticated,async close(){
+  return {collectBatch:tasks=>collectWindow(tasks),collectWindow,authenticated,async close(){
     if(closed)return;closed=true;
     for(const stop of trackers)stop?.();
     for(const l of lanes.slice(1))await l.page.close().catch(()=>{});

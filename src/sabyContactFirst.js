@@ -181,7 +181,7 @@ export async function runSabyContactFirst({
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
     state.xlsx_pipeline_id=id;
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
-    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
+    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
@@ -308,7 +308,8 @@ export async function runSabyContactFirst({
         const m=state.xlsx_metrics;
         const key={stage12_export_in_flight:"acknowledged",stage12_export_parsed:"parsed",
           stage12_export_rejected:"rejected",stage12_export_cache_hit:"cacheHits",stage12_visible_fleet:"visibleCards",
-          stage12_card_fallback:"cardFallbacks",stage12_pre_save_deferred:"preSaveDeferrals"}[e.stage];
+          stage12_card_fallback:"cardFallbacks",stage12_pre_save_deferred:"preSaveDeferrals",
+          stage12_lookup_overlapped:"overlappedLookups",stage12_lookup_reused:"reusedLookups"}[e.stage];
         if(key)m[key]++;
         if(e.stage==="stage12_xlsx_session"){m.sessions++;if(!e.exports_enabled)m.blockedSessions++;}
         if(e.stage==="stage12_export_in_flight")m.maxInFlight=Math.max(m.maxInFlight,Number(e.active)||0);
@@ -463,13 +464,32 @@ export async function runSabyContactFirst({
           abort();
           if(visits>=sessionLimit)return "rotate";
           const batch=[];
-          while(index<tasks.length&&batch.length<Math.min(2,sessionLimit-visits)){
+          const rolling=typeof pipeline.collectWindow==="function";
+          while(index<tasks.length&&batch.length<Math.min(rolling?sessionLimit:2,sessionLimit-visits)){
             const entry=tasks[index++],inn=sabyInn(entry.row["ИНН"]),sections=needs(entry,phase),key=phase+":"+inn;
             if(!attempted.has(key)&&any(sections))batch.push({entry,row:entry.row,inn,key,sections});
           }
           if(!batch.length)continue;
-          const report=await pipeline.collectBatch(batch);
           state.xlsx_metrics.batches++;
+          if(rolling){
+            const delivered=new Set(),byKey=new Map(batch.map(t=>[t.key,t]));
+            const report=await pipeline.collectWindow(batch,{
+              refreshTask:t=>{const sections=needs(t.entry,phase);return !attempted.has(t.key)&&any(sections)?{...t,sections}:null;},
+              shouldStop:()=>consecutive>=settings.consecutiveErrors,
+              onOutcome:async(x,t)=>{
+                if(!byKey.has(t.key)||x.key!==t.key||delivered.has(t.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)
+                  throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+                await commitVisit(t.entry,t.sections,t.key,x.record,x.error,x.elapsed_ms);delivered.add(t.key);
+              }});
+            if(!report||!Array.isArray(report.outcomes)||report.outcomes.length!==delivered.size||
+              report.outcomes.some(x=>!delivered.has(x.key)||x.delivered!==true)||
+              (!report.rotate&&consecutive<settings.consecutiveErrors&&report.unprocessed?.length))
+              throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+            if(consecutive>=settings.consecutiveErrors||!delivered.size&&report.unprocessed?.length)throw circuit;
+            if(report.rotate)return "rotate";
+            continue;
+          }
+          const report=await pipeline.collectBatch(batch);
           if(!report||!Array.isArray(report.outcomes)||new Set(report.outcomes.map(x=>x.key)).size!==report.outcomes.length||
             report.outcomes.some(x=>!batch.some(t=>t.key===x.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)||
             !report.rotate&&report.outcomes.length!==batch.length)throw Error("SABY_STAGE12_XLSX_BATCH_RESULT");

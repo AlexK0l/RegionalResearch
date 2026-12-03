@@ -129,16 +129,18 @@ export function inspectSabySerialReady(rows,key,allowedPendingKeys=[]){
 // export or navigation operation. A missing, foreign, or second pending
 // receipt fails closed instead of being treated as an ordinary wait.
 export async function inspectSabyDurablePendingReceipt({ticket,generation,read,
-  observe=null,allowedPendingKeys=[],now=()=>performance.now()}={}){
+  observe=null,allowedPendingKeys=[],allowLateReady=false,now=()=>performance.now()}={}){
   need(ticket?.state==="submitted"&&/^[a-f0-9]{64}$/.test(ticket.receipt_key||"")&&
     generation?.key===ticket.receipt_key&&Number.isFinite(generation.deadline)&&
     typeof generation.observed==="boolean"&&typeof read==="function"&&
     (observe===null||typeof observe==="function"),"DURABLE_PENDING_CONFIG");
-  need(now()<generation.deadline,"RECEIPT_TIMEOUT");
+  need(allowLateReady||now()<generation.deadline,"RECEIPT_TIMEOUT");
   const rows=await read();
-  need(now()<generation.deadline,"RECEIPT_TIMEOUT");
   const status=inspectSabySerialReady(rows,ticket.receipt_key,allowedPendingKeys);
   need(status!=="ambiguous","RECEIPT_OR_OWNER_AMBIGUOUS");
+  // Local work may have outlasted the poll deadline. An exact READY
+  // observation remains useful; never extend waiting for a pending key.
+  need(now()<generation.deadline||allowLateReady&&status==="ready","RECEIPT_TIMEOUT");
   if(status==="pending"&&!generation.observed){
     generation.observed=true;
     if(observe)await observe();
@@ -380,6 +382,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     await histories().waitFor({state:"hidden",timeout:uiTimeout});
     origin();need(await histories().count()===0,"HISTORY_NOT_CLOSED");
     lastWindow=stableSabySerialReadyWindow(snapshots);
+    if(lastWindow&&parallel?.publishBaseline)parallel.publishBaseline(lastWindow);
     onDiagnostic({stage:"baseline_history_closed",known_exports:lastHistory.length});
     return Boolean(completedKey&&canReuseSabyCompletedHistory(previous,snapshots,completedKey));
   };
@@ -582,6 +585,12 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         need(parallelBefore&&await quiet(),"PARALLEL_UI_BUSY");
       }else{
         await reconcileOldNotifications(owner,onDiagnostic);
+        const shared=parallel?.readBaseline?.();
+        if(shared){
+          lastHistory=mergeSabySerialBaseline(lastHistory||[],shared);
+          need(lastHistory.every(r=>r.ready&&!r.pending),"BASELINE_UNAVAILABLE");
+          lastWindow=structuredClone(shared);
+        }
         need(lastHistory!==null||(first&&allowFirstUnbaselinedSmoke===true),"BASELINE_UNAVAILABLE");
       }
       await guard();
@@ -613,6 +622,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // Persist the precise pre-click history evidence before Save. The
       // earlier failed run never had this sidecar and cannot be upgraded
       // retrospectively to an acknowledged receipt.
+      for(const k of parallel?.excludedKeys?.()||[]){
+        need(/^[a-f0-9]{64}$/.test(k),"EXCLUDED_KEY");if(!excludedKeys.includes(k))excludedKeys.push(k);
+      }
+      need(excludedKeys.length<=10000,"EXCLUDED_LIMIT");
       const before=parallelBefore?structuredClone(parallelBefore):lastWindow?structuredClone(lastWindow):null,
         known=parallelBefore?structuredClone(parallelBefore):lastHistory?structuredClone(lastHistory):null;
       const intent=persistReceiptIntent?{version:1,ticket_id:ticket.id,inn:ticket.owner.inn,
@@ -750,7 +763,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         const generation=active.generation;
         need(!poisoned&&page.url()===ticket.owner.source_url,"PENDING_CARD_CHANGED");
         const observed=await inspectSabyDurablePendingReceipt({ticket,generation,
-          allowedPendingKeys:otherKeys(),
+          allowedPendingKeys:otherKeys(),allowLateReady:parallel?.allowLateReady===true,
           read:async()=>{origin();return (await readHistory(page,ticket.owner,uiTimeout)).entries;},
           observe:observePending?async()=>{
             const began=performance.now();let found=false;
@@ -838,6 +851,20 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     // The pipeline invokes this only AFTER the exact receipt has reached
     // a durable terminal state. Clear known history/toast without Save,
     // verify the original current card, and consume the handoff once.
+    async tryTakeCompletedCard(ticket){
+      const peers=otherKeys();
+      if(!peers.length)return {status:"taken",card:await adapter.takeCompletedCard(ticket)};
+      // Do not dismiss a pending toast or close an unsettled history.
+      // A peer may already be server-ready but not downloaded. Only in
+      // that case can this lane be safely released early.
+      if(await toasts().count()!==0||await histories().count()!==1)return {status:"blocked"};
+      const a=(await readHistory(page,ticket.owner,uiTimeout)).entries;
+      await sleep(100);
+      const b=(await readHistory(page,ticket.owner,uiTimeout)).entries;
+      if(!stableSabySerialReadyWindow([a,b])||!peers.every(k=>b.some(r=>r.receipt_key===k&&r.ready))||
+        inspectSabySerialReady(b,ticket.receipt_key)!=="ready"||await toasts().count()!==0)return {status:"blocked"};
+      return {status:"taken",card:await adapter.takeCompletedCard(ticket)};
+    },
     async takeCompletedCard(ticket){
       need(retainCompletedCard&&!poisoned&&!active&&completedCard&&
         ["parsed","fallback"].includes(ticket?.state)&&completedCard.id===ticket.id&&
