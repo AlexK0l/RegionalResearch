@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import XLSX from "xlsx";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {auditCompletedSabyExports} from "../src/sabyExportCompleted.js";
+import {auditSabyWorkbookRegionJournal} from "../src/sabyWorkbookRegionJournal.js";
 import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
 import {runSabyWorkbookFirstRegion,planSabyWorkbookRegion} from "../src/sabyWorkbookFirstRegion.js";
 import {sabyStoredVehicleWorkbook,sabyWorkGaps} from "../src/sabyEnrichment.js";
@@ -69,4 +74,31 @@ test("past owners with acknowledged export history use card route without anothe
   const h=harness(),plan=planSabyWorkbookRegion(h.result,{excludedInns:[ids[0]]});
   assert.deepEqual(plan.excel.map(x=>x.inn),[ids[1]]);
   assert.deepEqual(new Set(plan.card.map(x=>x.inn)),new Set([ids[0],ids[2]]));
+});
+
+test("completed regional journal preserves exact receipt and row bindings; unknown state remains locked",async()=>{
+  const h=harness(),root=await fs.mkdtemp(path.join(os.tmpdir(),"rr-xlsx-region-"));
+  const dir=path.join(root,"result-workbook-region-1796277846");await fs.mkdir(dir);
+  const put=(n,v)=>fs.writeFile(path.join(dir,n),JSON.stringify(v));
+  let ledger;
+  h.opts.persistLedger=async l=>{ledger=structuredClone(l);await put("ledger.json",l);};
+  h.opts.persistObservation=async(t,o)=>put("observation-"+t.id+".json",o);
+  const save=h.opts.persistRecord;
+  h.opts.persistRecord=async r=>{await save(r);await put("record-"+r.inn+".json",r);};
+  try{
+    const commit="a".repeat(40),source_sha256="b".repeat(64),plan=planSabyWorkbookRegion(h.result);
+    await put("run.json",{version:1,strategy:"workbook_first_region_v1",commit,source_sha256,max_pending:1,
+      companies:plan.entries.map(e=>e.inn),excel_inns:plan.excel.map(e=>e.inn),card_inns:plan.card.map(e=>e.inn)});
+    const report=await runSabyWorkbookFirstRegion(h.opts);
+    await put("report.json",{...report,commit,source_sha256});
+    assert.equal(auditSabyWorkbookRegionJournal(dir).parsed,2);
+    assert.deepEqual(auditCompletedSabyExports(root).excluded,ids.slice(0,2));
+    const last=ledger.items.at(-1),bad={...last,state:"uncertain",reason:"submission_uncertain"};
+    delete bad.file_sha256;delete bad.receipt_key;
+    await put("ledger.json",{...ledger,items:[...ledger.items.slice(0,-1),bad]});
+    assert.throws(()=>auditCompletedSabyExports(root),/UNRESOLVED/);
+    await put("ledger.json",ledger);
+    await put("record-"+ids[0]+".json",{...h.records.get(ids[0]),reason:"modified"});
+    assert.throws(()=>auditCompletedSabyExports(root),/ROW_HASH/);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
 });

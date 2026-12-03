@@ -26,11 +26,13 @@ async function main(){
   const root=await fs.realpath(path.dirname(manifest)),m=JSON.parse((await read(manifest,1024*1024)).toString("utf8"));
   need(m.version===1&&Array.isArray(m.files)&&m.files.length>=1&&m.files.length<=1000,"MANIFEST");
   const result=JSON.parse((await read(source,64*1024*1024)).toString("utf8")),files=[];
+  let total=0;
   for(const f of m.files){
     need(/^\d{10}$/.test(f.inn||"")&&typeof f.file==="string"&&f.file===path.basename(f.file)&&
       /\.xlsx$/i.test(f.file)&&/^[a-f0-9]{64}$/.test(f.sha256||"")&&normalizeSabyExportSelection(f.selection),"MANIFEST_FILE");
     const bytes=await read(path.join(root,f.file),32*1024*1024);
     need(createHash("sha256").update(bytes).digest("hex")===f.sha256,"FILE_HASH");
+    total+=bytes.length;need(total<=128*1024*1024,"AGGREGATE_SIZE");
     files.push({inn:f.inn,bytes,sha256:f.sha256,selection:f.selection});
   }
   const x=await importSabyWorkbookRegion({result:result.final_result??result,files});

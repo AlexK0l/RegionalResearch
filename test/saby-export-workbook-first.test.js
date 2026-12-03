@@ -108,7 +108,7 @@ test("whole-region competing phone is not applied; later same-owner card keeps r
   assert.equal(r.__evidence.saby.phone_conflicts.length,1);
   const next={source_url,identity:{inn,name,kpp,verified:true},collected_at:stamp,
     contacts:{status:"collected",phones:[],emails:["extra@example.com"]}};
-  applySabyEnrichment(r,next,{transport:true,phoneOwners:owners});
+  applySabyEnrichment(r,next,{transport:false,phoneOwners:owners});
   assert.equal(sabyStoredVehicleWorkbook(r).count,6);
   applySabyEnrichment(r,{...next,vehicle_fleet_partial:{status:"partial",announced_count:7,
     categories:[{category:"Автобусы",count:7}],groups:[]}},{transport:true,phoneOwners:owners});

@@ -21,6 +21,8 @@ export function storedSabyWorkbookImportOwner(row){
 export async function importSabyWorkbookRegion({result,files,importedAt=new Date().toISOString()}={}){
   need(["direct_buyers","intermediaries","leasing"].every(k=>Array.isArray(result?.[k]))&&
     Array.isArray(files)&&files.length>=1&&files.length<=1000&&new Set(files.map(x=>x.inn)).size===files.length,"CONFIG");
+  need(files.every(f=>Buffer.isBuffer(f.bytes)&&f.bytes.length>0&&f.bytes.length<=32*1024*1024)&&
+    files.reduce((n,f)=>n+f.bytes.length,0)<=128*1024*1024,"AGGREGATE_SIZE");
   const output=structuredClone(result);
   const plan=sabyEligibleRows(output,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true});
   const byInn=new Map(plan.eligible.map(e=>[sabyInn(e.row["ИНН"]),e.row])),entries=[],records=new Map(),index=[],reports=[];

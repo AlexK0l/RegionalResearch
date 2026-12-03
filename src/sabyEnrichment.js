@@ -415,7 +415,7 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
   // missing models. A new contradicting independently observed live
   // index reopens the workbook gap, without deleting raw source facts.
   const incomingWorkbook=transport?normalizeSabyWorkbookFleet(record.workbook_fleet):null;
-  const priorWorkbook=transport&&carry?normalizeSabyWorkbookFleet(existingSaby.workbook_fleet):null;
+  const priorWorkbook=carry?normalizeSabyWorkbookFleet(existingSaby.workbook_fleet):null;
   const workbook=incomingWorkbook||priorWorkbook;
   const currentIndex=freshWhole||freshPartial;
   const workbookConflict=Boolean(workbook&&(currentIndex&&!sabyWorkbookCountsAgree(workbook,currentIndex)||
