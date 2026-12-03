@@ -5,7 +5,8 @@
 // This is a deterministic, read-only presentation pass: no OpenAI, no
 // invented claims, and no changes to scores, role, or provenance.
 import {formatEmailCell,EMAIL_COLUMN} from "./emailContact.js";
-import {sabyStoredSectionCoverage,fleetSummary,sabyStoredVehicleFleet,sabyStoredVehiclePartial,sabyVehicleFleetSummary} from "./sabyEnrichment.js";
+import {sabyStoredSectionCoverage,fleetSummary,sabyStoredVehicleFleet,sabyStoredVehiclePartial,sabyVehicleFleetSummary,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
+import {sabyWorkbookFleetSummary} from "./sabyWorkbookInventory.js";
 const SECTION_KEYS=["direct_buyers","intermediaries","leasing"];
 const BASIS_NOTE_KEY="__basis_comment";
 const URL_RE=/https?:\/\/[^\s<>"'()[\]]+/gi;
@@ -202,6 +203,13 @@ function readableCompanyComment(row,info){
 // The raw JSON retains the complete validated list; cap only presentation
 // for unusually large fleets, and say where the full inventory is stored.
 function withFleetNote(row,comment,sheet){
+  const workbook=sabyStoredVehicleWorkbook(row);
+  if(workbook){
+    const prefix="Saby: автопарк по данным Excel";
+    const lines=String(comment||"").split(/\r?\n/).filter(line=>!line.startsWith(prefix)&&
+      !line.startsWith("Saby: подтверждённый автопарк по категориям")&&!line.startsWith("Saby: подтверждённый грузовой автопарк"));
+    return [...lines.filter(Boolean),prefix+" — "+sabyWorkbookFleetSummary(workbook)].join("\n");
+  }
   const all=sabyStoredVehicleFleet(row),partial=all?null:sabyStoredVehiclePartial(row);
   if(all||partial?.groups.length){
     const prefix="Saby: подтверждённый автопарк по категориям";

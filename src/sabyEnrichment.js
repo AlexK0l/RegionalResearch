@@ -6,6 +6,7 @@ import { mergeCompanyEmail,companyEmailCell } from "./emailContact.js";
 import { validSabyFinancialEvidence } from "./sabyFinancials.js";
 import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial,mergeSabyVehiclePartial,
   sabyVehicleSnapshotAgrees} from "./sabyVehicleInventory.js";
+import {normalizeSabyWorkbookFleet,sabyWorkbookCountsAgree,sabyWorkbookFleetSummary} from "./sabyWorkbookInventory.js";
 
 // Shared immutable name normalization vocabulary for the exact scoped
 // markup proof. The old name comparison uses the identical word set.
@@ -161,6 +162,12 @@ export function sabyStoredVehiclePartial(row){
      stored.collection?.vehicle_fleet!=="partial"||stored.vehicle_fleet_partial?.source!=="SABY")return null;
   return verifiedSabyVehiclePartial(stored.vehicle_fleet_partial);
 }
+export function sabyStoredVehicleWorkbook(row){
+  const stored=row?.__evidence?.saby;
+  if(!sabyStoredSectionCoverage(row).trusted||stored.collection?.workbook_fleet!=="reported"||
+    !/^\d{9}$/.test(stored.kpp||"")||!sabyDetailId(stored.source_url))return null;
+  return normalizeSabyWorkbookFleet(stored.workbook_fleet);
+}
 export function sabyVehicleFleetSummary(fleet){
   return fleet.groups.map(g=>g.category+" — "+g.count+" шт.: "+fleetSummary(g)).join("; ");
 }
@@ -168,10 +175,12 @@ export function sabyWorkGaps(entry,{allVehicleCategories=false}={}) {
   const {row,transport}=entry;
   const coverage=sabyStoredSectionCoverage(row,{transport});
   const whole=transport&&allVehicleCategories?sabyStoredVehicleFleet(row):null;
+  const reported=transport&&allVehicleCategories?sabyStoredVehicleWorkbook(row):null;
   return {
     contacts:!hasKnownPhone(row["Телефон"])||!companyEmailCell(row),
     financials:sabyMissingFinancials(row),
-    trucks:transport&&(allVehicleCategories?!whole:!coverage.trucks),
+    trucks:transport&&(allVehicleCategories?!whole&&!reported:!coverage.trucks),
+    ...(reported?{reportedFleetCount:reported.count,reportedModelRows:reported.model_rows}:{}),
     fleetCount:allVehicleCategories?(whole?.count??null):
       transport&&coverage.trucks?row.__evidence.saby.trucks.count:null
   };
@@ -234,7 +243,14 @@ export function sabyFleetCoverage(result,plan,gaps){
     const bins=[total,by_sheet[sheetByRow.get(entry.row)]].filter(Boolean);
     const count=category==="eligible"?
       (gaps?.get(entry)??sabyWorkGaps(entry)).fleetCount:null;
+    const report=category==="eligible"?gaps?.get(entry)??sabyWorkGaps(entry):null;
     for(const bin of bins){
+      if(report?.reportedFleetCount){
+        bin.reported_companies=(bin.reported_companies||0)+1;
+        bin.reported_vehicles=(bin.reported_vehicles||0)+report.reportedFleetCount;
+        bin.reported_models=(bin.reported_models||0)+report.reportedModelRows;
+        if(count===null)bin.reported_only=(bin.reported_only||0)+1;
+      }
       bin.target++;bin[category]++;
       if(count===null)bin.unknown++;
       else if(count===0)bin.zero++;
@@ -394,7 +410,20 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
     }:{}),
     ...(Number.isSafeInteger(headcount)?{employees:headcount}:{})
   }:null;
+  // A workbook snapshot is intentionally NOT promoted to the old
+  // strict verified inventory. The source rows can be useful with
+  // missing models. A new contradicting independently observed live
+  // index reopens the workbook gap, without deleting raw source facts.
+  const incomingWorkbook=transport?normalizeSabyWorkbookFleet(record.workbook_fleet):null;
+  const priorWorkbook=transport&&carry?normalizeSabyWorkbookFleet(existingSaby.workbook_fleet):null;
+  const workbook=incomingWorkbook||priorWorkbook;
+  const currentIndex=freshWhole||freshPartial;
+  const workbookConflict=Boolean(workbook&&(currentIndex&&!sabyWorkbookCountsAgree(workbook,currentIndex)||
+    freshFleet&&workbook.groups.find(g=>g.category==="Грузовые")&&
+      freshFleet.count!==workbook.groups.find(g=>g.category==="Грузовые").count));
+  const workbookCurrent=workbook&&!workbookConflict&&(incomingWorkbook||existingSaby.collection?.workbook_fleet==="reported")?workbook:null;
   const collection=safeCollectionStatus(record);
+  if(workbook)collection.workbook_fleet=workbookCurrent?"reported":"review";
   if(keepContacts||freshContacts)collection.contacts="collected";
   if(fleet)collection.trucks="verified";
   if(financials)collection.financials="collected";
@@ -416,10 +445,13 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
     ...(fleet ? {trucks: {...fleet, status:"verified",category:"Грузовые", source:"SABY"}} : {}),
     ...(financials ? {financials} : {}),
     ...(vehicleFleet?{vehicle_fleet:{...vehicleFleet,source:"SABY"}}:{}),
-    ...(partial?{vehicle_fleet_partial:{...partial,source:"SABY"}}:{})
+    ...(partial?{vehicle_fleet_partial:{...partial,source:"SABY"}}:{}),
+    ...(workbook?{workbook_fleet:workbook}:{}),
+    ...(record.workbook_import&&typeof record.workbook_import==="object"?{workbook_import:structuredClone(record.workbook_import)}:{})
   };
   if(!vehicleFleet)delete evidence.saby.vehicle_fleet;
   if(!partial)delete evidence.saby.vehicle_fleet_partial;
+  if(!workbook)delete evidence.saby.workbook_fleet;
   evidence.source_urls = [...new Set([...(evidence.source_urls || []), record.source_url])];
   row.__evidence = evidence;
   // This exact-INN, verified Saby card contributes e-mail to the visible
@@ -498,7 +530,16 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
       }
     }
   }
-  if(transport&&(vehicleFleet||partial)){
+  if(transport&&workbookCurrent){
+    const original=String(row["Наличие транспорта"]||row["TORGBOX"]||"").trim();
+    const base=original.split(/\r?\n/).filter(s=>!/^Saby\s*\((?:грузовые|автопарк)\)\s*:/i.test(s)).join("\n");
+    const limit=Math.max(0,Math.min(16000,31900-base.length));
+    const summary=sabyWorkbookFleetSummary(workbookCurrent,limit);
+    if(summary&&limit>=150){
+      const next=[base,"Saby (автопарк): "+summary].filter(Boolean).join("\n");
+      if(next!==original&&next.length<=32000){row["Наличие транспорта"]=next;transportAdded=true;}
+    }
+  }else if(transport&&(vehicleFleet||partial)){
     const original=String(row["Наличие транспорта"]||row["TORGBOX"]||"").trim();
     const base=original.split(/\r?\n/).filter(s=>!s.startsWith("Saby (автопарк):")).join("\n");
     const groups=(vehicleFleet||partial).groups.filter(g=>g.category!=="Грузовые"||!base.includes("Saby (грузовые):"));
@@ -520,7 +561,8 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
     commentEmails.length ? "email " + commentEmails.join(", ") : "",
     emails.length>commentEmails.length?"всего email "+emails.length+"; полный список в JSON исследования":"",
     fleet ? "грузовые " + fleet.count + " шт." : "",
-    vehicleFleet?"автопарк всего "+vehicleFleet.count+" шт.":
+    workbookCurrent?"Excel Saby: "+workbookCurrent.count+" записей ТС; без модели "+(workbookCurrent.count-workbookCurrent.model_rows):
+      vehicleFleet?"автопарк всего "+vehicleFleet.count+" шт.":
       partial?"автопарк: подтверждены отдельные категории, полный состав не подтверждён":"",
     financials?.revenue_rub!==undefined?
       "выручка "+financials.revenue_year+" г. "+financials.revenue_rub+" ₽":"",
@@ -538,7 +580,8 @@ export function applySabyEnrichment(row, record, { phoneOwners = new Map(), tran
     revenueAdded,employeesAdded,
     phonesFound:phones.length, phonesAppended:added.length, phoneConflicts:conflicts.length, emailsFound:emails.length,
     verifiedTrucks:fleet?.count ?? null,
-    ...(vehicleFleet?{verifiedVehicles:vehicleFleet.count}:{})};
+    ...(vehicleFleet?{verifiedVehicles:vehicleFleet.count}:{}),
+    ...(workbookCurrent?{reportedVehicles:workbookCurrent.count,reportedModelRows:workbookCurrent.model_rows}:{})};
 }
 
 

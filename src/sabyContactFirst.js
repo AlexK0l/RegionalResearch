@@ -19,6 +19,7 @@ import {SABY_FAST_STRATEGY,SABY_COMBINED_RETRY_STRATEGY,sabyVisitStrategy,rememb
   sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
   sabyVehicleCategoryScope,SABY_ALL_VEHICLE_CATEGORIES} from "./sabyVisitPolicy.js";
 import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
+import {normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
 import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPassPhases}
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
@@ -323,7 +324,7 @@ export async function runSabyContactFirst({
           const relevant=(sections.contacts&&record?.contacts?.status==="collected")||
             (sections.trucks&&(record?.trucks?.status==="verified"||
               (allVehicleCategories&&Boolean(verifiedSabyVehicleFleet(record?.vehicle_fleet)||
-                verifiedSabyVehiclePartial(record?.vehicle_fleet_partial)))))||
+                verifiedSabyVehiclePartial(record?.vehicle_fleet_partial)||normalizeSabyWorkbookFleet(record?.workbook_fleet)))))||
             (sections.financials&&Boolean(validSabyFinancialEvidence(record?.financials)));
           // Save a valid navigation hint even when all requested widgets
           // were absent. The next visit still freshly verifies the card.
@@ -378,12 +379,13 @@ export async function runSabyContactFirst({
           // Emit fixed categories, not raw Playwright errors or page data.
           if(sections.trucks&&!sections.quickDetails){
             const completeFleet=!gaps.get(entry).trucks;
-            const status=completeFleet?"verified":
+            const reportedOnly=completeFleet&&gaps.get(entry).reportedFleetCount!==undefined&&gaps.get(entry).fleetCount===null;
+            const status=reportedOnly?"reported_xlsx":completeFleet?"verified":
               ["missing","review"].includes(record?.trucks?.status)?record.trucks.status:"unknown";
             const code=(record?.errors||[]).map(String).find(x=>
               /^trucks: (?:fleet_heading_missing|truck_preview_missing|truck_preview_ambiguous|truck_count_invalid|vehicle_rows_incomplete|contact_overlay_not_closed|fleet_interaction_failed|card_changed)$/.test(x));
             log("SABY_FLEET_OUTCOME",{inn,phase,status,
-              reason:completeFleet?"verified":code?code.slice(8):
+              reason:reportedOnly?"source_rows_collected":completeFleet?"verified":code?code.slice(8):
                 status==="missing"?"section_missing":applied?.status==="review"?"identity_mismatch":"unresolved"});
           }
           consecutive=ownershipLost?consecutive+1:0;

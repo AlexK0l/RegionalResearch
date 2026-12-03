@@ -1656,3 +1656,33 @@ saved 187 baseline (no rerun), records lost category/contact digests
 and finance comparability, and restores production. Manual file
 generation time is not measured; no claim of automated or regional
 speedup and no relaxation of the unresolved receipt gate.
+
+### Excel-first data model (not a card-model completeness requirement)
+
+The previous partial-category repair is no longer the default desired
+data path. The real user files have the same 35-template structure,
+two visible sheets, stale A1:K2 fleet template dimensions and
+owner-scoped About fields. The 2601-row file includes 2380 usable
+model labels, 221 unknown models and 2600 production years; the
+six-bus file has all six models. Preserve all records, separate make,
+model, year and publication date, and do not invent labels for blank
+model fields. Source-reported positive row counts and unknown-model
+counts are separate from the legacy strictly verified model inventory.
+A valid positive XLSX row inventory satisfies the all-category
+collection task; the scheduler no longer reopens it just for blank
+models. Existing strict verified statistics remain strict; reported
+counts have separate statistics and visible export provenance. An
+empty/hidden, duplicate-ID, truncated or contradictory workbook is
+not proof of absent vehicles. An actual changed prior index or fresh
+live count conflict can require targeted card fallback.
+
+The direct importer verifies the expected INN/KPP/name and selected
+sheets against real bytes. Automated files additionally require the
+original parsed durable receipt and SHA. Operator-supplied files
+remain independent evidence, never reconcile an unknown Save. Exact
+employees and independently supported annual revenue are eligible;
+rounded revenue without a year remains a candidate. Phone conflicts
+use the existing CRM ownership guard. Previously known contacts and
+other source data are carried under the same owner check. Preserve
+the old card backup branch and strict card reader. No new VPS tests,
+production deployment or new Saby exports in this change.

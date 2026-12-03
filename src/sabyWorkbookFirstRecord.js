@@ -1,0 +1,106 @@
+// Data plane for Excel-first: exact expected owner and real bytes,
+// preserve all source records, distinguish unavailable from incomplete
+// fields. No card traversal just because a model field is blank.
+import {parseSabyExportXlsx} from "./sabyExportWorkbook.js";
+import {normalizeSabyExportSelection} from "./sabyExportPolicy.js";
+import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
+import {sabyInn,sabyNameMatches,sabyFinancialGaps,sabyStoredVehicleFleet,sabyStoredVehiclePartial,
+  applySabyEnrichment,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
+import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
+import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree} from "./sabyWorkbookInventory.js";
+import {parsePhoneEntries} from "./phoneExport.js";
+import {companyEmailCell} from "./emailContact.js";
+import {validSabyFinancialEvidence} from "./sabyFinancials.js";
+const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_FIRST_"+c);};
+const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const date=x=>typeof x==="string"&&Number.isFinite(Date.parse(x));
+function checkOwner(row,owner){
+  need(sameSabyExportVerifiedOwner(owner,owner)&&sabyInn(row?.["ИНН"])===owner.inn&&
+    sabyNameMatches(row?.["Организация"],owner.name),"OWNER");
+  const old=row.__evidence?.saby;
+  const expectedKpp=String(row["КПП"]??"").trim();
+  need(!expectedKpp||expectedKpp===owner.kpp,"ROW_KPP");
+  if(old?.inn===owner.inn){
+    need((!old.kpp||old.kpp===owner.kpp)&&
+      (!old.source_url||compareSabyVerifiedFleetDetail(old.source_url,owner.source_url).ok),"STORED_OWNER");
+  }
+}
+function checkObservation(row,owner,o){
+  checkOwner(row,owner);
+  need(o?.identity?.status==="matched_export"&&o.identity.inn===owner.inn&&o.identity.kpp===owner.kpp&&
+    sabyNameMatches(o.identity.name,owner.name)&&hex(o.file_sha256)&&Array.isArray(o.contacts?.phones)&&
+    Array.isArray(o.contacts?.emails),"FILE_OWNER");
+}
+const sameTicket=(t,o,owner)=>t?.state==="parsed"&&!t.file_source&&hex(t.receipt_key)&&
+  t.file_sha256===o.file_sha256&&sameSabyExportVerifiedOwner({...t.owner,verified:true},owner)&&
+  t.owner.verified_at===owner.verified_at&&date(t.created_at)&&date(t.updated_at)&&
+  Boolean(normalizeSabyExportSelection(t.selected_request));
+const hasPhone=(row,record,owners)=>{
+  const candidates=[...parsePhoneEntries(row["Телефон"]).map(x=>x.phone),...(record.contacts.phones||[])];
+  return candidates.some(p=>!owners.has(p)||[...owners.get(p)].every(r=>r===row));
+};
+export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,fileSource="automated",
+  importedAt=new Date().toISOString(),sections={contacts:true,financials:true,trucks:true},phoneOwners=new Map()}={}){
+  checkObservation(row,owner,observation);
+  need(date(importedAt)&&Date.parse(importedAt)>=Date.parse(owner.verified_at)&&
+    ["automated","operator_supplied"].includes(fileSource)&&
+    ["contacts","financials","trucks"].every(k=>typeof sections[k]==="boolean")&&phoneOwners instanceof Map,"INPUT");
+  if(fileSource==="automated"){
+    need(sameTicket(ticket,observation,owner)&&observation.file_source!=="operator_supplied","RECEIPT");
+  }else need(ticket===null,"OPERATOR_NOT_RECEIPT");
+  const phones=[...new Set(observation.contacts.phones.flatMap(x=>parsePhoneEntries(x).map(p=>p.phone)))];
+  const emails=[...new Set(observation.contacts.emails.map(x=>String(x).trim().toLowerCase()).filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))];
+  const live=fileSource==="automated"?validSabyFinancialEvidence(observation.live_evidence?.financials):null;
+  const e=observation.financials?.employees,staff=Number.isSafeInteger(e)&&e>=0?e:null;
+  const conflict=staff!==null&&live?.employees!=null&&staff!==live.employees;
+  const financials=validSabyFinancialEvidence({status:"collected",
+    ...(live?.revenue_rub!=null?{revenue_rub:live.revenue_rub,revenue_year:live.revenue_year}:{}),
+    ...(!conflict&&(staff!==null||live?.employees!=null)?{employees:staff??live.employees}:{})});
+  const result=buildSabyWorkbookFleet({observation,fileSource,importedAt,ownerVerifiedAt:owner.verified_at});
+  const fleet=sections.trucks?result.fleet:null;
+  // A change from a historical positive index is surfaced, not silently
+  // overwritten. One targeted fallback may resolve it; missing model
+  // labels by themselves NEVER schedule a fleet traversal.
+  const old=sabyStoredVehicleFleet(row)||sabyStoredVehiclePartial(row);
+  const priorChanged=Boolean(fleet&&old&&!sabyWorkbookCountsAgree(fleet,old));
+  const record={source:"SABY",source_url:owner.source_url,verified_navigation_url:owner.source_url,
+    identity:{inn:owner.inn,kpp:owner.kpp,name:owner.name,verified:true},
+    // The operator file is a separately supplied source; it is not a
+    // newly verified card observation or acknowledged receipt.
+    collected_at:fileSource==="automated"?ticket.updated_at:owner.verified_at,
+    contacts:phones.length||emails.length?{status:"collected",phones,emails,phone_details:[]}:{status:"missing",phones:[],emails:[]},
+    financials:financials??{status:"missing"},trucks:{status:"missing"},
+    ...(fleet&&!priorChanged?{workbook_fleet:fleet}:{}),
+    workbook_import:{version:1,source:"SABY_XLSX",file_source:fileSource,file_sha256:observation.file_sha256,
+      imported_at:importedAt,owner_verified_at:owner.verified_at,
+      fleet_status:priorChanged?"prior_index_changed":result.reason,
+      ...(priorChanged?{candidate_fleet:fleet}:{}),
+      revenue_candidate:observation.financials?.revenue_candidate??null,
+      exact_employee_conflict:conflict},
+    errors:[...(conflict?["financials: conflicting_sources"]:[]),
+      ...(sections.trucks&&!fleet?["trucks: "+result.reason]:[]),
+      ...(priorChanged?["trucks: prior_index_changed"]:[])]};
+  const fin=sabyFinancialGaps(row);
+  const fallback={
+    contacts:sections.contacts&&(!hasPhone(row,record,phoneOwners)||!(companyEmailCell(row)||emails.length)),
+    financials:sections.financials&&(fin.revenue&&financials?.revenue_rub==null||fin.employees&&financials?.employees==null),
+    trucks:sections.trucks&&(!fleet||priorChanged)
+  };
+  return {record,fallback,reason:priorChanged?"prior_index_changed":result.reason,
+    // These are counts of source rows, not strict verified model inventory.
+    reported_vehicles:fleet?.count??null,known_models:fleet?.model_rows??null};
+}
+// Explicit independent operator import, never touches any historical
+// receipt ledger. The caller must supply the independently known exact
+// owner. A filename or INN extracted from the same file cannot prove it.
+export function importSabyWorkbookBytes({bytes,row,owner,selection,importedAt,sections,phoneOwners=new Map(),apply=false}={}){
+  checkOwner(row,owner);
+  need(Boolean(normalizeSabyExportSelection(selection))&&typeof apply==="boolean","SELECTION");
+  const observation=parseSabyExportXlsx(bytes,owner,{expectedSelection:selection});
+  const plan=buildSabyWorkbookFirstRecord({row,owner,observation,fileSource:"operator_supplied",
+    importedAt,sections,phoneOwners});
+  if(!apply)return plan;
+  const result=applySabyEnrichment(row,plan.record,{phoneOwners,transport:sections?.trucks!==false});
+  need(result.status==="ok","APPLICATION");
+  return {...plan,application:result,stored_reported_count:sabyStoredVehicleWorkbook(row)?.count??null};
+}
