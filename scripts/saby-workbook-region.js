@@ -105,6 +105,7 @@ async function main(){
             await write(out,"supplement-"+t.id+".json",supplements.get(t.owner.inn));
           await write(out,"ledger.json",ledger,{replace:true});
         },
+        persistRejected:async(t,d)=>write(out,"rejected-"+t.id+".json",{version:1,id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,...d}),
         persistObservation:async(t,o)=>{
           await write(out,"observation-"+t.id+".json",o);supplements.delete(t.owner.inn);
         },

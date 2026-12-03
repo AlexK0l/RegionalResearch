@@ -6,6 +6,7 @@ import {createHash} from "node:crypto";
 import {createSabyExportQueue} from "./sabyExportQueue.js";
 import {readSabyResumeFile} from "./sabyExportResume.js";
 import {validateSabyReceiptSidecars} from "./sabyExportReceiptAudit.js";
+import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_REGION_JOURNAL_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -35,6 +36,7 @@ export function auditSabyWorkbookRegionJournal(dir){
   const files=fs.readdirSync(dir);
   need(!files.some(n=>n.endsWith(".tmp")),"PARTIAL_WRITE");
   validateSabyReceiptSidecars(dir,ledger.items,files,readSabyResumeFile);
+  validateSabyExportRejections(dir,ledger.items,readSabyResumeFile);
   for(const entry of report.row_index){
     const row=load("record-"+entry.inn+".json");
     need(row.version===1&&row.inn===entry.inn&&hash(row)===entry.sha&&

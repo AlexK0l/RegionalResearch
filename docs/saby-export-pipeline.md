@@ -1729,3 +1729,21 @@ This is a remaining-gap sweep on a saved result, not a fresh matched
 VPS or Saby request is needed to validate the file structure, and
 the previously supplied manual workbook does not unlock the old
 unacknowledged historical receipt.
+
+An independent offline importer is now available for already saved
+workbooks: scripts/saby-workbook-import.js. It requires the existing
+commercial JSON and a SHA-bound manifest of local files; the CLI
+derives the exact expected owner from existing stored verified Saby
+evidence, not from filenames or the imported file. Validate all
+files first, stage regional phone claims and then apply to a private
+copy. Export the established CRM workbook layout and full JSON in a
+new directory. No browser, Saby login, VPS service stop or historical
+receipt correlation is needed. A library caller can instead supply
+the independent owner proof from a validated historical journal.
+The new mode retains original input and conflicting claims, and
+cannot unlock an unknown submission. Real source-row validation
+with the exact new inventory module: 2601/2380/2600 rows/models/years
+for Tagras and 6/6/6 for Arslan. The local container decoded actual
+XLSX cells using openpyxl because the project's Node xlsx dependency
+was not installed there; the committed SheetJS integration regression
+uses synthetic files with the actual schema and stale dimensions.

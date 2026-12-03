@@ -87,12 +87,13 @@ export async function applySabyWorkbookRegionRecords({result,entries,index,readR
     reported_companies:reportedCompanies,reported_vehicles:reportedVehicles,reported_models:reportedModels};
 }
 export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter,parse,collectOnCard,collectCard,
-  persistLedger,persistObservation,persistRecord,readRecord,beforeCompany=async()=>{},
+  persistLedger,persistObservation,persistRejected=null,persistRecord,readRecord,beforeCompany=async()=>{},
   classifyCardError=()=>null,onDiagnostic=()=>{},signal=null,allowCardOnlyAfterDefiniteFailure=true}={}){
   need(["openVerified","prepareExport","submit","poll","download","takeCompletedCard","currentPage"]
     .every(k=>typeof adapter?.[k]==="function")&&adapter.maxPending===1&&
     [parse,collectOnCard,collectCard,persistLedger,persistObservation,persistRecord,readRecord,beforeCompany,
-      classifyCardError,onDiagnostic].every(f=>typeof f==="function"),"CONFIG");
+      classifyCardError,onDiagnostic].every(f=>typeof f==="function")&&
+    (persistRejected===null||typeof persistRejected==="function"),"CONFIG");
   // This is the isolated private regional result, never the active
   // production checkpoint. No mutation until the all-owner claim pass.
   const plan=planSabyWorkbookRegion(result,{excludedInns}),byInn=new Map(plan.entries.map(e=>[e.inn,e]));
@@ -129,7 +130,7 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
   if(plan.excel.length){
     transfer=await runSabyExportPipeline({
       companies:plan.excel.map(({inn,name})=>({inn,name})),adapter,maxPending:1,pollMs:250,maxIdlePolls:200,
-      parse,persistLedger,persistObservation,
+      parse,persistLedger,persistObservation,persistRejected,
       beforeCompany:async row=>{abort();await beforeCompany(byInn.get(row.inn));},
       classifyCardError,
       persistDeferred:async review=>save(byInn.get(review.inn),null,"review",review.reason),
@@ -169,6 +170,11 @@ export async function runSabyWorkbookFirstRegion({result,excludedInns=[],adapter
           record=merged.record;fallbackStatus=merged.reason;
         }
         await save(entry,record,"excel",prepared.reason,{fallback:prepared.fallback,fallback_status:fallbackStatus});
+        // Clear the last completed transfer before switching from the
+        // export UI to ordinary card-only tasks. This is receipt cleanup,
+        // not another fleet collection. Save the valid XLSX first.
+        if(!any(prepared.fallback)&&plan.card.length&&ticket.owner.inn===plan.excel.at(-1)?.inn)
+          await adapter.takeCompletedCard(ticket);
       }});
     stopped=transfer.stopped;
     // Do not continue browser activity after an unresolved receipt or

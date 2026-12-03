@@ -185,7 +185,7 @@ if [ -n "$WORKBOOK_REGION" ]; then
   PREPARED=$(sudo -u regionalresearch "$NODE" "$RUNNER" --verify-only --expected-sha="$REV" --out="$OUT" "${PILOT_ARGS[@]}")
   printf '%s\n' "$PREPARED"
   SOURCE_SHA=$(printf '%s\n' "$PREPARED" | "$NODE" --input-type=module -e '
-    const s=(await import("node:fs")).readFileSync(0,"utf8").split(/\\r?\\n/).find(l=>l.startsWith("[SABY_WORKBOOK_REGION_PLAN] "));
+    const s=(await import("node:fs")).readFileSync(0,"utf8").split(/\r?\n/).find(l=>l.startsWith("[SABY_WORKBOOK_REGION_PLAN] "));
     const x=JSON.parse(s.slice(s.indexOf(" ")+1));if(!/^[a-f0-9]{64}$/.test(x.source_sha256))process.exit(2);console.log(x.source_sha256);
   ')
   PILOT_ARGS+=(--source-sha256="$SOURCE_SHA")
