@@ -30,6 +30,7 @@ export function compareStoppedSabyCardContinuation({journal,candidates,continued
     same(continued.map(x=>x.inn),plan.suffix.slice(0,continued.length))&&
     Array.isArray(baseline)&&same(baseline.map(x=>x.inn),plan.ids.slice(0,baseline.length))&&
     Number.isSafeInteger(continuationMs)&&continuationMs>0&&
+    (Number.isSafeInteger(baselineMs)&&baselineMs>0||baselineMs===null&&!baselineComplete&&baseline.length===0)&&
     typeof continuationComplete==="boolean"&&typeof baselineComplete==="boolean","OBSERVATIONS");
   const prefix=projectSabySingleVisitAcceptance({ids:plan.prefix,ledger:{items:plan.settled},
     inlineRows:journal.inlineRows,deferred:journal.deferred,candidates});
@@ -46,7 +47,7 @@ export function compareStoppedSabyCardContinuation({journal,candidates,continued
   });
   const final=[...prefix,...suffix],oldMs=journal.report.wall_ms;
   need(Number.isSafeInteger(oldMs)&&oldMs>0,"ORIGINAL_TIMING");
-  const c=compareSabyExportAcceptance({ids:plan.ids,baseline,candidate:final,baselineMs,
+  const c=compareSabyExportAcceptance({ids:plan.ids,baseline,candidate:final,baselineMs:baselineMs??1,
     candidateMs:oldMs+continuationMs,baselineComplete,candidateComplete:continuationComplete,singleVisit:true});
   const regional=journal.pilot.regional_phone_claims?compareSabyRegionalPhoneClaims({
     index:journal.pilot.regional_phone_claims,selected:journal.pilot.cohort.selected,baseline,candidate:final}):null;
@@ -54,7 +55,8 @@ export function compareStoppedSabyCardContinuation({journal,candidates,continued
     diagnostic_only:true,original_uncertain_ticket_unresolved:true,uncertain_inn:plan.uncertain_inn,
     prior_export_companies:plan.prefix.length,continuation_companies:plan.suffix.length,
     prior_export_wall_ms:oldMs,continuation_wall_ms:continuationMs,
-    mixed_observed_work_ratio:c.raw_wall_ratio,complete:c.complete,
+    baseline_ms:baselineMs,raw_wall_ratio:c.complete?c.raw_wall_ratio:null,
+    mixed_observed_work_ratio:c.complete?c.raw_wall_ratio:null,complete:c.complete,
     comparable_quality_pass:c.quality_pass&&(!regional||regional.gate_pass),
     ...(regional?{regional_phone_qa:regional}:{}),
     speedup:null,quality_pass:false,target_5x_met:false,acceptance_pass:false,

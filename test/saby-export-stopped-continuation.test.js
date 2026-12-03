@@ -30,3 +30,12 @@ test("ordinary completed or acknowledged receipt cannot enter diagnostic continu
   const j=fixture();j.ticket.receipt_key="a".repeat(64);
   assert.throws(()=>planStoppedSabyCardContinuation(j),/SCOPE/);
 });
+
+test("skipped baseline does not invent an elapsed duration or a performance ratio",()=>{
+  const journal=fixture();
+  const report=compareStoppedSabyCardContinuation({journal,candidates:[],continued:[],baseline:[],
+    continuationMs:100,baselineMs:null,continuationComplete:false,baselineComplete:false});
+  assert.equal(report.baseline_ms,null);assert.equal(report.raw_wall_ratio,null);
+  assert.equal(report.mixed_observed_work_ratio,null);assert.equal(report.complete,false);
+  assert.equal(report.acceptance_pass,false);
+});

@@ -58,6 +58,11 @@ async function main(){
     return hints.has(inn)?withSabyHistoricalNavigationHint(row,hints.get(inn)):row;
   };
   if(has("verify-only")){
+    // Validate every planned navigation input and every saved projection
+    // before acquiring a new browser session or stopping production.
+    for(const inn of plan.suffix)sourceRow(inn);
+    compareStoppedSabyCardContinuation({journal,candidates,continued:[],baseline:[],
+      continuationMs:1,baselineMs:null,continuationComplete:false,baselineComplete:false});
     emit("SABY_STOPPED_CARD_PLAN",{stamp,prior_export_companies:plan.prefix.length,
       continuation_companies:plan.suffix.length,baseline_companies:plan.ids.length,uncertain_inn:plan.uncertain_inn,
       historical_receipt_correlated:false,ledger_changed:false,new_exports:0,openai_requests:0});return;
@@ -92,6 +97,12 @@ async function main(){
         }
         outcome=await callback(ctx);
       },{env,autoLogin:false,acceptDownloads:false});
+    }catch(error){
+      // A broken session or storage failure is terminal for this run;
+      // retain the already fsynced observations and report its stop.
+      // Never retry the browser or start the baseline after failure.
+      outcome={complete:false,stopped:"session_or_storage_failure",active_ms:null};
+      emit("SABY_STOPPED_CARD_SESSION_FAILED",{kind,reason:safeReview(error,"").reason});
     }finally{await fs.rm(profile,{recursive:true,force:true}).catch(()=>emit("SABY_CARD_PROFILE_CLEANUP_REQUIRED",{}));}
     return {...outcome,wall_ms:Math.max(1,Math.round(performance.now()-start))};
   }
@@ -138,7 +149,7 @@ async function main(){
   });
   // Do not make any additional live visits on a failed candidate
   // session, service-limit or resource problem. Preserve its evidence.
-  let baselineRun={complete:false,stopped:"continuation_incomplete",wall_ms:1,active_ms:null,suffix_active_ms:null};
+  let baselineRun={complete:false,stopped:"continuation_incomplete",wall_ms:null,active_ms:null,suffix_active_ms:null};
   if(continuation.complete)baselineRun=await session("baseline",baselineBrowser,baselineAuth,async({page,settings})=>{
     const start=performance.now();let suffixStart=null,consecutive=0,stopped=null;
     for(const inn of plan.ids){
