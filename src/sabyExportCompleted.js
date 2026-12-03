@@ -12,6 +12,7 @@ import {validateSabyExportPilot} from "./sabyExportPilot.js";
 import {validateSabyExportRejections} from "./sabyExportRejection.js";
 import {SABY_SINGLE_VISIT,loadSabySingleVisitJournal} from "./sabyExportSingleVisit.js";
 import {auditSabyWorkbookRegionJournal} from "./sabyWorkbookRegionJournal.js";
+import {loadRetiredArslanPilot,SABY_RETIRED_ARSLAN} from "./sabyRetiredArslanPilot.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_PILOT_"+c);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -19,17 +20,27 @@ const load=p=>readSabyResumeFile(p).value;
 const terminal=t=>t.state==="parsed"||t.state==="fallback"&&
   ["parse_failed","file_mismatch","export_failed"].includes(t.reason)&&hex(t.receipt_key);
 
-export function auditCompletedSabyExports(root){
-  const excluded=new Set(),receiptKeys=new Set(),runs=[];
+export function auditCompletedSabyExports(root,{allowRetiredArslanPilot=false}={}){
+  need(typeof allowRetiredArslanPilot==="boolean","RETIREMENT_OPT_IN");
+  const excluded=new Set(),receiptKeys=new Set(),runs=[],retired=[];
   for(const entry of fs.readdirSync(root,{withFileTypes:true})){
     if(!/^result(?:-[a-z0-9-]+)?$/i.test(entry.name))continue;
     need(entry.isDirectory(),"PRIOR_PRIVATE_DIRECTORY");
     const dir=path.join(root,entry.name),ledgerPath=path.join(dir,"ledger.json");
     const files=fs.readdirSync(dir);
+    if(allowRetiredArslanPilot&&entry.name==="result-"+SABY_RETIRED_ARSLAN.stamp){
+      const x=loadRetiredArslanPilot(root),d=x.decision;
+      for(const inn of d.excluded_owners){need(!excluded.has(inn),"PRIOR_DUPLICATE_OWNER");excluded.add(inn);}
+      for(const key of d.known_receipt_keys){need(!receiptKeys.has(key),"PRIOR_DUPLICATE_RECEIPT");receiptKeys.add(key);}
+      // Do not add a completed/terminal run. The untouched suffix and
+      // pre-reservation reviews did not Save and may be processed by a
+      // regional plan; all nine actual/reserved Saves stay excluded.
+      retired.push(d);continue;
+    }
     if(!fs.existsSync(ledgerPath)){
       // Legacy attempts before any reservation cannot have clicked Save.
       // Refuse to ignore a partial durable review/evidence write.
-      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-|rejected-|inline-repair-)/.test(n)),
+      need(!files.some(n=>/^(review-|observation-|vehicle-evidence-|supplement-|comparison-|rejected-|inline-repair-|seed-|record-|receipt-)/.test(n)),
         "PRIOR_ORPHAN_ARTIFACT");
       continue;
     }
@@ -112,5 +123,5 @@ export function auditCompletedSabyExports(root){
     runs.push({run:entry.name,companies:ids.length,parsed:parsed.length,review:reviews.length,fallback:items.length-parsed.length});
   }
   need(excluded.size>=2,"FIRST_SMOKE_REQUIRED");
-  return {excluded:[...excluded],receiptKeys:[...receiptKeys],runs};
+  return {excluded:[...excluded],receiptKeys:[...receiptKeys],runs,...(retired.length?{retired}: {})};
 }

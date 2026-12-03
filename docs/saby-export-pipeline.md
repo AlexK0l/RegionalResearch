@@ -1747,3 +1747,25 @@ for Tagras and 6/6/6 for Arslan. The local container decoded actual
 XLSX cells using openpyxl because the project's Node xlsx dependency
 was not installed there; the committed SheetJS integration regression
 uses synthetic files with the actual schema and stale dimensions.
+
+### Authorized retirement of the exact stopped Arslan experiment
+
+The operator expressly authorized discontinuing the old trial on
+2026-12-03, after the read-only continuation and provision of the
+independent Arslan workbook. The original unknown receipt was never
+acknowledged. The new narrowly scoped retirement policy pins the
+actual manifest/report/ledger hashes, pilot SHA, run commit, unknown
+INN, and SHA of the complete continuation report printed in the
+operator's log. It validates all 47 saved card-row hashes as well as
+all original terminal artifacts. It never writes, renames, or
+reclassifies the old journal and does not add it to completed runs.
+All nine owners for whom Save was reserved (eight parsed and Arslan
+unknown) and every known old receipt key are excluded from future
+new exports. Unsubmitted owners may be processed on a new regional
+plan. The exception must be expressly enabled by the new regional
+runner; ordinary pilot/resume paths continue to reject the unknown
+ticket. This decision does not establish server-side completion
+or an exact receipt key for the manual file. The ordinary exclusive
+session, visible-notification guard, single new outstanding request,
+and exact receipt-to-owner/file checks remain mandatory. No live
+request is made by retirement itself.
