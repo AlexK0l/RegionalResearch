@@ -1,4 +1,6 @@
 import test from "node:test";
+import XLSX from "xlsx";
+import {createSabyStage12ExcelSession} from "../src/sabyStage12ExcelPipeline.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -118,5 +120,71 @@ test("local observation durable before parsed transition survives restart withou
     assert.equal(s.canSave(),true);
     assert.equal((await s.cached(ids[0])).ticket.state,"parsed");
     assert.equal((await s.cached(ids[0])).observation.file_sha256,o.file_sha256);
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
+});
+
+test("native session imports real workbook bytes through durable receipts, then reuses parsed files",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-bytes-"))),sweepId=randomUUID();
+  const calls=[],pages=[],events=[],sourceTasks=tasks.map((t,i)=>({...t,row:row(i)}));
+  const context={pages:()=>pages.filter(p=>!p.closed),newPage:async()=>newPage()};
+  function newPage(){
+    const p={closed:false,route:"https://profile.saby.ru/",on(){},off(){},setDefaultTimeout(){},
+      bringToFront:async()=>{},close:async()=>{p.closed=true;},url:()=>p.route,context:()=>context};
+    pages.push(p);return p;
+  }
+  const page=newPage();
+  function bytes(o){
+    const i=ids.indexOf(o.inn),b=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Наименование поля","Значение"],
+      ["Полное название",o.name],["Краткое название",o.name],["ИНН",o.inn],["КПП",o.kpp],
+      ["Телефоны","+7495123456"+(7+i)],["Электронная почта",(i?"b":"a")+"@example.com"]]),"О компании");
+    XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Категория","Марка","Модель","Год выпуска","VIN номер","Данные опубликованы"],
+      ["Автобусы","ПАЗ","3205",2020,null,"16.08.2026"],["Автобусы",null,null,2021,null,"16.08.2026"]]),"Автопарк компании");
+    return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
+  }
+  const options={page,context,sweepId,settings:{login:"test",delayMs:0},phoneOwners:new Map(),
+    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:"2"},
+    sessionReady:async()=>true,freeMemory:()=>1024*1024*1024,transferPreflight:async()=>({ok:true}),
+    onEvent:e=>events.push(e),
+    openCard:async(p,r)=>{
+      const o=owner(ids.indexOf(r.inn));p.route=o.source_url;calls.push("open:"+o.inn);
+      return {owner:o,verifyOwner:async()=>true};
+    },
+    readEvidence:async(p,c)=>({owner:c.owner,observed_at:new Date().toISOString(),mode:"export_first_passive",
+      navigation_total:null,index:null,financials:{status:"collected",revenue_rub:1000,revenue_year:2025,employees:10}}),
+    makeAdapter:opts=>{
+      let card;
+      return {openVerified:async r=>{card=await opts.openVerifiedCard(r);return card.owner;},
+        prepareExport:async(o,r)=>r,canSubmitPrepared:async()=>true,
+        submit:async(t,r)=>{calls.push("save:"+t.owner.inn);return {status:"submitted",receipt_key:String(ids.indexOf(t.owner.inn)+1).repeat(64),selected_request:r};},
+        poll:async t=>({status:"ready",receipt_key:t.receipt_key}),
+        download:async t=>{calls.push("download:"+t.owner.inn);return {receipt_key:t.receipt_key,bytes:bytes(t.owner)};},
+        takeCompletedCard:async()=>card,resetPreSubmit:async()=>true};
+    },
+    collectCard:async()=>{calls.push("unexpected_card");throw Error("unexpected full card traversal");},
+    collectOnCard:async()=>{calls.push("unexpected_repair");throw Error("unexpected same-card traversal");}
+  };
+  let s;
+  try{
+    s=await createSabyStage12ExcelSession(options);
+    const first=await s.collectBatch(sourceTasks);
+    assert.equal(first.rotate,false);
+    assert.deepEqual(first.outcomes.map(x=>x.record.identity.inn),ids);
+    assert.deepEqual(first.outcomes.map(x=>x.record.workbook_fleet.count),[2,2]);
+    assert.deepEqual(first.outcomes.map(x=>x.record.workbook_fleet.model_rows),[1,1]);
+    assert.deepEqual(first.outcomes.map(x=>x.record.financials.employees),[10,10]);
+    assert.deepEqual(first.outcomes.map(x=>x.record.contacts.phones),[["74951234567"],["74951234568"]]);
+    assert.ok(calls.indexOf("save:"+ids[1])<calls.indexOf("download:"+ids[0]));
+    assert.equal(events.filter(x=>x.stage==="stage12_export_parsed").length,2);
+    const before=[...calls];
+    await s.close();s=null;
+    s=await createSabyStage12ExcelSession(options);
+    const again=await s.collectBatch(sourceTasks);
+    assert.equal(again.rotate,false);
+    assert.deepEqual(again.outcomes.map(x=>x.record.workbook_import.file_sha256),
+      first.outcomes.map(x=>x.record.workbook_import.file_sha256));
+    assert.deepEqual(calls,before);
+    assert.equal(events.filter(x=>x.stage==="stage12_export_cache_hit").length,2);
+    assert.ok(!calls.some(x=>x.startsWith("unexpected_")));
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
