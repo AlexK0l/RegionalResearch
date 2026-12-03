@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {randomUUID} from "node:crypto";
+import {runSabyStage12AsyncBatch} from "../src/sabyStage12AsyncBatch.js";
+import {openSabyStage12ExportStore} from "../src/sabyStage12ExportStore.js";
+import {runCheckpointedSabyStage12} from "../src/sabyCheckpointIntegration.js";
+import {SABY_EXPORT_REQUEST} from "../src/sabyExportPolicy.js";
+const ids=["7707083893","7702070139"],owner=(i)=>({inn:ids[i],name:i?"ООО Бета":"ООО Альфа",kpp:i?"770201001":"770101001",
+  source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-00000000000"+(i+1),
+  verified:true,verified_at:new Date().toISOString()});
+const tasks=ids.map(inn=>({key:"full:"+inn,inn,sections:{contacts:true,financials:true,trucks:true}}));
+function scheduler(capacity){
+  const calls=[],started=new Set(),opts={tasks,capacity,
+    prepare:async(t,l,{active})=>{calls.push("prepare:"+t.inn+":"+active.length);return {kind:"export"};},
+    submit:async(p,t,l)=>{calls.push("save:"+t.inn);started.add(t.inn);return {state:"submitted",receipt_key:String(l+1).repeat(64)};},
+    finish:async x=>{calls.push("finish:"+x.task.inn);return {record:{inn:x.task.inn}};},
+    repair:async x=>{calls.push("repair:"+x.task.inn);return x.record;},
+    readCard:async t=>({inn:t.inn}),onError:async e=>e};
+  return {calls,opts,started};
+}
+test("one server slot overlaps second preparation; two slots permit two acknowledged generations before first download",async()=>{
+  for(const capacity of [1,2]){
+    const h=scheduler(capacity),r=await runSabyStage12AsyncBatch(h.opts);
+    assert.deepEqual(r.outcomes.map(x=>x.record.inn),ids);assert.equal(r.rotate,false);
+    assert.ok(h.calls.indexOf("prepare:"+ids[1]+":1")<h.calls.indexOf("finish:"+ids[0]));
+    assert.equal(h.calls.indexOf("save:"+ids[1])<h.calls.indexOf("finish:"+ids[0]),capacity===2);
+    assert.equal(h.calls.filter(x=>x.startsWith("save:")).length,2);
+  }
+});
+test("unknown second submission is never replayed; unfinished first owner is not committed",async()=>{
+  const h=scheduler(2),submit=h.opts.submit;
+  h.opts.submit=async(p,t,l)=>{if(l===1)throw Error("uncertain");return submit(p,t,l);};
+  const r=await runSabyStage12AsyncBatch(h.opts);
+  assert.equal(r.rotate,true);assert.deepEqual(r.unprocessed,[tasks[0].key]);
+  assert.equal(r.outcomes.length,1);assert.equal(r.outcomes[0].error.message,"uncertain");
+  assert.ok(!h.calls.some(x=>x.startsWith("finish:")));
+});
+test("account journal excludes interrupted Saves across sweep IDs and reloads exact parsed source",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-stage12-store-"))),sweepId=randomUUID();
+  let s;
+  try{
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    assert.equal(s.canSave(),true);
+    assert.equal(await openSabyStage12ExportStore({directory,account:"test",sweepId}),null);
+    const t=await s.queue.reserve(owner(0),SABY_EXPORT_REQUEST);
+    const a=await s.queue.submitted(t.id,"a".repeat(64)),b=await s.queue.ready(a.id,a.receipt_key);
+    const o={identity:{status:"matched_export",inn:t.owner.inn,kpp:t.owner.kpp,name:t.owner.name},file_sha256:"b".repeat(64)};
+    await s.persistObservation(b,o);await s.queue.parsed(b.id,b.receipt_key,o);
+    await s.queue.reserve(owner(1),SABY_EXPORT_REQUEST);
+    await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
+    assert.equal(s.canSave(),false);assert.equal((await s.cached(ids[0])).observation.file_sha256,o.file_sha256);
+    await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"test",sweepId:randomUUID()});
+    assert.equal(s.canSave(),false);assert.ok(s.excludedKeys().includes("a".repeat(64)));
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
+});
+const row=i=>({"ИНН":ids[i],"Организация":owner(i).name,"Телефон":"","Электронная почта":"",
+  "Выручка последнего подтвержденного года":"","Численность":"","Наличие транспорта":"",
+  __final_grade:i?"B":"A",__evidence:{source_urls:[]}});
+function record(i,sections){
+  const o=owner(i);
+  return {source:"SABY",source_url:o.source_url,identity:o,collected_at:o.verified_at,
+    contacts:sections.contacts?{status:"collected",phones:["74951234567"],emails:[i?"b@example.com":"a@example.com"]}:{status:"missing"},
+    financials:{status:"collected",revenue_rub:1000,revenue_year:2025,employees:10},trucks:{status:"missing"},
+    workbook_fleet:{version:1,status:"reported",source:"SABY_XLSX",file_sha256:String(i+1).repeat(64),
+      file_source:"automated",imported_at:o.verified_at,owner_verified_at:o.verified_at,count_basis:"not_checked",
+      count:2,model_rows:1,year_rows:2,groups:[{category:"Автобусы",count:2,model_rows:1,year_rows:2,
+        vehicles:[{brand:"ПАЗ",model:"3205",label:"ПАЗ 3205",year:2020,published:null},
+          {brand:null,model:null,label:null,year:2021,published:null}]}]},errors:[]};
+}
+test("real checkpointed Stage12 chooses native batch collector, persists normal cursor and retracts competing new phone",async()=>{
+  const result={direct_buyers:ids.map((_,i)=>row(i)),intermediaries:[],leasing:[],statistics:[]},batches=[],saved=[],closed=[];
+  const out=await runCheckpointedSabyStage12({result,env:{SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",GIRBO_STAGE_ENABLED:"false"},
+    sessionRunner:async(fn,opts)=>{assert.equal(opts.acceptDownloads,true);return fn({page:{},settings:{},context:{}});},
+    createExcelSession:async({sweepId})=>({authenticated:true,close:async()=>closed.push(sweepId),
+      collectBatch:async tasks=>{batches.push(tasks.map(t=>[t.key,t.sections.trucks]));
+        return {outcomes:tasks.map(t=>({key:t.key,record:record(ids.indexOf(t.inn),t.sections),elapsed_ms:5})),rotate:false};}}),
+    persistCheckpoint:async(phase,p)=>saved.push(structuredClone(p))});
+  assert.equal(out.stats.fullSweepCompleted,true);assert.equal(out.stats.xlsxPipeline,true);
+  assert.equal(out.stats.xlsxReportedFleetCompanies,2);assert.equal(out.stats.xlsxPhoneRetractions,1);
+  assert.equal(result.direct_buyers[0]["Телефон"],"");assert.equal(result.direct_buyers[1]["Телефон"],"");
+  assert.ok(batches[0].every(x=>x[1]));assert.ok(batches.slice(1).flat().every(x=>!x[1]));
+  assert.ok(saved.every(p=>p.saby_pass_state?.xlsx_pipeline_id===closed[0]));
+  assert.ok(out.passState.attempted.includes("full:"+ids[0]));
+  assert.equal(result.direct_buyers[0].__final_grade,"A");
+  assert.equal(result.direct_buyers[0].__evidence.saby.workbook_fleet.count,2);
+});

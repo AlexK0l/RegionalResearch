@@ -9,6 +9,7 @@ import { sabyEligibleRows, sabyInn, sabyStoredSectionCoverage } from "./sabyEnri
 import { runSabyOnlyWithRecovery } from "./sabyOnlyRecovery.js";
 import {girboStageEnabled,runGirBoStage} from "./girBoStage.js";
 import {runSabyContactFirst} from "./sabyContactFirst.js";
+import {sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
 import {runSabyInnRecoveryStage,sabyInnRecoveryEnabled} from "./sabyInnRecoveryStage.js";
 import {validSabyPassCursor} from "./sabyVisitPolicy.js";
 // Browser reconnects can call this adapter again with the same result.
@@ -28,7 +29,7 @@ export async function runCheckpointedSabyStage12({
   sessionRunner,
   collectCompany,
   acquireSabyBrowser,
-  contactFirst=false,passState=null,collectSections,onGirboProgress=async()=>{},
+  contactFirst=false,passState=null,collectSections,createExcelSession,onGirboProgress=async()=>{},
   // Normal full/late resumes reconnect transient browser failures. Saby-only
   // already has an outer recovery and must not multiply retry sessions.
   recoverBrowserSession = false,
@@ -43,6 +44,7 @@ export async function runCheckpointedSabyStage12({
       !Array.isArray(result.leasing)) {
     throw new TypeError("Stage 12 requires finalized commercial research result");
   }
+  contactFirst=contactFirst||sabyStage12ExcelEnabled(env);
   // This optional, paid-free step precedes the frozen Saby INN queue.
   // Old in-progress cursors must never be expanded behind their back.
   if(contactFirst&&region&&sabyStage12Settings(env).enabled&&
@@ -69,6 +71,7 @@ export async function runCheckpointedSabyStage12({
     result,env,signal,passState,acquireSabyBrowser,onProgress,persistCheckpoint,
     ...(sessionRunner?{sessionRunner}:{}),
     ...(collectSections?{collectSections}:{}),
+    ...(createExcelSession?{createExcelSession}:{}),
     ...(recoveryWait?{recoveryWait}:{})
   });
   const options = {

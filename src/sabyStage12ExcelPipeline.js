@@ -3,6 +3,7 @@
 // All parsed bytes are committed before a same-card gap supplement.
 import path from "node:path";
 import os from "node:os";
+import fs from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter} from "./sabyExportSerialAdapter.js";
@@ -20,22 +21,28 @@ import {sabyProfileSessionReady} from "./sabyAuth.js";
 import {runSabyTransferPreflight} from "./sabyExportTransferDiagnostics.js";
 import {trackSabySessionSockets} from "./sabySearchTransport.js";
 import {isMemoryPause} from "./memoryAdmission.js";
+import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 const any=s=>s.contacts||s.financials||s.trucks;
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_XLSX_"+c);};
+async function availableMemory(){
+  if(process.platform==="linux")try{const m=/^MemAvailable:\s+(\d+)\s+kB$/m.exec(await fs.readFile("/proc/meminfo","utf8"));if(m)return Number(m[1])*1024;}catch{}
+  return os.freemem();
+}
 export const sabyStage12ExcelEnabled=env=>String(env?.SABY_STAGE12_XLSX_PIPELINE_ENABLED??"false").toLowerCase()==="true";
 export async function createSabyStage12ExcelSession({page,context,settings,env=process.env,sweepId,signal,
   phoneOwners,collectCard=collectSabySections,onEvent=()=>{},openStore=openSabyStage12ExportStore,
   transferPreflight=runSabyTransferPreflight,makeAdapter=createSabySerialExportAdapter,
   openCard=openSabyExportCard,readEvidence=readSabyExportFirstEvidence,collectOnCard=collectSabySectionsOnExportCard,
-  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>os.freemem()}={}){
+  readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=availableMemory}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const lanes=[{page}],active=new Map(),trackers=[];
-  let store=null,closed=false,visitCount=0,unsafe=false;
+  let store=null,closed=false,visitCount=0,unsafe=false,authenticated=false;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
   const pace=async()=>{abort();if(visitCount++)await sleep(settings.delayMs,undefined,{signal:signal??undefined});};
   try{
-    if(settings.login&&context&&await sessionReady(page)){
+    authenticated=Boolean(settings.login&&context&&await sessionReady(page));
+    if(authenticated){
       store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
         account:settings.login,sweepId});
       if(store?.canSave()){
@@ -84,15 +91,23 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const fallbackOnCard=async(task,lane,error,prepared)=>{
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
     if(prepared?.cached){
-      const supplement=any(mask)?await collectCard(l.page,task.row,settings,mask):null;
-      // The generic card collector lacks the stricter repair proof. A
-      // cached workbook is still valid independently; collect separately
-      // through the normal guarded path on the next missing-field retry.
-      if(supplement?.identity?.verified===true&&supplement.identity.inn===task.inn&&
-         supplement.identity.kpp===prepared.owner.kpp&&supplement.source_url===prepared.owner.source_url){
+      // A cached source is not a new live card proof. Resolve its exact
+      // owner route once and read only remaining requested fields.
+      try{
+        const r={inn:task.inn,name:task.row["Организация"]};
+        const source=structuredClone(task.row),hint=freshSabyExportSourceRow(r,prepared.owner);
+        source.__evidence={...source.__evidence,...hint.__evidence};
+        const c=await openCard(l.page,r,settings,{sourceRow:source,onEvent});
+        if(!sameSabyExportVerifiedOwner(c.owner,prepared.owner))return prepared.cached.record;
+        const supplement=await collectOnCard(l.page,task.row,settings,mask,c);
         return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
-      }
-      return prepared.cached.record;
+      }catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;return prepared.cached.record;}
+    }
+    if((error||prepared?.selection)&&l.adapter){
+      // No new reservation exists on this branch. Never dismiss a
+      // pending notification or navigate over an uncertain receipt.
+      try{await l.adapter.resetPreSubmit({inn:task.inn,name:task.row["Организация"]});}
+      catch(e){store?.block();unsafe=true;throw e;}
     }
     if(l.card&&l.task?.key===task.key&&l.page.url()===l.card.owner.source_url){
       // Only if there was no modal preparation failure. A busy export
@@ -104,7 +119,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   async function collectBatch(tasks){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=2,"BATCH");
     const result=await runSabyStage12AsyncBatch({tasks,capacity,lanes:2,
-      canUseSpare:async()=>!!store?.canSave()&&freeMemory()>=512*1024*1024,
+      canUseSpare:async()=>!!store?.canSave()&&await freeMemory()>=512*1024*1024,
       abort,onEvent,onError:errorOf,
       async prepare(task,i,{active:peers}){
         await pace();const l=await getLane(i);l.task=task;l.card=null;l.evidence=null;
@@ -206,7 +221,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(result.rotate||unsafe||active.size){store?.block();return {...result,rotate:true};}
     return result;
   }
-  return {collectBatch,async close(){
+  return {collectBatch,authenticated,async close(){
     if(closed)return;closed=true;
     for(const stop of trackers)stop?.();
     for(const l of lanes.slice(1))await l.page.close().catch(()=>{});

@@ -2,6 +2,12 @@
 // deadline. Durable per-section cursors survive cooperative pauses/reconnects.
 // The legacy single-company collector remains available for diagnostics.
 import {setTimeout as sleep} from "node:timers/promises";
+import {randomUUID} from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {createSabyStage12ExcelSession,sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
+import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -124,9 +130,13 @@ export async function runSabyContactFirst({
   acquireSabyBrowser,onProgress=async()=>{},persistCheckpoint=async()=>{},
   recoveryWait=ms=>sleep(ms,undefined,{signal:signal??undefined}),maxRestarts=2,
   collectGarbage=typeof global.gc==="function"?()=>global.gc():null,
-  monotonicNow=()=>performance.now()
+  monotonicNow=()=>performance.now(),createExcelSession=createSabyStage12ExcelSession
 }={}){
   const invocationStarted=monotonicNow();
+  const requestedExcel=sabyStage12ExcelEnabled(env);
+  // New native-XLSX sweeps use the existing bounded full/retry cursor.
+  // Old pinned fleet scopes are not widened on resume.
+  if(requestedExcel)env={...env,SABY_FULL_CARD_PASS_ENABLED:"true",SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true"};
   const settings=sabyStage12Settings(env);
   // This bounds browser lifetime, never the regional sweep. A rotation is
   // ordinary maintenance, not a failed task or a consumed retry.
@@ -137,6 +147,8 @@ export async function runSabyContactFirst({
   const sessionLimit=boundedPositive(env.SABY_BROWSER_RECYCLE_EVERY,25,200);
   const gcEvery=boundedPositive(env.SABY_GC_EVERY,10,100);
   maxRestarts=Math.max(0,Math.min(2,Math.trunc(Number(maxRestarts)||0)));
+  const restoredFrom=requestedExcel||passState?.xlsx_pipeline_id?new Map(["direct_buyers","intermediaries","leasing"]
+    .flatMap(s=>result[s]||[]).map(r=>[r,new Set(parsePhoneEntries(r["Телефон"]).map(x=>x.phone))])):null;
   const restoredPhones=reconcileStoredSabyPhones(result);
   if(restoredPhones.numbersAppended||restoredPhones.conflicts)
     console.info("[SABY_STORED_PHONE_RECONCILIATION] "+JSON.stringify(restoredPhones));
@@ -163,6 +175,13 @@ export async function runSabyContactFirst({
   const sweepClock=createSabySweepClock({plannedInns:state.planned_inns,priorCursor:passState,
     startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
+  const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
+  if(useExcel||passState?.xlsx_pipeline_id){
+    const id=passState?.xlsx_pipeline_id??randomUUID();
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
+    state.xlsx_pipeline_id=id;
+    state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
+  }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
     migrating:validSabyPassCursor(passState)&&passState.strategy!==SABY_FULL_CARD_STRATEGY
@@ -193,6 +212,14 @@ export async function runSabyContactFirst({
         [[inn,{kind:proof.kind,name:proof.name}]]:[];
     }):[]);
   const ownerMap=phoneOwnersForResult(result);
+  const phoneClaims=state.xlsx_pipeline_id?createSabyStage12PhoneClaims({result,owners:ownerMap,tracked:passState?.xlsx_phone_additions,restoredFrom}):null;
+  const refreshClaims=change=>{
+    if(!change)return;
+    state.xlsx_phone_retractions+=change.retracted;
+    for(const row of change.changed){const e=byInn.get(sabyInn(row["ИНН"]));if(e)gaps.set(e,workGaps(e));}
+  };
+  if(phoneClaims){state.xlsx_phone_additions=phoneClaims.appended;refreshClaims(phoneClaims.initialReconciliation());}
+  let nativeEnabled=useExcel,isolatedProfile=null;
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   let restarts=0,consecutive=0,circuitOpen=false,browserError="";
   let releaseBrowser,phaseDone=0,phaseTotal=0,rotations=0;
@@ -229,6 +256,9 @@ export async function runSabyContactFirst({
         browserRotations:rotations,browserSessionTaskLimit:sessionLimit,
         visitStrategy:state.strategy,fleetScope:state.fleet_scope,
         fleetCategoryScope:fleetCategories,timing:{...state.timing},
+        ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
+          xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
+          xlsxOverlappedVisitTimes:true}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
@@ -268,8 +298,18 @@ export async function runSabyContactFirst({
   }
   const circuit=Error("SABY_SECTION_CIRCUIT");
   const log=(event,payload)=>console.info("["+event+"] "+JSON.stringify(payload));
-  const runSession=async({page,settings:browserSettings})=>{
+  const runSession=async ctx=>{
+    const {page,settings:browserSettings}=ctx;
     let visits=0;
+    const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
+      phoneOwners:ownerMap,collectCard:collectSections,
+      onEvent:e=>log("SABY_STAGE12_XLSX",e)}):null;
+    try{
+    if(pipeline?.authenticated===false){
+      // A clean export profile that cannot authenticate must not stop
+      // the region. Use the existing normal card profile instead.
+      nativeEnabled=false;return "rotate";
+    }
     for(;state.phase_index<PHASES.length;){
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
@@ -295,18 +335,9 @@ export async function runSabyContactFirst({
       phaseTotal=phaseDone+tasks.length;
       log("SABY_SECTION_PLAN",{phase,scheduled:phaseTotal,visited:phaseDone});
       await onProgress(snapshot().stats);
-      for(const entry of tasks){
+      const commitVisit=async(entry,sections,key,record,error,visitMs)=>{
+        const {row,transport}=entry,inn=sabyInn(row["ИНН"]);
         abort();
-        const {row,transport}=entry,inn=sabyInn(row["ИНН"]),sections=needs(entry,phase);
-        const key=phase+":"+inn;
-        if(attempted.has(key)||!any(sections))continue;
-        if(visits>=sessionLimit)return "rotate";
-        let record,error;
-        const visitStart=performance.now();
-        try{record=await collectSections(page,row,browserSettings,sections);}
-        catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;error=e;}
-        abort();
-        const visitMs=Math.round(performance.now()-visitStart);
         let visitTiming=record?{timing:record.timing}:{timing:error?.sabyTiming};
         recordSabyVisitTiming(state.timing,visitTiming,visitMs);
         let appliedOk=false;
@@ -333,7 +364,10 @@ export async function runSabyContactFirst({
           // in-flight sweeps can safely reuse them too.
           const ownershipLost=!relevant&&lostAllRequestedSabySections(record,sections);
           if(!ownershipLost)rememberSabyNavigationHint(row,record);
+          const beforePhones=phoneClaims?parsePhoneEntries(row["Телефон"]).map(x=>x.phone):null;
+          if(relevant)phoneClaims?.observe(row,record);
           const applied=relevant?applySabyEnrichment(row,record,{phoneOwners:ownerMap,transport}):null;
+          if(applied?.status==="ok"&&phoneClaims)refreshClaims(phoneClaims.reconcile(row,beforePhones));
           gaps.set(entry,workGaps(entry));
           // A navigation/identity failure or an unentered section must
           // not consume its separate full attempt. The browser explicitly
@@ -411,6 +445,43 @@ export async function runSabyContactFirst({
           contacts:sections.contacts,financials:sections.financials,trucks:sections.trucks,
           ...safeTimings,checkpoint_ms:Math.round(performance.now()-checkpointStart)});
         await onProgress({...saved.stats,company:row["Организация"]});
+        return appliedOk;
+      };
+      if(pipeline){
+        let index=0;
+        while(index<tasks.length){
+          abort();
+          if(visits>=sessionLimit)return "rotate";
+          const batch=[];
+          while(index<tasks.length&&batch.length<Math.min(2,sessionLimit-visits)){
+            const entry=tasks[index++],inn=sabyInn(entry.row["ИНН"]),sections=needs(entry,phase),key=phase+":"+inn;
+            if(!attempted.has(key)&&any(sections))batch.push({entry,row:entry.row,inn,key,sections});
+          }
+          if(!batch.length)continue;
+          const report=await pipeline.collectBatch(batch);
+          if(!report||!Array.isArray(report.outcomes)||new Set(report.outcomes.map(x=>x.key)).size!==report.outcomes.length||
+            report.outcomes.some(x=>!batch.some(t=>t.key===x.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)||
+            !report.rotate&&report.outcomes.length!==batch.length)throw Error("SABY_STAGE12_XLSX_BATCH_RESULT");
+          // Only returned outcomes consume a durable attempt. Parsed
+          // observations survive pause/rotation in the account journal.
+          const outcomes=new Map(report.outcomes.map(x=>[x.key,x]));
+          for(const t of batch){
+            const x=outcomes.get(t.key);if(!x)continue;
+            await commitVisit(t.entry,t.sections,t.key,x.record,x.error,x.elapsed_ms);
+          }
+          if(consecutive>=settings.consecutiveErrors||!report.outcomes.length)throw circuit;
+          if(report.rotate)return "rotate";
+        }
+      }else for(const entry of tasks){
+        abort();
+        const {row}=entry,inn=sabyInn(row["ИНН"]),sections=needs(entry,phase),key=phase+":"+inn;
+        if(attempted.has(key)||!any(sections))continue;
+        if(visits>=sessionLimit)return "rotate";
+        let record,error;const visitStart=performance.now();
+        try{record=await collectSections(page,row,browserSettings,sections);}
+        catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;error=e;}
+        const visitMs=Math.round(performance.now()-visitStart);
+        const appliedOk=await commitVisit(entry,sections,key,record,error,visitMs);
         if(consecutive>=settings.consecutiveErrors)throw circuit;
         if(phaseDone<phaseTotal&&visits<sessionLimit){
           const delayMs=pacing.next({success:appliedOk,systemic:consecutive>0,elapsedMs:visitMs});
@@ -422,8 +493,13 @@ export async function runSabyContactFirst({
       state.phase_index++;
       await save();
     }
+    }finally{await pipeline?.close();}
   };
   try{
+    // Use a clean ordinary authenticated browser profile for native
+    // downloads; never copy cookies or modify the original profile.
+    if(nativeEnabled&&String(env.SABY_STAGE12_XLSX_PROFILE_MODE??"isolated")!=="existing")
+      isolatedProfile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-stage12-xlsx-"));
     if(acquireSabyBrowser){
       const start=performance.now();releaseBrowser=await acquireSabyBrowser();
       sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
@@ -440,7 +516,8 @@ export async function runSabyContactFirst({
           try{sessionOutcome=await runSession(ctx);}
           catch(e){callbackError=e;throw e;}
           finally{closeStart=performance.now();}
-        },{env});
+        },{env:nativeEnabled&&isolatedProfile?{...env,SABY_PROFILE_DIR:isolatedProfile}:env,
+          ...(nativeEnabled?{acceptDownloads:true}:{})});
         if(closeStart!==null)sabyAddTiming(state.timing,"session_close_ms",performance.now()-closeStart);
       }catch(e){
         if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;
@@ -476,7 +553,10 @@ export async function runSabyContactFirst({
       }
     }
     await save();
-  }finally{releaseBrowser?.();}
+  }finally{
+    releaseBrowser?.();
+    if(isolatedProfile)await fs.rm(isolatedProfile,{recursive:true,force:true}).catch(()=>log("SABY_STAGE12_XLSX_PROFILE_CLEANUP",{}));
+  }
   const out=snapshot(true);
   log("SABY_SECTION_DONE",{...out.stats,remaining:out.deferredInns.length});
   return out;

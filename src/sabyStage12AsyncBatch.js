@@ -35,13 +35,14 @@ export async function runSabyStage12AsyncBatch({tasks,capacity=1,lanes=2,prepare
       if(stopped)break;
       for(const x of settled.splice(0)){
         try{result(x.task,{record:await repair(x),elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});}
-        catch(error){result(x.task,{error:await onError(error,x),elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});stopped=true;break;}
+        catch(error){const failure=await onError(error,x);result(x.task,{...(x.record?{record:x.record}:{error:failure}),elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});stopped=true;break;}
       }
       if(stopped)break;lane=0;
     }
     let prepared;
     try{prepared=await prepare(task,lane,{active:active.map(x=>x.ticket)});}
     catch(error){
+      await onError(error,{task,lane,preSave:true});
       // A pre-Save error can safely use ordinary card collection, but
       // not navigate over the still-open history of an active receipt.
       await drain();if(stopped)break;
@@ -86,8 +87,9 @@ export async function runSabyStage12AsyncBatch({tasks,capacity=1,lanes=2,prepare
     if(results.has(x.task.key))continue;
     try{result(x.task,{record:stopped?x.record:await repair(x),elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});}
     catch(error){
+      const failure=await onError(error,x);
       if(x.record)result(x.task,{record:x.record,elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});
-      else result(x.task,{error:await onError(error,x),elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});
+      else result(x.task,{error:failure,elapsed_ms:Math.max(1,Math.round(performance.now()-x.started))});
       stopped=true;
     }
   }
