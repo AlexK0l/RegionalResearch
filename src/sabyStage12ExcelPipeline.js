@@ -19,6 +19,7 @@ import {openSabyExportCard,readSabyExportFirstEvidence,collectSabySectionsOnExpo
 import {sabyProfileSessionReady} from "./sabyAuth.js";
 import {runSabyTransferPreflight,safeSabyTransferException} from "./sabyExportTransferDiagnostics.js";
 import {trackSabySessionSockets} from "./sabySearchTransport.js";
+import {hasSabyMountedCatalogHint} from "./sabyCatalogNavigation.js";
 import {isMemoryPause,readMemoryHeadroom,memoryGuardSettings} from "./memoryAdmission.js";
 import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
@@ -216,6 +217,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
     const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
       finishWhileLookup:overlap==="transfer",
+      preferSpare:()=>settings.reuseCatalogHistory===true&&hasSabyMountedCatalogHint(lanes[1]?.page)&&
+        !hasSabyMountedCatalogHint(lanes[0]?.page),
       canDeliverParsed:x=>Boolean(x.plan&&!any(x.plan.fallback)),
       watchReady:overlap==="poll"?async(x,stop)=>{
         const l=lanes[x.lane],t=x.ticket,started=performance.now();let reads=0;

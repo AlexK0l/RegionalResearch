@@ -6,7 +6,7 @@ import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 import {readSabySearchState} from "./sabySearchState.js";
 
 export const SABY_CATALOG_URL="https://profile.saby.ru/page/company-list-prof";
-const origins=new WeakMap(),misses=new WeakMap();
+const origins=new WeakMap(),misses=new WeakMap(),mountedMisses=new WeakMap();
 const MAX_MISSES=3;
 function listUrl(raw){
   try{
@@ -69,8 +69,15 @@ export async function rememberSabySettledCatalog(page,{
   }catch{return false;}
 }
 export function forgetSabyCatalogOrigin(page){origins.delete(page);}
-export function noteSabyCatalogColdFallback(page){
-  misses.set(page,Math.min(MAX_MISSES,(misses.get(page)||0)+1));
+export function noteSabyCatalogColdFallback(page,{mounted=false}={}){
+  const budget=mounted?mountedMisses:misses;
+  budget.set(page,Math.min(MAX_MISSES,(budget.get(page)||0)+1));
+}
+// Scheduler hint only: the actual navigation must still revalidate
+// the same document, prior query and UI immediately before submission.
+export function hasSabyMountedCatalogHint(page){
+  const prior=page&&origins.get(page);
+  return Boolean(prior?.settled&&(mountedMisses.get(page)||0)<MAX_MISSES&&page.url()===prior.listing);
 }
 export async function openSabyCatalog(page,{
   reuse=false,timeoutMs=45000,inn,readSearchState=readSabySearchState
@@ -78,7 +85,9 @@ export async function openSabyCatalog(page,{
   const prior=origins.get(page);
   origins.delete(page);
   const permitted=reuse===true&&(misses.get(page)||0)<MAX_MISSES;
-  if(permitted&&prior?.settled){
+  // A failed back-navigation from a detail is not evidence that an
+  // already mounted, independently proven catalog is unusable.
+  if(reuse===true&&(mountedMisses.get(page)||0)<MAX_MISSES&&prior?.settled){
     // Consume this one-use observation before ANY new submission.
     // A changed document, repeated INN, or changed UI goes cold.
     try{
@@ -92,7 +101,7 @@ export async function openSabyCatalog(page,{
             mountedReuse:true,mountedPreviousInn:prior.previousInn};
       }
     }catch{/* Cold fallback before sending any new query. */}
-    noteSabyCatalogColdFallback(page);
+    noteSabyCatalogColdFallback(page,{mounted:true});
     await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
     return {historyAttempted:true,historyHit:false,mountedAttempted:true};
   }

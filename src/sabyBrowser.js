@@ -391,7 +391,7 @@ async function openCompany(page, row, settings, timing=null) {
       transport=observeSabySearchTransport(page,inn,{armed:false});
       components.catalog_history_fallback=1;
       components.catalog_history_hit=0;components.catalog_mounted_hit=0;
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       catalog={historyAttempted:true,historyHit:false};
       await measure("catalog_ms",()=>page.goto(BASE,{waitUntil:"commit",timeout:settings.timeoutMs}));
       if(!isListRoute()||!isSabyProfileUrl(page.url()))
@@ -431,7 +431,7 @@ async function openCompany(page, row, settings, timing=null) {
         (await findResultRows(page,inn,{includeInnOnly:true,includeBranches:true})).length>0;
     }catch{}
     if(stale){
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_fallback=1;components.catalog_history_hit=0;
       components.catalog_mounted_hit=0;
       transport?.stop();
@@ -449,7 +449,7 @@ async function openCompany(page, row, settings, timing=null) {
   const submitted=await measure("submit_ms",submitSearch);
   if(!submitted.ok){
     if(catalog.historyHit){
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_unresolved=1;
     }
     transport?.stop();
@@ -591,7 +591,7 @@ async function openCompany(page, row, settings, timing=null) {
       // and re-submit is permitted; never repeat a dispatched query.
       transportRecoveryUsed=true;
       if(catalog.historyHit){
-        noteSabyCatalogColdFallback(page);
+        noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
         components.catalog_history_hit=0;components.catalog_history_fallback=1;
         components.catalog_mounted_hit=0;
       }
@@ -702,7 +702,7 @@ async function openCompany(page, row, settings, timing=null) {
     // Do not repeat a dispatched query. A proven idle mounted list is
     // not a navigation failure merely because the company is unresolved.
     if(catalog.historyHit){
-      if(!remembered)noteSabyCatalogColdFallback(page);
+      if(!remembered)noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_unresolved=1;
     }
     if(publicFallback){

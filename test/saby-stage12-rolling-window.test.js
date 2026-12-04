@@ -136,3 +136,13 @@ test("overlap joins a pending transfer before propagating a fatal lookup error",
   await assert.rejects(runSabyStage12RollingWindow(h.opts),/fatal lookup/);
   assert.equal(h.events.filter(x=>x[0]==="save").length,1);
 });
+
+test("idle scheduler prefers existing warm spare only under the memory guard",async()=>{
+  for(const allowed of [true,false]){
+    const h=harness();h.opts.tasks=tasks.slice(0,1);h.opts.preferSpare=()=>true;
+    h.opts.canUseSpare=async()=>allowed;
+    const out=await runSabyStage12RollingWindow(h.opts);
+    assert.equal(out.rotate,false);assert.deepEqual(h.delivered,["1"]);
+    assert.equal(h.events.find(x=>x[0]==="lookup")[2],allowed?1:0);
+  }
+});

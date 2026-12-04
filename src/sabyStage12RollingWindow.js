@@ -6,11 +6,11 @@ const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_WINDOW_"+c);};
 export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,submit,finish,release,repair,readCard,
   canUseSpare=async()=>true,canRepairWhilePending=()=>false,onError,abort=()=>{},onEvent=()=>{},
   onOutcome=null,shouldStop=()=>false,refreshTask=t=>t,
-  watchReady=null,finishWhileLookup=false,canDeliverParsed=()=>false}={}){
+  watchReady=null,finishWhileLookup=false,canDeliverParsed=()=>false,preferSpare=()=>false}={}){
   need(Array.isArray(tasks)&&tasks.length<=200&&[1,2].includes(capacity)&&
     new Set(tasks.map(t=>t.key)).size===tasks.length&&
     [prepare,submit,finish,release,repair,readCard,canUseSpare,canRepairWhilePending,onError,abort,onEvent,
-      shouldStop,refreshTask,canDeliverParsed].every(f=>typeof f==="function")&&
+      shouldStop,refreshTask,canDeliverParsed,preferSpare].every(f=>typeof f==="function")&&
     (onOutcome===null||typeof onOutcome==="function")&&
     (watchReady===null||typeof watchReady==="function")&&typeof finishWhileLookup==="boolean","CONFIG");
   const slots=new Map(),results=new Map(),skipped=new Set();
@@ -103,7 +103,14 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
       // occupy a spare slot with an already parsed predecessor.
       await flushIdle();
       if(stopped)return null;
-      if(!slots.has(0))return 0;
+      if(!slots.has(0)){
+        // Both lanes are free: keep a proven mounted search page warm,
+        // rather than always sending the next owner through lane zero.
+        if(!slots.has(1)&&preferSpare()===true&&await canUseSpare()===true){
+          onEvent({stage:"stage12_mounted_lane_preferred",lane:1});return 1;
+        }
+        return 0;
+      }
       if(!slots.has(1)&&await canUseSpare()===true)return 1;
       const released=[...slots.values()].find(x=>x.state==="released");
       if(released){await repairOne(released);continue;}
