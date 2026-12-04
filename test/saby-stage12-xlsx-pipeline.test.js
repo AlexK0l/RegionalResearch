@@ -232,3 +232,20 @@ test("cross-sweep recovery cannot clear an unknown-key reservation",async()=>{
     assert.equal(s.recoverable().length,0);assert.equal(s.canSave(),false);
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
+
+test("blocked account journal stops native regional sweep before consuming any card-only visits",async()=>{
+  const result={direct_buyers:ids.map((_,i)=>row(i)),intermediaries:[],leasing:[],statistics:[]},saved=[];
+  let closed=0,called=0;
+  const out=await runCheckpointedSabyStage12({result,env:{SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",GIRBO_STAGE_ENABLED:"false"},
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:false,recoveryRotation:false,
+      close:async()=>{closed++;},collectWindow:async()=>{called++;throw Error("unexpected collection");}}),
+    persistCheckpoint:async(phase,p)=>saved.push(structuredClone(p))});
+  assert.equal(closed,1);assert.equal(called,0);
+  assert.equal(out.stats.xlsxBlocked,true);assert.equal(out.stats.circuitOpen,true);
+  assert.equal(out.stats.fullSweepCompleted,false);
+  assert.equal(out.passState.attempted.length,0);
+  assert.equal(out.deferredInns.length,2);
+  assert.ok(saved.length>0&&saved.at(-1).saby_pass_state.attempted.length===0);
+});

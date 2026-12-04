@@ -245,7 +245,7 @@ export async function runSabyContactFirst({
   let nativeEnabled=useExcel,isolatedProfile=null;
   const recoveryAttempted=new Set(),baselineState={};
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
-  let restarts=0,consecutive=0,circuitOpen=false,browserError="";
+  let restarts=0,consecutive=0,circuitOpen=false,browserError="",xlsxBlocked=false;
   let releaseBrowser,phaseDone=0,phaseTotal=0,rotations=0;
   const reclaim=()=>{
     if(typeof collectGarbage==="function")try{collectGarbage();}catch{/* best effort */}
@@ -283,7 +283,8 @@ export async function runSabyContactFirst({
         fleetCategoryScope:fleetCategories,timing:{...state.timing},
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
-          xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,xlsxOverlappedVisitTimes:true}:{}),
+          xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
+          xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
@@ -343,6 +344,12 @@ export async function runSabyContactFirst({
     try{
     if(pipeline?.authenticated===false)throw new SabyBrowserSessionLost("authentication_unavailable");
     requireSabyBrowserSession(page,ctx.context);
+    if(pipeline?.exportsEnabled===false){
+      if(pipeline.recoveryRotation===true)return "rotate";
+      log("SABY_STAGE12_XLSX_BLOCKED",{reason:"account_export_journal_not_ready",
+        attempted:attempted.size,new_save:false,card_only_pass:false});
+      return "xlsx_blocked";
+    }
     for(;state.phase_index<PHASES.length;){
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
@@ -602,6 +609,9 @@ export async function runSabyContactFirst({
           sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
         }
         continue;
+      }
+      if(sessionOutcome==="xlsx_blocked"){
+        xlsxBlocked=true;circuitOpen=true;browserError="";break;
       }
       circuitOpen=false;browserError="";
       if(sessionOutcome!=="rotate")break;

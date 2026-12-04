@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
   selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
   stableSabySerialReadyWindow,selectSabySerialFastReady,settleSabyCompletedUi,
-  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload,classifySabyDownloadFailure} from "../src/sabyExportSerialAdapter.js";
+  mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,collectSabyRecoveryReady,readSabyDownloadBytes,canRecoverSabyDownload,classifySabyDownloadFailure} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
 const title="Выгрузка: Экспорт сведений по контрагенту";
@@ -234,4 +234,39 @@ test("late UI on a different card cannot authorize a repeated reconciliation",as
   await assert.rejects(settleSabyCompletedUi({reconcile:async()=>{calls++;},quiet:async()=>false,
     sameRoute:()=>false,wait:async()=>assert.fail("foreign route")}),/INLINE_HISTORY/);
   assert.equal(calls,1);
+});
+
+test("Ryazan restart regression: exact ready first observed after 23 seconds still receives a fresh second check",async()=>{
+  const rows=projectSabySerialHistory([old,ready],owner),key=rows[1].receipt_key;
+  let now=0,reads=0;const diagnostics=[];
+  const known=await collectSabyRecoveryReady({key,now:()=>now,
+    wait:async ms=>{now+=ms;},
+    read:async()=>{now+=++reads===1?23287:9000;return rows;},
+    onDiagnostic:d=>diagnostics.push(d)});
+  assert.equal(reads,2);assert.ok(now>15000&&now<60000);
+  assert.deepEqual(diagnostics.map(d=>d.consecutive_ready),[1,2]);
+  assert.ok(known.some(r=>r.receipt_key===key&&r.ready));
+});
+test("recovery still fails closed on wrong owner, missing key and one unconfirmed positive snapshot",async()=>{
+  const rows=projectSabySerialHistory([old,ready],owner),key=rows[1].receipt_key;
+  for(const snapshots of [
+    [rows.map(r=>({...r,owner_matched:false}))],
+    [[rows[0]]],
+    [rows,[rows[0]]]
+  ]){
+    let now=0,reads=0;
+    await assert.rejects(collectSabyRecoveryReady({key,timeout:1000,now:()=>now,
+      wait:async ms=>{now+=ms;},read:async()=>snapshots[Math.min(reads++,snapshots.length-1)]
+    }),/RECOVERY_RECEIPT_UNAVAILABLE/);
+    assert.ok(reads<=4);
+  }
+});
+test("recovery must not forget a previously observed pending receipt when the viewport clips it",async()=>{
+  const rows=projectSabySerialHistory([old,ready],owner),key=rows[1].receipt_key;
+  const pendingPeer={receipt_key:"f".repeat(64),ready:false,pending:true,owner_matched:false};
+  let now=0,reads=0;
+  await assert.rejects(collectSabyRecoveryReady({key,timeout:1000,now:()=>now,
+    wait:async ms=>{now+=ms;},
+    read:async()=>++reads===1?[...rows,pendingPeer]:rows
+  }),/RECOVERY_RECEIPT_UNAVAILABLE/);
 });

@@ -219,7 +219,9 @@ export async function runSabyOnlyContinuation({
       sabyCurrent:Number(stats?.processed||0),
       sabyTotal:Number(stats?.scheduled||0),
       sabyStats:stats,
-      sabyRecoveryText:paused?(stats?.circuitOpen||stats?.browserError?
+      sabyRecoveryText:paused?(stats?.xlsxBlocked?
+        "Выгрузки Excel заблокированы: требуется восстановить предыдущий заказ. ":
+        stats?.circuitOpen||stats?.browserError?
         "Saby недоступен после ограниченных переподключений. ":
         stats?.deadlineReached?"Достигнут лимит времени Saby. ":
         "Осталась необработанная часть очереди Saby. ")+

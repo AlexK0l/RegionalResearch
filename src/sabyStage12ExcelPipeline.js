@@ -403,7 +403,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(result.rotate||unsafe||active.size){store?.block();return {...result,rotate:true};}
     return result;
   }
-  return {collectBatch:tasks=>collectWindow(tasks),collectWindow,authenticated,async close(){
+  return {collectBatch:tasks=>collectWindow(tasks),collectWindow,authenticated,
+    // An unsafe recovery can require exactly the existing fresh-context
+    // rotation. A globally disabled account journal is NOT permission
+    // for the regional caller to silently consume card-only visits.
+    exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,
+    async close(){
     if(closed)return;closed=true;
     for(const stop of trackers)stop?.();
     for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});

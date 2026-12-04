@@ -234,6 +234,38 @@ export async function collectSabySerialBaseline({read,previous=[],timeout=12000,
   throw Error("SABY_EXPORT_SERIAL_BASELINE_UNRESOLVED");
 }
 
+// Recovery is independent of report generation: a persisted exact
+// receipt may already be ready while opening the history is slow.
+// Do not spend the old 15s generation/notification budget on navigation
+// and then discard a positive first sample. Two fresh, consecutive
+// exact owner-matched READY reads and the full known pending baseline
+// remain mandatory. No download or Save is exposed to this helper.
+export async function collectSabyRecoveryReady({key,read,timeout=60000,
+  now=()=>performance.now(),wait=sleep,onDiagnostic=()=>{}}={}){
+  need(/^[a-f0-9]{64}$/.test(key||"")&&typeof read==="function"&&
+    typeof now==="function"&&typeof wait==="function"&&typeof onDiagnostic==="function"&&
+    Number.isInteger(timeout)&&timeout>=1000&&timeout<=90000,"RECOVERY_CONFIG");
+  const until=now()+timeout;
+  let known=[],streak=0;
+  for(let n=0;n<240;n++){
+    if(now()>=until)break;
+    const entries=await read();
+    need(Array.isArray(entries),"RECOVERY_HISTORY_STATE");
+    if(entries.length)known=mergeSabySerialBaseline(known,entries);
+    const exact=inspectSabySerialReady(entries,key)==="ready"&&readySabySerialBaseline(known,entries);
+    streak=exact?streak+1:0;
+    onDiagnostic({stage:"recovery_history_state",visible_exports:entries.length,exact_ready:exact,
+      pending:known.filter(r=>r.pending).length,consecutive_ready:streak,
+      remaining_ms:Math.max(0,Math.round(until-now()))});
+    // A read already in flight is allowed to finish, never start another
+    // after the bounded recovery window. Exact checks are not weakened.
+    if(streak>=2)return known;
+    if(now()>=until)break;
+    await wait(250);
+  }
+  throw Error("SABY_EXPORT_SERIAL_RECOVERY_RECEIPT_UNAVAILABLE");
+}
+
 async function one(locator,code,timeout){
   const matches=visible(locator);
   try{await matches.first().waitFor({state:"visible",timeout});}
@@ -571,17 +603,19 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket,page});
       need(card?.owner?.verified===true&&sameOwner(card.owner,ticket.owner),"RECOVERY_OWNER");
       await guard();
-      const end=Date.now()+Math.min(receiptTimeout,15000);
-      let opened=false,streak=0,known=[];
-      while(Date.now()<end){
-        origin();
-        const count=await histories().count();
-        need(count<=1,"RECOVERY_HISTORY_AMBIGUOUS");
-        if(count===0){
-          need(!opened,"RECOVERY_HISTORY_CLOSED");
-          const notices=await noticeEvidence();
-          need(notices.length<=1,"RECOVERY_NOTIFICATION_AMBIGUOUS");
-          if(notices.length===1){
+      let opened=false;
+      const known=await collectSabyRecoveryReady({
+        key:ticket.receipt_key,timeout:Math.min(receiptTimeout,60000),
+        onDiagnostic:({stage,...fields})=>diag(stage,fields),
+        read:async()=>{
+          origin();
+          const count=await histories().count();
+          need(count<=1,"RECOVERY_HISTORY_AMBIGUOUS");
+          if(count===0){
+            need(!opened,"RECOVERY_HISTORY_CLOSED");
+            const notices=await noticeEvidence();
+            need(notices.length<=1,"RECOVERY_NOTIFICATION_AMBIGUOUS");
+            if(notices.length===0)return [];
             need(classifySabyExportNotice(notices[0])!=="unknown","RECOVERY_NOTIFICATION_STATE");
             const toast=await one(toasts(),"RECOVERY_NOTIFICATION",uiTimeout);
             const header=await one(toast.locator(HEADER),"RECOVERY_HEADER",uiTimeout);
@@ -589,24 +623,14 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
             diag("recovery_history_open_requested");
             await one(histories(),"RECOVERY_HISTORY",uiTimeout);
           }
-        }else{
-          opened=true;
-          const {entries}=await readHistory(page,ticket.owner,uiTimeout);
-          if(entries.length)known=mergeSabySerialBaseline(known,entries);
-          const exact=inspectSabySerialReady(entries,ticket.receipt_key)==="ready"&&readySabySerialBaseline(known,entries);
-          diag("recovery_history_state",{visible_exports:entries.length,exact_ready:exact,
-            pending:known.filter(r=>r.pending).length});
-          streak=exact?streak+1:0;
-          if(streak>=2){
-            active={id:ticket.id,key:ticket.receipt_key,owner:structuredClone(ticket.owner)};
-            lastHistory=known;first=false;
-            diag("recovery_exact_ready");
-            return {status:"ready",receipt_key:ticket.receipt_key};
-          }
+          opened=true;origin();
+          return (await readHistory(page,ticket.owner,uiTimeout)).entries;
         }
-        await sleep(250);
-      }
-      throw Error("SABY_EXPORT_SERIAL_RECOVERY_RECEIPT_UNAVAILABLE");
+      });
+      active={id:ticket.id,key:ticket.receipt_key,owner:structuredClone(ticket.owner)};
+      lastHistory=known;first=false;
+      diag("recovery_exact_ready");
+      return {status:"ready",receipt_key:ticket.receipt_key};
     },
     async prepareExport(owner,request){
       need(!active&&!poisoned&&card&&sameOwner(owner,card.owner)&&matchesSabyExportRequest(request),"PREPARE");
