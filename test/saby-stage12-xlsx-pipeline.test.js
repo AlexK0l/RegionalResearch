@@ -256,3 +256,36 @@ test("blocked account journal stops native regional sweep before consuming any c
   assert.equal(out.deferredInns.length,2);
   assert.ok(saved.length>0&&saved.at(-1).saby_pass_state.attempted.length===0);
 });
+
+test("failed in-session export reset does not consume a card-only visit or any later owner",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-reset-")));
+  const calls=[],events=[],page={route:"https://profile.saby.ru/",url(){return this.route;},bringToFront:async()=>{}};
+  const context={pages:()=>[page]};
+  let session;
+  try{
+    session=await createSabyStage12ExcelSession({page,context,sweepId:randomUUID(),
+      settings:{login:"reset-test",delayMs:0},phoneOwners:new Map(),
+      env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_LOOKUP_OVERLAP:"off"},
+      sessionReady:async()=>true,freeMemory:()=>0,transferPreflight:async()=>({ok:true}),
+      onEvent:e=>events.push(e),
+      openCard:async(p,r)=>{
+        const o=owner(ids.indexOf(r.inn));calls.push("open:"+o.inn);p.route=o.source_url;
+        return {owner:o,verifyOwner:async()=>true};
+      },
+      readEvidence:async(p,c)=>({owner:c.owner,observed_at:new Date().toISOString()}),
+      makeAdapter:opts=>({openVerified:async r=>(await opts.openVerifiedCard(r)).owner,
+        prepareExport:async()=>{throw Error("modal failure");},
+        resetPreSubmit:async()=>{throw Error("unresolved history");},
+        submit:async()=>assert.fail("new Save"),
+      }),
+      collectCard:async()=>assert.fail("ordinary card"),collectOnCard:async()=>assert.fail("ordinary supplement")
+    });
+    let delivered=0;
+    await assert.rejects(session.collectWindow(tasks.map((t,i)=>({...t,row:row(i)})),{
+      onOutcome:async()=>{delivered++;}
+    }),e=>e.name==="SabyBrowserSessionLost"&&e.reason==="export_ui_unresolved");
+    assert.equal(delivered,0);
+    assert.deepEqual(calls,["open:"+ids[0]]);
+    assert.equal(events.filter(x=>x.stage==="stage12_export_ui_unresolved").length,1);
+  }finally{await session?.close();await fs.rm(directory,{recursive:true,force:true});}
+});

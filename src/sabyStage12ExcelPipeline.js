@@ -150,6 +150,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     return new SabyReview("Saby: XLSX pipeline deferred",{scope:"systemic",code:"export_pipeline_deferred"});
   };
   const fallbackOnCard=async(task,lane,error,prepared)=>{
+    // A globally poisoned export session cannot consume ordinary-card
+    // attempts, even if it became unsafe AFTER the initial session check.
+    if(unsafe||!store?.canSave())throw new SabyBrowserSessionLost("export_ui_unresolved");
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
     await l.page.bringToFront();
     // A conclusive company-level review remains a review. A SYSTEMIC
@@ -179,7 +182,14 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       // No new reservation exists on this branch. Never dismiss a
       // pending notification or navigate over an uncertain receipt.
       try{await l.adapter.resetPreSubmit({inn:task.inn,name:task.row["Организация"]});}
-      catch(e){store?.block();unsafe=true;throw e;}
+      catch(e){
+        // A failed reset is not a verified company outcome. Preserve the
+        // cursor and let the existing bounded fresh-context recovery run.
+        await errorOf(e,{lane,task});
+        store?.block();unsafe=true;
+        emit("stage12_export_ui_unresolved",{inn:task.inn,new_save:false,card_only_pass:false});
+        throw new SabyBrowserSessionLost("export_ui_unresolved");
+      }
     }
     if(l.card&&l.task?.key===task.key&&l.page.url()===l.card.owner.source_url){
       // Only if there was no modal preparation failure. A busy export
@@ -288,7 +298,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // the other lane has a transient RESERVED ledger item. It must
         // never infer that this authorizes a Save; the full prepare and
         // submit paths independently check canSave after the join.
-        if(!task.sections.trucks||task.inn.length!==10||previous||(!lookupOnly&&!store?.canSave()))return {kind:"card"};
+        if(!lookupOnly&&(unsafe||!store?.canSave()))throw new SabyBrowserSessionLost("export_ui_unresolved");
+        if(!task.sections.trucks||task.inn.length!==10||previous)return {kind:"card"};
         const l=await getLane(i);
         if(!backgroundLookup)await l.page.bringToFront();
         const row={inn:task.inn,name:task.row["Организация"]};

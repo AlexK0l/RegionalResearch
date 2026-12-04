@@ -4,7 +4,7 @@ export class SabyBrowserSessionLost extends Error {
   constructor(reason="target_closed"){
     super("SABY_BROWSER_SESSION_LOST");
     this.name="SabyBrowserSessionLost";
-    this.reason=["target_closed","transfer_preflight_failed","authentication_unavailable","page_crashed"].includes(reason)?reason:"target_closed";
+    this.reason=["target_closed","transfer_preflight_failed","authentication_unavailable","page_crashed","export_ui_unresolved"].includes(reason)?reason:"target_closed";
   }
 }
 export function sabyBrowserSessionAlive(page,context){
