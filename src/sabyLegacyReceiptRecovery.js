@@ -41,7 +41,12 @@ export function validRyazanLegacyIntent(t,intent){
 // credentials or raw response payloads). Require the exact sequence,
 // same process, timestamps, and no competing Save in that interval.
 const expected=[
+  ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"stage12_cycle_lookup_started",inn:"6206002556",lane:1}],
   ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"stage12_lookup_reused",inn:scope.inn}],
+  ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"old_notifications",count:0,baseline_known:true,elapsed_ms:195}],
+  ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"stage12_lookup_reused",inn:scope.inn}],
+  ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"open_verified",elapsed_ms:110}],
+  ["2026-12-04T10:44:00.000Z","SABY_STAGE12_XLSX",{stage:"old_notifications",count:0,baseline_known:true,elapsed_ms:105}],
   ["2026-12-04T10:44:25.000Z","SABY_STAGE12_XLSX",{stage:"ui_final_selection",selection_valid:true,selected:2,extra_selected:0,selected_disabled:0}],
   ["2026-12-04T10:44:26.000Z","SABY_STAGE12_XLSX",{stage:"save_click_start",elapsed_ms:0}],
   ["2026-12-04T10:44:26.000Z","SABY_STAGE12_XLSX",{stage:"save_click_returned",elapsed_ms:149}],
@@ -71,7 +76,9 @@ export function extractRyazanLegacyJournal(raw){
   for(const [ts,type,fields] of expected){
     const hits=events.flatMap((e,i)=>e.ts===ts&&e.type===type&&e.pid===254719&&
       Object.entries(fields).every(([k,v])=>e.data[k]===v)?[i]:[]);
-    need(hits.length===1&&hits[0]>position,"JOURNAL_SEQUENCE");position=hits[0];
+    const repetitions=expected.filter(x=>JSON.stringify(x)===JSON.stringify([ts,type,fields])).length;
+    const next=hits.find(i=>i>position);
+    need(hits.length===repetitions&&next!==undefined,"JOURNAL_SEQUENCE");position=next;
   }
   const saves=events.filter(e=>e.type==="SABY_STAGE12_XLSX"&&e.data.stage==="save_click_start");
   need(saves.length===1&&saves[0].pid===254719,"JOURNAL_COMPETING_SAVE");

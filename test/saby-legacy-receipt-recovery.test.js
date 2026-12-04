@@ -17,7 +17,12 @@ test("legacy history requires exact ordered prepend and unique positive owner, n
   assert.equal(selectLegacyOrderedReady(intent,after,[row("a",true),...before]),null);
 });
 const events=[
+["12:44:00","SABY_STAGE12_XLSX",{stage:"stage12_cycle_lookup_started",inn:"6206002556",lane:1}],
 ["12:44:00","SABY_STAGE12_XLSX",{stage:"stage12_lookup_reused",inn:incident.inn}],
+["12:44:00","SABY_STAGE12_XLSX",{stage:"old_notifications",count:0,baseline_known:true,elapsed_ms:195}],
+["12:44:00","SABY_STAGE12_XLSX",{stage:"stage12_lookup_reused",inn:incident.inn}],
+["12:44:00","SABY_STAGE12_XLSX",{stage:"open_verified",elapsed_ms:110}],
+["12:44:00","SABY_STAGE12_XLSX",{stage:"old_notifications",count:0,baseline_known:true,elapsed_ms:105}],
 ["12:44:25","SABY_STAGE12_XLSX",{stage:"ui_final_selection",selection_valid:true,selected:2,extra_selected:0,selected_disabled:0}],
 ["12:44:26","SABY_STAGE12_XLSX",{stage:"save_click_start",elapsed_ms:0}],
 ["12:44:26","SABY_STAGE12_XLSX",{stage:"save_click_returned",elapsed_ms:149}],
@@ -31,7 +36,8 @@ const events=[
 const logs=events.map(([t,e,d])=>"2026-12-04T"+t+"+02:00 host node[254719]: ["+e+"] "+JSON.stringify(d));
 test("only exact recorded incident journal is eligible; missing notification, extra Save or another process blocks",()=>{
   assert.equal(extractRyazanLegacyJournal(logs.join("\n")).source,"systemd_journal");
-  for(const lines of [logs.filter((_,i)=>i!==4),[...logs,logs[2]],logs.map(l=>l.replace("254719","254720")),[...logs].reverse()]){
+  for(const lines of [logs.filter(l=>!l.includes("new_notification_seen")),
+    [...logs,logs.find(l=>l.includes("save_click_start"))],logs.map(l=>l.replace("254719","254720")),[...logs].reverse()]){
     assert.throws(()=>extractRyazanLegacyJournal(lines.join("\n")),/JOURNAL_/);
   }
 });
