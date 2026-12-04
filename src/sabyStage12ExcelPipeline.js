@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
+import {runSabyStage12CycleWindow} from "./sabyStage12CycleWindow.js";
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
@@ -43,7 +44,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");requireSabyBrowserSession(page,context);};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
-  const overlap=capacity===1&&["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off";
+  const overlap=capacity===1&&["poll","transfer","cycle"].includes(requestedOverlap)?requestedOverlap:"off";
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
   // inherited by the old card-only collector or a smoke script.
@@ -236,7 +237,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // touching it; subsequent sessions use cached/card-only work.
     abort();
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
-    const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
+    const runWindow=overlap==="cycle"?runSabyStage12CycleWindow:runSabyStage12RollingWindow;
+    const result=await runWindow({tasks,capacity,...options,
+      // A lookup is eligible only for a new individual legal-entity
+      // report, not a local cache hit or an already attempted export.
+      canPrefetch:t=>Boolean(t.sections.trucks&&t.inn.length===10&&!store?.ticketFor(t.inn)&&store?.canSave()),
+      canStartLookahead:async()=>Boolean(store?.canSave()&&await freeMemory()>=512*1024*1024),
       finishWhileLookup:overlap==="transfer",
       preferSpare:()=>settings.reuseCatalogHistory===true&&hasSabyMountedCatalogHint(lanes[1]?.page)&&
         !hasSabyMountedCatalogHint(lanes[0]?.page),
@@ -265,7 +271,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         return allowed;
       },
       abort,onEvent,onError:errorOf,
-      async prepare(task,i,{active:peers,retryPreSave=false,lookupOnly=false}){
+      async prepare(task,i,{active:peers,retryPreSave=false,lookupOnly=false,backgroundLookup=false}){
         // A completely usable durable workbook is local work. No new
         // page, focus switch or card proof is needed to read its bytes.
         const previous=store?.ticketFor(task.inn);
@@ -278,8 +284,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           // only remaining fields, never another export.
           return {kind:"card",cached,owner,mask:sabyWorkbookSupplementSections(task.sections,cached)};
         }
-        if(!task.sections.trucks||task.inn.length!==10||previous||!store?.canSave())return {kind:"card"};
-        const l=await getLane(i);await l.page.bringToFront();
+        // A preauthorized background lookup is read-only even while
+        // the other lane has a transient RESERVED ledger item. It must
+        // never infer that this authorizes a Save; the full prepare and
+        // submit paths independently check canSave after the join.
+        if(!task.sections.trucks||task.inn.length!==10||previous||(!lookupOnly&&!store?.canSave()))return {kind:"card"};
+        const l=await getLane(i);
+        if(!backgroundLookup)await l.page.bringToFront();
         const row={inn:task.inn,name:task.row["Организация"]};
         if(l.task?.key!==task.key){l.card=null;l.evidence=null;l.modalAttempted=false;}
         if(retryPreSave&&l.adapter&&l.modalAttempted){
@@ -289,7 +300,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // The next lookup needs no report controls. Even a global
         // pending notification cannot turn this read-only operation
         // into a second Save. Keep the verified page for continuation.
-        const direct=peers.length>0||!isSabyProfileUrl(l.page.url())||l.card!==null;
+        const direct=lookupOnly||peers.length>0||!isSabyProfileUrl(l.page.url())||l.card!==null;
         let owner=direct?(await lookup(l,row)).owner:await l.adapter.openVerified(row);
         const expectedKpp=String(task.row["КПП"]??"").trim();
         if(expectedKpp&&expectedKpp!==owner.kpp)throw new SabyReview("Saby: row KPP mismatch",{scope:"company",code:"card_changed"});
