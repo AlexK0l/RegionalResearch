@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createSabyInitialDetailGate,lostAllRequestedSabySections} from "../src/sabyInitialDetailGate.js";
+import {createSabyInitialDetailGate,recoverSabyStalledInitialDetail,lostAllRequestedSabySections} from "../src/sabyInitialDetailGate.js";
 import {compareSabyVerifiedFleetDetail} from "../src/sabyFleetRouteContinuity.js";
 import {safeSabyNavigationUrl} from "../src/sabyVisitPolicy.js";
 
@@ -139,4 +139,44 @@ test("total continuity-loss policy excludes ordinary missing widgets and partial
   assert.equal(lostAllRequestedSabySections(record,{}),false);
   assert.equal(lostAllRequestedSabySections({...record,identity:{verified:false}},sections),false);
   assert.equal(lostAllRequestedSabySections(record,{contacts:true}),true);
+});
+
+test("stalled initial detail authorizes one bounded canonical navigation but no owner proof",async()=>{
+  const s=setup();await s.read();
+  let current=transient,calls=0;const events=[];
+  const page={url:()=>current,goto:async(url,options)=>{
+    calls++;assert.equal(url,canonical);assert.deepEqual(options,{waitUntil:"commit",timeout:5000});
+    current=url;s.url(url);
+  }};
+  assert.equal(await recoverSabyStalledInitialDetail(page,s.gate,{onEvent:e=>events.push(e)}),true);
+  assert.equal(calls,1);assert.equal(s.reads(),0);assert.equal(s.gate.pending,true);
+  assert.equal(events[0].status,"navigation_committed");
+  assert.equal((await s.read()).ok,false);
+  assert.equal((await s.read()).verifiedRoute,canonical);
+  assert.equal(await recoverSabyStalledInitialDetail(page,s.gate),false);
+  assert.equal(calls,1);
+});
+test("stalled detail recovery rejects a different selected ID, unknown parameter or canonical transition",async()=>{
+  for(const current of [transient.replace("12345678","22345678"),transient+"&unknown=1",canonical]){
+    const s=setup();await s.read();
+    assert.equal(await recoverSabyStalledInitialDetail({url:()=>current,
+      goto:async()=>assert.fail("unproven route")},s.gate),false);
+    assert.equal(s.reads(),0);
+  }
+  const s=setup();await s.read();s.url(canonical);await s.read();s.url(transient);
+  assert.equal(s.gate.takeStalledRecoveryRoute(transient),null);
+});
+test("failed route recovery is bounded to one attempt and never certifies the owner",async()=>{
+  const s=setup();await s.read();let calls=0;
+  const page={url:()=>transient,goto:async()=>{calls++;throw Error("timeout");}};
+  assert.equal(await recoverSabyStalledInitialDetail(page,s.gate),false);
+  assert.equal(await recoverSabyStalledInitialDetail(page,s.gate),false);
+  assert.equal(calls,1);assert.equal(s.gate.pending,true);assert.equal(s.reads(),0);
+});
+test("recovery navigation returning a foreign detail remains unverified",async()=>{
+  const s=setup();await s.read();let current=transient;
+  const page={url:()=>current,goto:async()=>{current=canonical.replace("12345678","22345678");s.url(current);}};
+  assert.equal(await recoverSabyStalledInitialDetail(page,s.gate),false);
+  assert.equal((await s.read()).reason,"detail_hydration_blocked");
+  assert.equal(s.reads(),0);
 });

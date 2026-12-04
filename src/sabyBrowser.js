@@ -24,7 +24,7 @@ import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
 import {verifySabyCard,sabyCardRoute,safeCardDiagnostic,
   classifySabyCardReviewCode} from "./sabyCard.js";
-import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
+import {createSabyInitialDetailGate,recoverSabyStalledInitialDetail} from "./sabyInitialDetailGate.js";
 import { authenticateSaby, sabyCredentials,sabyProfileSessionReady } from "./sabyAuth.js";
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
@@ -328,7 +328,8 @@ async function openCompany(page, row, settings, timing=null) {
     catalog_history_attempted:0,catalog_history_hit:0,catalog_history_fallback:0,
     scoped_owner_hits:0,public_rejection_reused:0,scoped_empty_hits:0,
     catalog_history_unresolved:0,catalog_mounted_attempted:0,catalog_mounted_hit:0,
-    catalog_mounted_remembered:0,mounted_field_proof_ms:0};
+    catalog_mounted_remembered:0,mounted_field_proof_ms:0,
+    detail_recovery_attempted:0,detail_recovery_committed:0,detail_recovery_ms:0};
   const verifyPublic=createSabyVisitPublicVerifier(undefined,()=>{
     components.public_rejection_reused=1;
   });
@@ -798,13 +799,30 @@ async function openCompany(page, row, settings, timing=null) {
   await page.mouse.click(r.x+Math.min(120,r.w*.25),r.y+Math.min(20,r.h*.25));
   if(timing)timing.search_ms=Math.round(performance.now()-searchStarted);
   const startCard=Date.now();
-  const cardUntil=startCard+Math.min(18000,settings.timeoutMs);
+  let cardUntil=startCard+Math.min(18000,settings.timeoutMs);
+  let detailRecoveryTried=false;
   let last={ok:false,reason:"not_detail_page",detail:{route:"list"}};
   let reClicked=false;
   let publicFallbackAttempted=false;
   let publicFallbackFailureReason="";
   let publicFallbackRejection=null;
-  while(Date.now()<cardUntil) {
+  while(true) {
+    if(Date.now()>=cardUntil){
+      if(settings.exportDetailRecovery!==true||detailRecoveryTried||!initialGate.pending||initialGate.blocked)break;
+      detailRecoveryTried=true;
+      const recovered=await measure("detail_recovery_ms",()=>recoverSabyStalledInitialDetail(page,initialGate,{
+        timeoutMs:Math.min(5000,settings.timeoutMs),
+        onEvent:info=>{
+          components.detail_recovery_attempted=1;
+          console.info("[SABY_DETAIL_RECOVERY] "+JSON.stringify(info));
+        }
+      }));
+      if(!recovered)break;
+      components.detail_recovery_committed=1;
+      // Preserve the original gate; a direct route is NOT owner proof.
+      // No new search or click during this bounded recovery window.
+      cardUntil=Date.now()+Math.min(12000,settings.timeoutMs);
+    }
     try {
       components.card_scans++;
       const outcome=await measure("card_scan_ms",()=>initialGate.read(page,inn,name,{

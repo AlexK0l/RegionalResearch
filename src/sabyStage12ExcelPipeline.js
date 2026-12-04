@@ -45,6 +45,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
   const overlap=capacity===1&&["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off";
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
+  // This optimization is a live-browser acceptance option, never
+  // inherited by the old card-only collector or a smoke script.
+  const lookupSettings={...settings,exportDetailRecovery:
+    String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
@@ -96,7 +100,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const lookup=async(l,row)=>{
     if(await reusable(l,row)){emit("stage12_lookup_reused",{inn:row.inn});return l.card;}
-    await pace();l.card=await openCard(l.page,row,settings,{sourceRow:l.task.row,onEvent});
+    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent});
     l.evidence=await readEvidence(l.page,l.card,{onEvent});return l.card;
   };
   const getLane=async i=>{
@@ -147,12 +151,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const fallbackOnCard=async(task,lane,error,prepared)=>{
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
     await l.page.bringToFront();
-    // A typed search/identity failure before a card or export modal
-    // exists has already exhausted its bounded resolver. Preserve the
-    // review and normal retry policy instead of immediately searching
-    // the same INN again on the same visit.
-    if(error instanceof SabyReview&&(error.scope==="company"||
-      l.task?.key===task.key&&!l.card&&!l.modalAttempted))throw error;
+    // A conclusive company-level review remains a review. A SYSTEMIC
+    // hydration failure is different: the complete Ryazan trace showed
+    // successful recovery on the existing bounded second card lookup.
+    // Preserve that fallback if the optional in-place route recovery
+    // is disabled or fails; never silently lose those recovered rows.
+    if(error instanceof SabyReview&&error.scope==="company")throw error;
     emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
     if(prepared?.cached){
       const started=performance.now();
