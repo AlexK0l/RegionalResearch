@@ -1851,3 +1851,9 @@ The Ryazan production journal established that the old one-slot rolling window o
 * Two-server-slot mode remains unchanged and is not authorized by the one-slot overlap option.
 
 Evaluate wall time per attempted AND verified company, actual ready observation latency, exact receipt uniqueness, phone coverage, fleet completeness, parse/review counts, and browser failures. Do not equate overlapping component durations with net runtime saved or claim a 5x improvement from offline tests. Do not interrupt an active production research job to deploy this change.
+
+### Targeted supplements and completed receipt UI (2026-12-04)
+
+Native workbook-first now derives separate phone, email, annual revenue and employee gap flags from the verified workbook plus existing row. The same-card/cached supplement receives the full production collection policy (including all vehicle categories) along with those exact remaining fields. A fully usable cached workbook requires no browser focus or new page. Typed failures before opening a card are reviewed once per visit, retaining the existing bounded retry pass rather than restarting the same resolver immediately.
+
+The 08:19:41 Ryazan trace showed a durable parsed workbook, stable closed history and zero notifications immediately followed by INLINE_HISTORY. A delayed remount is a possible cause, not a proven site defect. The terminal receipt handoff now checks once after a 150ms wait and, only on the same route, permits at most one repeat of the existing strict notification/history reconciliation. Normal quiet handoffs incur no added wait; unknown or unsettled receipt errors still fail closed. No repeat Save is reachable. These changes do not treat unavailable Fleet as verified absence, do not remove the bounded retry pass, and preserve the original verified owner and all existing workbook data.

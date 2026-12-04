@@ -179,3 +179,17 @@ test("isolated fresh contact gaps cannot be satisfied by a historical CRM phone 
   a.contactText="Контакты\nsales@example.test";
   assert.deepEqual((await readSabyMarkupSnapshot(page,opt)).contacts.emails,["sales@example.test"]);
 });
+
+test("workbook finance supplement uses requested fresh fields even before the CRM row is updated",async()=>{
+  const opt=options();
+  opt.row["Выручка последнего подтвержденного года"]="";
+  opt.row["Численность"]="";
+  opt.sections={financials:true,freshFinancialFields:{revenue:false,employees:true}};
+  const a=complete();a.financial={employeeTexts:["0"],years:[],revenueRows:[]};
+  const page={url:()=>URL,evaluate:async()=>a};
+  const r=await readSabyMarkupSnapshot(page,opt);
+  assert.equal(r.financials.employees,0);
+  assert.equal(r.financials.revenue_rub,null);
+  opt.sections.freshFinancialFields={revenue:true,employees:false};
+  assert.equal((await readSabyMarkupSnapshot(page,opt)).financials,null);
+});

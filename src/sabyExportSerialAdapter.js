@@ -28,6 +28,25 @@ const sameOwner=(a,b)=>a?.inn===b?.inn&&a?.kpp===b?.kpp&&
   a?.source_url===b?.source_url&&sabyNameMatches(a?.name,b?.name);
 const norm=v=>String(v??"").replace(/\s+/gu," ").trim();
 
+// A Wasaby history/notification can remount between the completed
+// reconciliation and the immediate quiet check. Only for a known
+// terminal receipt on the original verified card, allow one bounded
+// repeat of the SAME strict reconciliation. No pending notification
+// is dismissed and no Save, download, navigation or new receipt occurs.
+export async function settleSabyCompletedUi({reconcile,quiet,sameRoute,wait=sleep,onEvent=()=>{}}={}){
+  need([reconcile,quiet,sameRoute,wait,onEvent].every(f=>typeof f==="function"),"INLINE_CONFIG");
+  await reconcile();
+  if(await quiet())return true;
+  need(sameRoute()===true,"INLINE_HISTORY");
+  onEvent({stage:"stage12_completed_ui_recheck"});
+  await wait(150);
+  need(sameRoute()===true,"INLINE_HISTORY");
+  if(await quiet())return true;
+  await reconcile();
+  need(sameRoute()===true&&await quiet(),"INLINE_HISTORY");
+  return true;
+}
+
 // The actual reduced XLSX filenames contain an explicit name and INN.
 // Ready-row text is still subject to live acceptance: an unknown caption
 // format is not guessed, and a filename alone never establishes freshness.
@@ -888,8 +907,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         completedCard.key===ticket.receipt_key&&sameOwner(completedCard.owner,ticket.owner),"INLINE_TICKET");
       const saved=completedCard;completedCard=null;
       origin();
-      await reconcileOldNotifications(ticket.owner,onEvent,ticket.receipt_key);
-      need(await toasts().count()===0&&await histories().count()===0,"INLINE_HISTORY");
+      await settleSabyCompletedUi({
+        reconcile:()=>reconcileOldNotifications(ticket.owner,onEvent,ticket.receipt_key),
+        quiet,sameRoute:()=>page.url()===ticket.owner.source_url,onEvent
+      });
       const c=saved.card;
       if(page.url()!==ticket.owner.source_url||!c||!sameOwner(c.owner,ticket.owner)||
         await c.verifyOwner()!==true||page.url()!==ticket.owner.source_url)return null;

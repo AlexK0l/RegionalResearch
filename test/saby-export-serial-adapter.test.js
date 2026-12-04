@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {matchSabyExportDocumentOwner,matchSabyExportFilename,projectSabySerialHistory,
   selectSabySerialPending,inspectSabySerialReady,createSabySerialExportAdapter,
-  stableSabySerialReadyWindow,selectSabySerialFastReady,
+  stableSabySerialReadyWindow,selectSabySerialFastReady,settleSabyCompletedUi,
   mergeSabySerialBaseline,readySabySerialBaseline,classifySabyExportNotice,collectSabySerialBaseline,readSabyDownloadBytes,canRecoverSabyDownload,classifySabyDownloadFailure} from "../src/sabyExportSerialAdapter.js";
 import {runSabyExportPipeline} from "../src/sabyExportPipeline.js";
 const owner={inn:"7707083893",name:"ООО Альфа"};
@@ -200,4 +200,38 @@ test("fast READY requires exclusive fresh notice, stable single prepend and exac
   ];
   for(const v of variants)assert.equal(selectSabySerialFastReady({...args,...v}),null,JSON.stringify(v));
   assert.equal(selectSabySerialFastReady({...args,after:[fresh,...before],confirmation:[fresh,...before]}),fresh.receipt_key);
+});
+
+test("completed receipt with quiet UI does not incur an extra wait or reconciliation",async()=>{
+  let reconciles=0;
+  assert.equal(await settleSabyCompletedUi({reconcile:async()=>{reconciles++;},quiet:async()=>true,
+    sameRoute:()=>true,wait:async()=>assert.fail("no wait on normal path")}),true);
+  assert.equal(reconciles,1);
+});
+test("transient late notification or history remount may settle without another reconciliation",async()=>{
+  let reads=0,reconciles=0;const events=[];
+  assert.equal(await settleSabyCompletedUi({reconcile:async()=>{reconciles++;},
+    quiet:async()=>++reads===2,sameRoute:()=>true,wait:async ms=>assert.equal(ms,150),
+    onEvent:e=>events.push(e)}),true);
+  assert.equal(reconciles,1);assert.equal(events[0].stage,"stage12_completed_ui_recheck");
+});
+test("known terminal UI may be reconciled once more, never loop or suppress an uncertain history",async()=>{
+  for(const clears of [true,false]){
+    let reconciles=0;
+    const run=settleSabyCompletedUi({reconcile:async()=>{reconciles++;},
+      quiet:async()=>clears&&reconciles===2,sameRoute:()=>true,wait:async()=>{}});
+    if(clears)assert.equal(await run,true);
+    else await assert.rejects(run,/INLINE_HISTORY/);
+    assert.equal(reconciles,2);
+  }
+  let calls=0;
+  await assert.rejects(settleSabyCompletedUi({reconcile:async()=>{if(++calls===2)throw Error("PENDING_RECEIPT");},
+    quiet:async()=>false,sameRoute:()=>true,wait:async()=>{}}),/PENDING_RECEIPT/);
+  assert.equal(calls,2);
+});
+test("late UI on a different card cannot authorize a repeated reconciliation",async()=>{
+  let calls=0;
+  await assert.rejects(settleSabyCompletedUi({reconcile:async()=>{calls++;},quiet:async()=>false,
+    sameRoute:()=>false,wait:async()=>assert.fail("foreign route")}),/INLINE_HISTORY/);
+  assert.equal(calls,1);
 });
