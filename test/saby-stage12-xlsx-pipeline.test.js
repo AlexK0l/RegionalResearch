@@ -127,7 +127,8 @@ test("local observation durable before parsed transition survives restart withou
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
 
-test("native session imports real workbook bytes through durable receipts, then reuses parsed files",async()=>{
+for(const mode of ["two_slots","cycle"])
+test("native session imports real workbook bytes through durable receipts, then reuses parsed files ("+mode+")",async()=>{
   const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-bytes-"))),sweepId=randomUUID();
   const calls=[],pages=[],events=[],sourceTasks=tasks.map((t,i)=>({...t,row:row(i)}));
   const context={pages:()=>pages.filter(p=>!p.closed),newPage:async()=>newPage()};
@@ -147,7 +148,8 @@ test("native session imports real workbook bytes through durable receipts, then 
     return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
   }
   const options={page,context,sweepId,settings:{login:"test",delayMs:0},phoneOwners:new Map(),
-    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:"2"},
+    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:mode==="cycle"?"1":"2",
+      SABY_STAGE12_LOOKUP_OVERLAP:mode==="cycle"?"cycle":"off"},
     sessionReady:async()=>true,freeMemory:()=>1024*1024*1024,transferPreflight:async()=>({ok:true}),
     onEvent:e=>events.push(e),
     openCard:async(p,r)=>{
@@ -178,7 +180,12 @@ test("native session imports real workbook bytes through durable receipts, then 
     assert.deepEqual(first.outcomes.map(x=>x.record.workbook_fleet.model_rows),[1,1]);
     assert.deepEqual(first.outcomes.map(x=>x.record.financials.employees),[10,10]);
     assert.deepEqual(first.outcomes.map(x=>x.record.contacts.phones),[["74951234567"],["74951234568"]]);
-    assert.ok(calls.indexOf("save:"+ids[1])<calls.indexOf("download:"+ids[0]));
+    assert.equal(calls.indexOf("save:"+ids[1])<calls.indexOf("download:"+ids[0]),mode==="two_slots");
+    if(mode==="cycle"){
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_lookup_started").length,1);
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_join").length,1);
+      assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
+    }
     assert.equal(events.filter(x=>x.stage==="stage12_export_parsed").length,2);
     const before=[...calls];
     await s.close();s=null;
