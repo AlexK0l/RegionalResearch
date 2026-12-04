@@ -68,6 +68,29 @@ export async function rememberSabySettledCatalog(page,{
     return true;
   }catch{return false;}
 }
+// A positive result can leave the authenticated catalog mounted if its
+// actual ordinary detail link is used in another page. No legal identity
+// is carried across searches. The same one-use document/query checks
+// already used for settled zero-result catalogs remain mandatory.
+export async function rememberSabyResolvedCatalog(page,{
+  inn,proof,beforeSearch,first,last,isSettled=()=>false
+}={}){
+  const listing=listUrl(page.url());
+  if(!listing||!validInn(inn)||safeSabyNavigationUrl(proof?.route)!==proof?.route||
+    !Number.isFinite(proof?.stamp)||proof.stamp<=0||
+    beforeSearch?.inputExact!==false||beforeSearch?.serviceError!==false||
+    ![first,last].every(s=>s?.inputExact===true&&s.serviceError===false&&
+      s.explicitEmpty===false&&typeof s.spinnerVisible==="boolean")||
+    first.spinnerVisible!==last.spinnerVisible||
+    (last.spinnerVisible&&beforeSearch.spinnerVisible!==true))return false;
+  try{
+    if(isSettled()!==true)return false;
+    const stamp=await documentStamp(page);
+    if(stamp!==proof.stamp||page.url()!==listing||isSettled()!==true)return false;
+    origins.set(page,{listing,settled:true,previousInn:inn,stamp,empty:false,busy:last.spinnerVisible});
+    return true;
+  }catch{return false;}
+}
 export function forgetSabyCatalogOrigin(page){origins.delete(page);}
 export function noteSabyCatalogColdFallback(page,{mounted=false}={}){
   const budget=mounted?mountedMisses:misses;

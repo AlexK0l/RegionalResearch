@@ -62,6 +62,37 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
+  // This is an inert catalog page, not another mutation-capable export
+  // lane. Only the owner engine can opt in. Never start a lookup during
+  // an outstanding receipt or unsafe session.
+  let catalogPage=null,stopCatalogTracker=null,catalogRetired=false;
+  const catalogEnabled=ownerEngine&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
+  const retireCatalog=async(reason)=>{
+    catalogRetired=true;
+    if(catalogPage){
+      const p=catalogPage;catalogPage=null;
+      stopCatalogTracker?.();stopCatalogTracker=null;
+      await p.close();
+      onEvent({stage:"stage12_catalog_link_retired",reason});
+    }
+  };
+  const catalogResolver=catalogEnabled?{
+    retire:retireCatalog,
+    async getPage(){
+      if(catalogRetired||unsafe||active.size||!store?.canSave())return null;
+      if(await freeMemory()<512*1024*1024){
+        if(catalogPage)await retireCatalog("headroom");
+        return null;
+      }
+      if(!catalogPage){
+        need(context.pages().length===1,"CATALOG_PAGE_LIMIT");
+        catalogPage=await context.newPage();catalogPage.setDefaultTimeout(6000);
+        stopCatalogTracker=trackSabySessionSockets(catalogPage);
+      }
+      requireSabyBrowserSession(catalogPage,context);
+      return catalogPage;
+    }
+  }:null;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
   const usableBaseline=w=>stableSabySerialReadyWindow([w,w])&&(!latestReceiptKey||w.some(r=>r.receipt_key===latestReceiptKey));
   let sharedBaseline=usableBaseline(baselineState.window)?structuredClone(baselineState.window):null;
@@ -111,7 +142,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const lookup=async(l,row)=>{
     if(await reusable(l,row)){emit("stage12_lookup_reused",{inn:row.inn});return l.card;}
-    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent});
+    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent,
+      ...(catalogResolver?{catalogResolver}:{})});
     l.evidence=await readEvidence(l.page,l.card,{onEvent});return l.card;
   };
   const getLane=async i=>{
@@ -461,8 +493,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,
     async close(){
     if(closed)return;closed=true;
-    for(const stop of trackers)stop?.();
-    for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});
-    await store?.close();
+    try{
+      stopCatalogTracker?.();stopCatalogTracker=null;
+      if(catalogPage)await catalogPage.close().catch(()=>{});
+      catalogPage=null;
+      for(const stop of trackers)stop?.();
+      for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});
+    }finally{await store?.close();}
   }};
 }
