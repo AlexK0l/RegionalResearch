@@ -127,7 +127,7 @@ test("local observation durable before parsed transition survives restart withou
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
 
-for(const mode of ["two_slots","cycle"])
+for(const mode of ["two_slots","cycle","owner"])
 test("native session imports real workbook bytes through durable receipts, then reuses parsed files ("+mode+")",async()=>{
   const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-bytes-"))),sweepId=randomUUID();
   const calls=[],pages=[],events=[],sourceTasks=tasks.map((t,i)=>({...t,row:row(i)}));
@@ -148,8 +148,8 @@ test("native session imports real workbook bytes through durable receipts, then 
     return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
   }
   const options={page,context,sweepId,settings:{login:"test",delayMs:0},phoneOwners:new Map(),
-    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:mode==="cycle"?"1":"2",
-      SABY_STAGE12_LOOKUP_OVERLAP:mode==="cycle"?"cycle":"off"},
+    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:mode==="two_slots"?"2":"1",
+      SABY_STAGE12_LOOKUP_OVERLAP:mode==="two_slots"?"off":mode},
     sessionReady:async()=>true,freeMemory:()=>1024*1024*1024,transferPreflight:async()=>({ok:true}),
     onEvent:e=>events.push(e),
     openCard:async(p,r)=>{
@@ -187,6 +187,13 @@ test("native session imports real workbook bytes through durable receipts, then 
       assert.ok(events.some(x=>x.stage==="stage12_lookup_overlap_rejected"&&x.requested==="cycle"&&x.effective==="poll"));
       assert.ok(events.some(x=>x.stage==="stage12_xlsx_session"&&x.lookup_overlap==="poll"));
       assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
+    }
+    if(mode==="owner"){
+      assert.equal(pages.length,1);
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_lookup_started").length,0);
+      assert.equal(events.filter(x=>x.stage==="stage12_export_in_flight").length,2);
+      assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
+      assert.ok(events.some(x=>x.stage==="stage12_xlsx_session"&&x.ui_lanes===1&&x.lookup_overlap==="owner"));
     }
     assert.equal(events.filter(x=>x.stage==="stage12_export_parsed").length,2);
     const before=[...calls];

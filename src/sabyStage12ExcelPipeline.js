@@ -7,6 +7,7 @@ import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
+import {runSabyStage12OwnerWindow} from "./sabyStage12OwnerWindow.js";
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
@@ -41,14 +42,17 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>availableMemory(env),
   recoveryAttempted=new Set(),baselineState={}}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");requireSabyBrowserSession(page,context);};
-  const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
+  // Rebuild branch only. Do not select this mode on production until
+  // the measured acceptance requirements in the design are met.
+  const ownerEngine=requestedOverlap==="owner";
+  const capacity=!ownerEngine&&String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   // Production acceptance on 2026-12-04 failed: concurrent full-cycle
   // lookup increased interaction times, caused pre-Save fallback and an
   // unknown-key submission. Keep the experimental scheduler isolated;
   // even a previously installed cycle setting cannot activate it here.
   const overlap=capacity===1?
-    requestedOverlap==="cycle"?"poll":["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off":
+    requestedOverlap==="cycle"?"poll":["poll","transfer","owner"].includes(requestedOverlap)?requestedOverlap:"off":
     "off";
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
@@ -246,7 +250,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   }
   if(requestedOverlap==="cycle")emit("stage12_lookup_overlap_rejected",{
     requested:"cycle",effective:overlap,reason:"live_acceptance_failed_20261204"});
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2,lookup_overlap:overlap});
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
     // Recovery may have left an unsettled history in this tab. The
@@ -254,7 +258,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // touching it; subsequent sessions use cached/card-only work.
     abort();
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
-    const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
+    const runWindow=ownerEngine?runSabyStage12OwnerWindow:runSabyStage12RollingWindow;
+    const result=await runWindow({tasks,capacity,...options,
       finishWhileLookup:overlap==="transfer",
       preferSpare:()=>settings.reuseCatalogHistory===true&&hasSabyMountedCatalogHint(lanes[1]?.page)&&
         !hasSabyMountedCatalogHint(lanes[0]?.page),
@@ -274,7 +279,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         }
       }:null,
       canUseSpare:async()=>{
-        const allowed=!!store?.canSave()&&await freeMemory()>=512*1024*1024;
+        const allowed=!ownerEngine&&!!store?.canSave()&&await freeMemory()>=512*1024*1024;
         // The rolling scheduler calls this only when lane 1 is free.
         // Return its unused renderer memory if service pressure rises.
         if(!allowed&&lanes[1]&&![...active.values()].some(x=>x.lane===1)){

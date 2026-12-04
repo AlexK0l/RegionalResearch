@@ -1,0 +1,25 @@
+# Stage12 redesign — 2026-12-04
+
+Status: development branch only. The deployed regional sweep is NOT a speed-test harness.
+
+## Evidence and bounds
+
+The actual poll sample processed 60 visits at 52.7 s/visit; measured search averaged 25.6 s. The cycle sample processed 15 visits at 54.8 s/visit; measured search rose to ~35.6 s and three of four orders succeeded before an unknown-key Save blocked the account. Simulated concurrency correctness did not establish browser compatibility. No more cycle/transfer experiments in the active Ryazan job.
+
+The original target, 648 companies in 7–8 h improved by 5–10x, implies 7.8–8.9 or 3.9–4.4 seconds/company end-to-end. One sequential search lane at 25.6 s has a theoretical ceiling of ~141 search completions/h, before exports. The observed roughly 11 s Save-to-ready is not a pure server latency measurement, but even this order path is longer than the 5x target. The target therefore cannot be promised by rearranging waits within the measured one-slot design.
+
+## Replacement architecture
+
+1. Local data plane: verified receipt and observation keyed by exact owner; local import independent of browser, gap calculation on current row, no unnecessary second Save. Existing receipts and checkpoint data are retained. The currently missing local-import reconciliation across prior committed cursor entries is still to be implemented; this is not accomplished by the new scheduler alone.
+2. Identity resolver: keep exact INN/name/KPP proof. Determine whether the actually rendered result exposes a unique ordinary safe detail link. If proven, keep a catalog mounted and open the observed route in the detail worker, with fresh scoped owner checks. Do not invent URLs, inspect private RPC, or assume this link exists. If unavailable, keep the existing guarded click and measure the actual resolver cost. Persist accepted route hints for subsequent jobs, not data ownership proof.
+3. Export transaction: one foreground UI actor initially, no competing clicks or speculative reads, durable intent and exact receipt, separate transfer and parsing. New `owner` scheduler on this isolated branch implements this control flow and leaves systemic/uncertain operations unprocessed. Company-level reviews remain distinct. A confirmed parsed observation is retained even if cleanup fails. Existing production receipt guards remain mandatory.
+4. Supplement only actual gaps. Do not turn missing/disabled fleet into a verified zero. Uncertain infrastructure state is not a company visit. Use targeted, bounded repairs rather than scanning all fields again.
+5. For actual scale, measure permitted outstanding individual exports and independent worker resources separately. No assumption of multiple logins, additional licenses, or permission to exceed provider limits. Keep one slot until compatibility and authorization are established. No mass list export, no replacement of individual Excel, no OpenAI requests for Saby.
+
+## Acceptance
+
+Use a distinct controlled cohort, no duplicate Save on previously acknowledged/uncertain receipts. Compare elapsed wall-clock time, first pass AND repeat work, actual acknowledged and parsed individual reports, strict identity failures, source rows/model completeness, contact/finance coverage, all retries, checkpoint overhead, CPU/memory and global blocks. Zero silent card-only runs and zero new Saves on unknown receipts are hard requirements. Do not claim acceleration from a reduced timer, a larger attempted counter or offline tests. Do not promote the rebuild to the active VPS without measured benefit and preserved data quality. The unresolved 6221003459 incident must be reconciled independently before another live order.
+
+## First implementation
+
+`src/sabyStage12OwnerWindow.js` separates foreground transaction stages and records per-operation timing. It uses existing callbacks and receipt store, no new browser pages. `SABY_STAGE12_LOOKUP_OVERLAP=owner` explicitly selects it on this branch, forces one server slot and one UI lane. Added deterministic failure/commit tests and the existing actual XLSX-byte fixture under the new scheduler. This is the initial control-plane replacement, not a measured acceleration or finished data-plane redesign.
