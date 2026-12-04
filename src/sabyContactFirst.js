@@ -11,6 +11,7 @@ import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
 import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
 import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
+import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -181,14 +182,15 @@ export async function runSabyContactFirst({
     startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
   const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
-  const localReplay=useExcel&&String(env.SABY_STAGE12_LOOKUP_OVERLAP??"").toLowerCase()==="owner"&&
-    typeof env.SABY_LOGIN==="string"&&Boolean(env.SABY_LOGIN.trim());
+  const ownerRebuild=useExcel&&String(env.SABY_STAGE12_LOOKUP_OVERLAP??"").toLowerCase()==="owner";
+  const localReplay=ownerRebuild&&typeof env.SABY_LOGIN==="string"&&Boolean(env.SABY_LOGIN.trim());
   if(useExcel||passState?.xlsx_pipeline_id){
     const id=passState?.xlsx_pipeline_id??randomUUID();
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
     state.xlsx_pipeline_id=id;
     if(passState?.closed_browser_repair)state.closed_browser_repair=structuredClone(passState.closed_browser_repair);
     if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
+    if(passState?.xlsx_native_navigation?.checked===true)state.xlsx_native_navigation=structuredClone(passState.xlsx_native_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
     state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
@@ -213,7 +215,26 @@ export async function runSabyContactFirst({
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
   // Use only bounded route hints, never old contacts or fleet facts.
-  if(useExcel&&navigationRegion&&planned.length&&state.phase_index<PHASES.length&&
+  // Rebuild: derive exact route hints from the account's compact native
+  // ledgers once, instead of scanning large regional checkpoint JSON.
+  // Existing local route hints are preserved. Fresh identity is still
+  // mandatory. Legacy poll mode keeps its previous historical path.
+  if(localReplay&&planned.length&&state.phase_index<PHASES.length&&!state.xlsx_native_navigation&&
+    String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
+    const began=performance.now();
+    try{
+      const nav=await loadSabyNativeNavigation({selected:planned,account:env.SABY_LOGIN,
+        directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports")});
+      const applied=applySabyHistoricalNavigationPlan(planned,nav);
+      state.xlsx_native_navigation={checked:true,applied,summary:nav.summary,ledger_sweeps:nav.ledger_sweeps,
+        ledger_items:nav.ledger_items,scan_bytes:nav.scan_bytes,elapsed_ms:Math.round(performance.now()-began)};
+    }catch{
+      state.xlsx_native_navigation={checked:true,applied:0,status:"native_navigation_unavailable",
+        elapsed_ms:Math.round(performance.now()-began)};
+    }
+    console.info("[SABY_STAGE12_NATIVE_NAVIGATION] "+JSON.stringify(state.xlsx_native_navigation));
+  }
+  if(useExcel&&!ownerRebuild&&navigationRegion&&planned.length&&state.phase_index<PHASES.length&&
     !state.xlsx_navigation&&String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
     const began=performance.now();
     try{
@@ -289,7 +310,7 @@ export async function runSabyContactFirst({
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
-          xlsxLocalImports:state.xlsx_local_imports,
+          xlsxLocalImports:state.xlsx_local_imports,xlsxNativeNavigation:state.xlsx_native_navigation??null,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
