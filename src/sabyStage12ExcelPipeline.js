@@ -41,6 +41,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   recoveryAttempted=new Set(),baselineState={}}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");requireSabyBrowserSession(page,context);};
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
+  const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
+  const overlap=capacity===1&&["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off";
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
@@ -204,7 +206,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   }catch(error){
     for(const stop of trackers)stop?.();await store?.close();throw error;
   }
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2});
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2,lookup_overlap:overlap});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
     // Recovery may have left an unsettled history in this tab. The
@@ -213,6 +215,22 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     abort();
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
     const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
+      finishWhileLookup:overlap==="transfer",
+      canDeliverParsed:x=>Boolean(x.plan&&!any(x.plan.fallback)),
+      watchReady:overlap==="poll"?async(x,stop)=>{
+        const l=lanes[x.lane],t=x.ticket,started=performance.now();let reads=0;
+        // Observe the existing history only. No focus switch, clicks,
+        // queue transition, download or change to the receipt deadline.
+        while(!stop.aborted){
+          abort();const r=await l.adapter.poll(t);reads++;
+          need(r.receipt_key===t.receipt_key,"BACKGROUND_POLL_RECEIPT");
+          if(r.status==="ready"){
+            emit("stage12_background_ready",{inn:x.task.inn,reads,elapsed_ms:Math.round(performance.now()-started)});return;
+          }
+          need(r.status==="pending","BACKGROUND_POLL_STATE");
+          try{await sleep(750,undefined,{signal:stop});}catch(e){if(!stop.aborted)throw e;}
+        }
+      }:null,
       canUseSpare:async()=>{
         const allowed=!!store?.canSave()&&await freeMemory()>=512*1024*1024;
         // The rolling scheduler calls this only when lane 1 is free.
@@ -250,6 +268,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         let owner=direct?(await lookup(l,row)).owner:await l.adapter.openVerified(row);
         const expectedKpp=String(task.row["КПП"]??"").trim();
         if(expectedKpp&&expectedKpp!==owner.kpp)throw new SabyReview("Saby: row KPP mismatch",{scope:"company",code:"card_changed"});
+        // Lookahead is strictly lookup + passive evidence. Defer all
+        // section collection, receipt UI and export preparation until
+        // the predecessor's independent operation has joined.
+        if(lookupOnly)return {kind:"lookup",owner};
         let evidence=l.evidence;
         if(evidence?.index&&evidence.navigation_total>0&&evidence.navigation_total<=50){
           const s=await readSummary(l.page,owner.source_url),fleet=s?verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups}):null;
@@ -269,7 +291,6 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           }
           emit("stage12_visible_fleet",{inn:task.inn,new_save:false});return {kind:"record",record};
         }
-        if(lookupOnly)return {kind:"lookup",owner};
         if(direct)owner=await l.adapter.openVerified(row);
         l.modalAttempted=true;
         const selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);
@@ -295,9 +316,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           store.block();unsafe=true;await store.queue.uncertain(t.id,"submission_uncertain");throw e;
         }
       },
-      async finish(x){
+      async finish(x,{background=false}={}){
         const l=lanes[x.lane],t=x.ticket;let ready;
-        await l.page.bringToFront();
+        // Background transfer is explicitly opt-in. Keep the next lookup
+        // tab in front; all receipt/transfer controls bind to this page.
+        if(!background)await l.page.bringToFront();
         try{
           for(let n=0;n<360;n++){
             abort();const r=await l.adapter.poll(t);

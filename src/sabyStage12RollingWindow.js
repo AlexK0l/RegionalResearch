@@ -1,15 +1,18 @@
 // Production rolling window, bounded by browser lanes, not batches of
-// two owners. UI operations remain serialized. Server-side generation
-// overlaps the next lookup and the previous already released card repair.
+// two owners. One exact server receipt by default. Passive receipt polling
+// can overlap a lookup; concurrent transfer is separately opt-in. Save,
+// release, supplement and cursor delivery stay serialized.
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_WINDOW_"+c);};
 export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,submit,finish,release,repair,readCard,
   canUseSpare=async()=>true,canRepairWhilePending=()=>false,onError,abort=()=>{},onEvent=()=>{},
-  onOutcome=null,shouldStop=()=>false,refreshTask=t=>t}={}){
+  onOutcome=null,shouldStop=()=>false,refreshTask=t=>t,
+  watchReady=null,finishWhileLookup=false,canDeliverParsed=()=>false}={}){
   need(Array.isArray(tasks)&&tasks.length<=200&&[1,2].includes(capacity)&&
     new Set(tasks.map(t=>t.key)).size===tasks.length&&
     [prepare,submit,finish,release,repair,readCard,canUseSpare,canRepairWhilePending,onError,abort,onEvent,
-      shouldStop,refreshTask].every(f=>typeof f==="function")&&
-    (onOutcome===null||typeof onOutcome==="function"),"CONFIG");
+      shouldStop,refreshTask,canDeliverParsed].every(f=>typeof f==="function")&&
+    (onOutcome===null||typeof onOutcome==="function")&&
+    (watchReady===null||typeof watchReady==="function")&&typeof finishWhileLookup==="boolean","CONFIG");
   const slots=new Map(),results=new Map(),skipped=new Set();
   let stopped=false,stoppedByPolicy=false;
   const policyStop=()=>{if(shouldStop())stoppedByPolicy=true;return stoppedByPolicy;};
@@ -29,16 +32,26 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
     const failure=await onError(error,x);
     if(rotate)stopped=true;
     slots.delete(x.lane);
-    await deliver(x,x.record?{record:x.record}:{error:failure});
+    if(!results.has(x.task.key))await deliver(x,x.record?{record:x.record}:{error:failure});
+  }
+  async function settle(x,done){
+    need(done&&Object.hasOwn(done,"record"),"FINISH");
+    Object.assign(x,done,{state:"settled"});
+    // An exact parsed workbook that already satisfies the requested
+    // sections must not wait for another owner or history closure.
+    // The slot stays occupied until the UI is safely released.
+    if(x.record&&canDeliverParsed(x)){
+      await deliver(x,{record:x.record});
+      onEvent({stage:"stage12_parsed_delivered",inn:x.task.inn});
+    }
   }
   async function finishOne(){
     const x=active()[0];if(!x||stopped)return;
-    abort();
-    try{
-      const done=await finish(x);
-      need(done&&Object.hasOwn(done,"record"),"FINISH");
-      Object.assign(x,done,{state:"settled"});
-    }catch(error){await fail(x,error);}
+    abort();let done;
+    try{done=await finish(x);}
+    catch(error){await fail(x,error);return;}
+    // Cursor/storage failures are fatal, not browser retries.
+    await settle(x,done);
   }
   async function releaseOne(x){
     if(stopped||x.state!=="settled")return false;
@@ -54,6 +67,7 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
   }
   async function repairOne(x){
     if(stopped||x.state!=="released")return;
+    if(results.has(x.task.key)){slots.delete(x.lane);return;}
     if(active().length&&!canRepairWhilePending(x))await drainActive();
     if(stopped)return;
     abort();
@@ -75,8 +89,20 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
       }
     }
   }
+  async function flushIdle(){
+    if(active().length||stopped)return;
+    await releaseSettled();
+    for(const x of [...slots.values()].filter(x=>x.state==="released")){
+      if(stopped)break;
+      await repairOne(x);
+    }
+  }
   async function room(){
     while(!stopped){
+      // A stream of failed or card-only lookups must not indefinitely
+      // occupy a spare slot with an already parsed predecessor.
+      await flushIdle();
+      if(stopped)return null;
       if(!slots.has(0))return 0;
       if(!slots.has(1)&&await canUseSpare()===true)return 1;
       const released=[...slots.values()].find(x=>x.state==="released");
@@ -101,12 +127,48 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
       if(stopped)break;await repairOne(x);
     }
   }
+  async function initialPreparation(x,run){
+    const peers=active(),ctx={active:tickets(),lookupOnly:peers.length>=capacity};
+    const peer=peers[0];
+    const lookup=()=>Promise.resolve().then(()=>run(ctx));
+    // Only the existing single-slot read-only lookup path can overlap
+    // an acknowledged receipt. No new reservation or Save can run here.
+    if(capacity!==1||!ctx.lookupOnly||!peer||peer.lane===x.lane)
+      return (await Promise.allSettled([lookup()]))[0];
+    if(finishWhileLookup){
+      const start=performance.now(),times={};
+      const timed=(key,fn)=>Promise.resolve().then(fn).finally(()=>{
+        times[key]=Math.round(performance.now()-start);
+      });
+      // Always join BOTH operations, even after a failure, before
+      // delivering a cursor, rotating or issuing any subsequent UI action.
+      const [next,done]=await Promise.allSettled([
+        timed("lookup_ms",lookup),timed("finish_ms",()=>finish(peer,{background:true}))
+      ]);
+      onEvent({stage:"stage12_lookup_transfer_overlap",inn:x.task.inn,
+        ...times,wall_ms:Math.round(performance.now()-start)});
+      if(done.status==="rejected"){await fail(peer,done.reason);return null;}
+      await settle(peer,done.value);
+      return next;
+    }
+    if(!watchReady)return (await Promise.allSettled([lookup()]))[0];
+    const stop=new AbortController();
+    const observer=Promise.resolve().then(()=>watchReady(peer,stop.signal)).catch(()=>{
+      // Observation alone cannot authorize a download or a second Save.
+      // The serialized finish path revalidates the exact receipt.
+      onEvent({stage:"stage12_background_poll_deferred",inn:peer.task.inn});
+    });
+    try{return (await Promise.allSettled([lookup()]))[0];}
+    finally{stop.abort();await observer;}
+  }
   async function prepareWithBackpressure(x){
     let prepared;
     const run=ctx=>prepare(x.task,x.lane,ctx);
-    try{
-      prepared=await run({active:tickets(),lookupOnly:active().length>=capacity});
-    }catch(error){
+    const initial=await initialPreparation(x,run);
+    if(!initial||stopped)return null;
+    if(initial.status==="fulfilled")prepared=initial.value;
+    else{
+      const error=initial.reason;
       await onError(error,{...x,preSave:true});
       if(active().length&&error?.message==="SABY_EXPORT_SERIAL_PARALLEL_UI_BUSY"){
         onEvent({stage:"stage12_pre_save_deferred",inn:x.task.inn});
@@ -131,6 +193,7 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
     if(prepared.preError||(prepared.mask??x.task.sections).trucks){
       await drainActive();if(stopped)return;
       await releaseSettled();if(stopped)return;
+      await flushIdle();if(stopped)return;
     }
     let record;
     try{record=await readCard(x.task,x.lane,prepared.preError??null,prepared);}
@@ -147,7 +210,7 @@ export async function runSabyStage12RollingWindow({tasks,capacity=1,prepare,subm
     const x={task,lane,started:performance.now()};
     let prepared=await prepareWithBackpressure(x);
     if(!prepared||stopped)break;
-    if(prepared.kind==="record"){await deliver(x,{record:prepared.record});continue;}
+    if(prepared.kind==="record"){await flushIdle();if(stopped)break;await deliver(x,{record:prepared.record});continue;}
     if(prepared.kind==="card"){await cardOutcome(x,prepared);continue;}
     need(prepared.kind==="export","PREPARE");
     await waitForCapacity();if(stopped)break;
