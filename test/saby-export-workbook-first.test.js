@@ -160,3 +160,48 @@ test("conflicting regional phone is a real missing phone; no false completed mas
   assert.equal(plan.repairFields.emails,false);
   assert.equal(sabyWorkbookSupplementSections(all,plan).freshContactFields.phones,true);
 });
+
+test("disabled fleet first-pass deferral leaves transport gap and preserves the normal independent retry",()=>{
+  const r=row(),selected_request={format:"xlsx",sections:["О компании"],fleet_unavailable:true};
+  const observation=parseSabyExportXlsx(bytes({hidden:true}),owner,{expectedSelection:selected_request});
+  observation.live_evidence={mode:"export_first_passive",index:null,navigation_total:null,observed_at:at};
+  const ticket={state:"parsed",owner,receipt_key:"a".repeat(64),file_sha256:observation.file_sha256,
+    created_at:at,updated_at:stamp,selected_request};
+  const input={row:r,owner,observation,ticket,sections:all,importedAt:stamp};
+  const first=buildSabyWorkbookFirstRecord({...input,deferUnavailableFleet:true});
+  assert.equal(first.fleetDeferred,true);assert.equal(first.fallback.trucks,false);
+  assert.equal(first.record.workbook_import.fleet_status,"provider_section_unavailable_deferred");
+  assert.equal(first.record.workbook_fleet,undefined);
+  assert.equal(first.record.trucks.status,"missing");
+  applySabyEnrichment(r,first.record,{transport:true});
+  assert.equal(sabyWorkGaps({row:r,transport:true},{allVehicleCategories:true}).trucks,true);
+  const retry=buildSabyWorkbookFirstRecord(input);
+  assert.equal(retry.fleetDeferred,false);assert.equal(retry.fallback.trucks,true);
+  assert.equal(retry.record.workbook_fleet,undefined);
+});
+test("disabled fleet deferral never suppresses repair on conflicting, historical or non-contemporaneous evidence",()=>{
+  const selected_request={format:"xlsx",sections:["О компании"],fleet_unavailable:true};
+  const observation=parseSabyExportXlsx(bytes({hidden:true}),owner,{expectedSelection:selected_request});
+  observation.live_evidence={mode:"export_first_passive",index:null,navigation_total:null,observed_at:at};
+  const ticket={state:"parsed",owner,receipt_key:"a".repeat(64),file_sha256:observation.file_sha256,
+    created_at:at,updated_at:stamp,selected_request};
+  const input={row:row(),owner,observation,ticket,sections:all,importedAt:stamp,deferUnavailableFleet:true};
+  for(const changed of [
+    {...observation,live_evidence:null},
+    {...observation,live_evidence:{...observation.live_evidence,navigation_total:1}},
+    {...observation,live_evidence:{...observation.live_evidence,index:{count:1}}},
+    {...observation,live_evidence:{...observation.live_evidence,phase:"after_original_submission"}},
+    {...observation,live_evidence:{...observation.live_evidence,observed_at:stamp}},
+    {...observation,fleet:{...observation.fleet,sheet_status:"visible"}}
+  ]){
+    const out=buildSabyWorkbookFirstRecord({...input,observation:changed});
+    assert.equal(out.fleetDeferred,false);assert.equal(out.fallback.trucks,true);
+  }
+  for(const k of ["trucks","vehicle_fleet","vehicle_fleet_partial","workbook_fleet"]){
+    const prior=row();prior.__evidence={saby:{[k]:{count:1}}};
+    const out=buildSabyWorkbookFirstRecord({...input,row:prior});
+    assert.equal(out.fleetDeferred,false);assert.equal(out.fallback.trucks,true);
+  }
+  const out=buildSabyWorkbookFirstRecord({...input,fileSource:"operator_supplied",ticket:null});
+  assert.equal(out.fleetDeferred,false);assert.equal(out.fallback.trucks,true);
+});

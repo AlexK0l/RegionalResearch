@@ -452,7 +452,7 @@ export async function runSabyContactFirst({
             const status=reportedOnly?"reported_xlsx":completeFleet?"verified":
               ["missing","review"].includes(record?.trucks?.status)?record.trucks.status:"unknown";
             const code=(record?.errors||[]).map(String).find(x=>
-              /^trucks: (?:fleet_heading_missing|truck_preview_missing|truck_preview_ambiguous|truck_count_invalid|vehicle_rows_incomplete|contact_overlay_not_closed|fleet_interaction_failed|card_changed)$/.test(x));
+              /^trucks: (?:fleet_heading_missing|truck_preview_missing|truck_preview_ambiguous|truck_count_invalid|vehicle_rows_incomplete|contact_overlay_not_closed|fleet_interaction_failed|card_changed|provider_section_unavailable_deferred)$/.test(x));
             log("SABY_FLEET_OUTCOME",{inn,phase,status,
               reason:reportedOnly?"source_rows_collected":completeFleet?"verified":code?code.slice(8):
                 status==="missing"?"section_missing":applied?.status==="review"?"identity_mismatch":"unresolved"});

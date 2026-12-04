@@ -44,6 +44,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
   const overlap=capacity===1&&["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off";
+  const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
@@ -53,6 +54,14 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // browser context, unlike the settled key window across rotations.
   let completedNoticeProof=null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
+  const workbookPlan=(task,owner,observation,ticket)=>{
+    const plan=buildSabyWorkbookFirstRecord({row:task.row,owner,observation,ticket,
+      sections:task.sections,phoneOwners,
+      deferUnavailableFleet:deferDisabledFleet&&task.key==="full:"+task.inn});
+    if(plan.fleetDeferred)emit("stage12_fleet_deferred",{inn:task.inn,
+      reason:"explicitly_disabled_no_positive_evidence",retry_preserved:true});
+    return plan;
+  };
   const pace=async()=>{
     abort();const remaining=lastVisitStart===null?0:Math.max(0,Number(settings.delayMs||0)-(performance.now()-lastVisitStart));
     if(remaining>0)await sleep(Math.ceil(remaining),undefined,{signal:signal??undefined});
@@ -259,8 +268,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         if(previous?.state==="parsed"){
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
           emit("stage12_export_cache_hit",{inn:task.inn});
-          const cached=buildSabyWorkbookFirstRecord({row:task.row,owner,observation:c.observation,ticket:c.ticket,
-            sections:task.sections,phoneOwners});
+          const cached=workbookPlan(task,owner,c.observation,c.ticket);
           if(!any(cached.fallback))return {kind:"record",record:cached.record};
           // Cached file already satisfies fleet. A later retry requests
           // only remaining fields, never another export.
@@ -355,8 +363,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           const terminal=await store.queue.parsed(t.id,t.receipt_key,observation);
           active.delete(t.id);
           emit("stage12_export_parsed",{inn:x.task.inn,reported_rows:observation.fleet?.exported_rows??null});
-          const plan=buildSabyWorkbookFirstRecord({row:x.task.row,owner:x.prepared.owner,observation,ticket:terminal,
-            sections:x.task.sections,phoneOwners});
+          const plan=workbookPlan(x.task,x.prepared.owner,observation,terminal);
           return {terminal,record:plan.record,plan};
         }catch(e){
           store.block();unsafe=true;
