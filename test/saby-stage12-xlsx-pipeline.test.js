@@ -182,8 +182,10 @@ test("native session imports real workbook bytes through durable receipts, then 
     assert.deepEqual(first.outcomes.map(x=>x.record.contacts.phones),[["74951234567"],["74951234568"]]);
     assert.equal(calls.indexOf("save:"+ids[1])<calls.indexOf("download:"+ids[0]),mode==="two_slots");
     if(mode==="cycle"){
-      assert.equal(events.filter(x=>x.stage==="stage12_cycle_lookup_started").length,1);
-      assert.equal(events.filter(x=>x.stage==="stage12_cycle_join").length,1);
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_lookup_started").length,0);
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_join").length,0);
+      assert.ok(events.some(x=>x.stage==="stage12_lookup_overlap_rejected"&&x.requested==="cycle"&&x.effective==="poll"));
+      assert.ok(events.some(x=>x.stage==="stage12_xlsx_session"&&x.lookup_overlap==="poll"));
       assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
     }
     assert.equal(events.filter(x=>x.stage==="stage12_export_parsed").length,2);
