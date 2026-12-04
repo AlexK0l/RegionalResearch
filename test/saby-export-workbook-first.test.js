@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import XLSX from "xlsx";
 import {createHash} from "node:crypto";
 import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
-import {buildSabyWorkbookFirstRecord,importSabyWorkbookBytes} from "../src/sabyWorkbookFirstRecord.js";
+import {buildSabyWorkbookFirstRecord,importSabyWorkbookBytes,sabyWorkbookSupplementSections} from "../src/sabyWorkbookFirstRecord.js";
 import {sabyWorkGaps,sabyStoredVehicleWorkbook,sabyStoredVehicleFleet,applySabyEnrichment,
   sabyFleetCoverage,sabyEligibleRows} from "../src/sabyEnrichment.js";
 import {decorateCompanyBasisForExport} from "../src/companyBasisNarrative.js";
@@ -130,4 +130,33 @@ test("source numeric-only model with empty make is preserved, without invented b
   assert.equal(f.groups[0].vehicles[1].brand,null);assert.equal(f.groups[0].vehicles[1].model,"222700");
   assert.match(r["Наличие транспорта"],/модель 222700, марка не указана/);
   assert.equal(sabyStoredVehicleFleet(r),null);
+});
+
+test("workbook supplement asks only for missing fields and retains production collection policy",()=>{
+  const r=row();r["Выручка последнего подтвержденного года"]="";r["Численность"]="";
+  const o=parseSabyExportXlsx(bytes({large:false}),owner,{expectedSelection:selection});
+  o.contacts.emails=[];
+  o.live_evidence={financials:{status:"collected",revenue_rub:123000,revenue_year:2025}};
+  const ticket={state:"parsed",owner,receipt_key:"a".repeat(64),file_sha256:o.file_sha256,
+    created_at:at,updated_at:stamp,selected_request:selection};
+  const sections={...all,optimized:true,combinedDetails:true,fullCard:true,allVehicleCategories:true};
+  const plan=buildSabyWorkbookFirstRecord({row:r,owner,observation:o,ticket,sections,importedAt:stamp});
+  assert.deepEqual(plan.repairFields,{phones:false,emails:true,revenue:false,employees:true});
+  assert.deepEqual(plan.fallback,{contacts:true,financials:true,trucks:false});
+  assert.deepEqual(sabyWorkbookSupplementSections(sections,plan),{...sections,trucks:false,
+    freshContactFields:{phones:false,emails:true},freshFinancialFields:{revenue:false,employees:true}});
+  assert.equal(r["Телефон"],"");
+  assert.equal(r["Выручка последнего подтвержденного года"],"");
+  assert.equal(plan.record.workbook_fleet.count,6);
+});
+test("conflicting regional phone is a real missing phone; no false completed mask",()=>{
+  const r=row(),owners=new Map([["74951234567",new Set([{}])]]);
+  const o=parseSabyExportXlsx(bytes({large:false}),owner,{expectedSelection:selection});
+  const ticket={state:"parsed",owner,receipt_key:"a".repeat(64),file_sha256:o.file_sha256,
+    created_at:at,updated_at:stamp,selected_request:selection};
+  const plan=buildSabyWorkbookFirstRecord({row:r,owner,observation:o,ticket,
+    sections:all,phoneOwners:owners,importedAt:stamp});
+  assert.equal(plan.repairFields.phones,true);
+  assert.equal(plan.repairFields.emails,false);
+  assert.equal(sabyWorkbookSupplementSections(all,plan).freshContactFields.phones,true);
 });

@@ -8,7 +8,7 @@ import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyE
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
-import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback} from "./sabyWorkbookFirstRecord.js";
+import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
@@ -138,9 +138,15 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const fallbackOnCard=async(task,lane,error,prepared)=>{
     const l=await getLane(lane),mask=prepared?.mask??task.sections;
     await l.page.bringToFront();
-    if(error instanceof SabyReview&&error.scope==="company")throw error;
+    // A typed search/identity failure before a card or export modal
+    // exists has already exhausted its bounded resolver. Preserve the
+    // review and normal retry policy instead of immediately searching
+    // the same INN again on the same visit.
+    if(error instanceof SabyReview&&(error.scope==="company"||
+      l.task?.key===task.key&&!l.card&&!l.modalAttempted))throw error;
     emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
     if(prepared?.cached){
+      const started=performance.now();
       // A cached source is not a new live card proof. Resolve its exact
       // owner route once and read only remaining requested fields.
       try{
@@ -152,6 +158,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         const supplement=await collectOnCard(l.page,task.row,settings,mask,c);
         return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
       }catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;return prepared.cached.record;}
+      finally{emit("stage12_cached_supplement",{inn:task.inn,contacts:mask.contacts,financials:mask.financials,
+        fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}
     }
     if((error||prepared?.selection)&&l.adapter){
       // No new reservation exists on this branch. Never dismiss a
@@ -245,13 +253,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       },
       abort,onEvent,onError:errorOf,
       async prepare(task,i,{active:peers,retryPreSave=false,lookupOnly=false}){
-        const l=await getLane(i);await l.page.bringToFront();
-        const row={inn:task.inn,name:task.row["Организация"]};
-        if(l.task?.key!==task.key){l.card=null;l.evidence=null;l.modalAttempted=false;}
-        if(retryPreSave&&l.adapter&&l.modalAttempted){
-          await l.adapter.resetPreSubmit(row);l.card=null;l.evidence=null;l.modalAttempted=false;
-        }
-        l.task=task;
+        // A completely usable durable workbook is local work. No new
+        // page, focus switch or card proof is needed to read its bytes.
         const previous=store?.ticketFor(task.inn);
         if(previous?.state==="parsed"){
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
@@ -261,9 +264,16 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           if(!any(cached.fallback))return {kind:"record",record:cached.record};
           // Cached file already satisfies fleet. A later retry requests
           // only remaining fields, never another export.
-          return {kind:"card",cached,owner,mask:cached.fallback};
+          return {kind:"card",cached,owner,mask:sabyWorkbookSupplementSections(task.sections,cached)};
         }
         if(!task.sections.trucks||task.inn.length!==10||previous||!store?.canSave())return {kind:"card"};
+        const l=await getLane(i);await l.page.bringToFront();
+        const row={inn:task.inn,name:task.row["Организация"]};
+        if(l.task?.key!==task.key){l.card=null;l.evidence=null;l.modalAttempted=false;}
+        if(retryPreSave&&l.adapter&&l.modalAttempted){
+          await l.adapter.resetPreSubmit(row);l.card=null;l.evidence=null;l.modalAttempted=false;
+        }
+        l.task=task;
         // The next lookup needs no report controls. Even a global
         // pending notification cannot turn this read-only operation
         // into a second Save. Keep the verified page for continuation.
@@ -370,8 +380,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           if(!c)return x.record;
           if(!x.plan)return collectOnCard(l.page,x.task.row,settings,x.task.sections,c);
           if(!any(x.plan.fallback))return x.record;
-          const supplement=await collectOnCard(l.page,x.task.row,settings,{...x.task.sections,...x.plan.fallback},c);
-          return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
+          const mask=sabyWorkbookSupplementSections(x.task.sections,x.plan),started=performance.now();
+          try{
+            const supplement=await collectOnCard(l.page,x.task.row,settings,mask,c);
+            return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
+          }finally{emit("stage12_same_card_supplement",{inn:x.task.inn,contacts:mask.contacts,financials:mask.financials,
+            fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}
         }catch(e){store.block();unsafe=true;throw e;}
       },readCard:fallbackOnCard});
     abort();

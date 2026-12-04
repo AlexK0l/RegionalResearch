@@ -84,14 +84,33 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
       ...(sections.trucks&&!fleet?["trucks: "+result.reason]:[]),
       ...(priorChanged?["trucks: prior_index_changed"]:[])]};
   const fin=sabyFinancialGaps(row);
+  const repairFields={
+    phones:sections.contacts&&!hasPhone(row,record,phoneOwners),
+    emails:sections.contacts&&!(companyEmailCell(row)||emails.length),
+    revenue:sections.financials&&fin.revenue&&financials?.revenue_rub==null,
+    employees:sections.financials&&fin.employees&&financials?.employees==null
+  };
   const fallback={
-    contacts:sections.contacts&&(!hasPhone(row,record,phoneOwners)||!(companyEmailCell(row)||emails.length)),
-    financials:sections.financials&&(fin.revenue&&financials?.revenue_rub==null||fin.employees&&financials?.employees==null),
+    contacts:repairFields.phones||repairFields.emails,
+    financials:repairFields.revenue||repairFields.employees,
     trucks:sections.trucks&&(!fleet||priorChanged)
   };
-  return {record,fallback,reason:priorChanged?"prior_index_changed":result.reason,
+  return {record,fallback,repairFields,reason:priorChanged?"prior_index_changed":result.reason,
     // These are counts of source rows, not strict verified model inventory.
     reported_vehicles:fleet?.count??null,known_models:fleet?.model_rows??null};
+}
+// Scope the live supplement to the actual remaining fields, without
+// losing the full-card/all-vehicle-category policy on a cached retry.
+// The row, evidence and durable visit masks are not modified here.
+export function sabyWorkbookSupplementSections(sections,plan){
+  const f=plan?.fallback,r=plan?.repairFields;
+  need(f&&r&&["contacts","financials","trucks"].every(k=>typeof f[k]==="boolean")&&
+    ["phones","emails","revenue","employees"].every(k=>typeof r[k]==="boolean")&&
+    f.contacts===(r.phones||r.emails)&&f.financials===(r.revenue||r.employees)&&
+    ["contacts","financials","trucks"].every(k=>!f[k]||sections?.[k]===true),"SUPPLEMENT_FIELDS");
+  return {...sections,...f,
+    ...(f.contacts?{freshContactFields:{phones:r.phones,emails:r.emails}}:{}),
+    ...(f.financials?{freshFinancialFields:{revenue:r.revenue,employees:r.employees}}:{})};
 }
 // Explicit independent operator import, never touches any historical
 // receipt ledger. The caller must supply the independently known exact

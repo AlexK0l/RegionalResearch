@@ -2057,7 +2057,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     }
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
-      needsRevenue:!optimized||sabyFinancialGaps(row).revenue
+      needsRevenue:sections?.freshFinancialFields?
+        sections.freshFinancialFields.revenue:!optimized||sabyFinancialGaps(row).revenue
     });
   });
   // New production contact visits read contacts FIRST, then only visible

@@ -95,7 +95,7 @@ export async function readSabyMarkupSnapshot(page,{row,identity,originalUrl,sect
     }
   }
   if(sections?.financials&&raw.financial){
-    const value=parseSabyFinancialSnapshot(raw.financial),gaps=sabyFinancialGaps(row);
+    const value=parseSabyFinancialSnapshot(raw.financial),gaps=sections.freshFinancialFields??sabyFinancialGaps(row);
     if(value.status==="collected"&&(!gaps.revenue||value.revenue_rub!==null)&&
        (!gaps.employees||value.employees!==null))out.financials=value;
   }
