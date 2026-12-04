@@ -8,7 +8,10 @@ import path from "node:path";
 import os from "node:os";
 import {createSabyStage12ExcelSession,sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
 import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
+import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
+import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
+import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -179,13 +182,17 @@ export async function runSabyContactFirst({
     startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
   const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
+  const ownerRebuild=useExcel&&String(env.SABY_STAGE12_LOOKUP_OVERLAP??"").toLowerCase()==="owner";
+  const localReplay=ownerRebuild&&typeof env.SABY_LOGIN==="string"&&Boolean(env.SABY_LOGIN.trim());
   if(useExcel||passState?.xlsx_pipeline_id){
     const id=passState?.xlsx_pipeline_id??randomUUID();
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
     state.xlsx_pipeline_id=id;
     if(passState?.closed_browser_repair)state.closed_browser_repair=structuredClone(passState.closed_browser_repair);
     if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
+    if(passState?.xlsx_native_navigation?.checked===true)state.xlsx_native_navigation=structuredClone(passState.xlsx_native_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
+    state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
@@ -207,8 +214,48 @@ export async function runSabyContactFirst({
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
+  const ownerDeferredOperations=new Set(["prepare","card","submit","finish","release","repair"]);
+  // This is a task-level retry ledger, independent of the existing
+  // two per-section company visits. A fresh explicit invocation has a
+  // bounded new transient-recovery budget; prior history is preserved.
+  const ownerDeferralsThisRun=new Map(),maxOwnerDeferrals=2;
+  let ownerDeferredStreak=0,ownerDeferredPause=false;
+  if(state.xlsx_pipeline_id){
+    state.xlsx_owner_deferrals={};
+    const raw=passState?.xlsx_owner_deferrals;
+    if(raw!=null){
+      if(typeof raw!=="object"||Array.isArray(raw))throw Error("SABY_STAGE12_OWNER_DEFERRAL_CURSOR");
+      const ids=new Set(state.planned_inns);
+      for(const [key,value] of Object.entries(raw)){
+        const [phase,inn,...rest]=key.split(":");
+        if(rest.length||!["full","retry"].includes(phase)||!ids.has(inn)||
+          !Number.isSafeInteger(value?.count)||value.count<1||!ownerDeferredOperations.has(value.operation))
+          throw Error("SABY_STAGE12_OWNER_DEFERRAL_CURSOR");
+        if(!attempted.has(key))state.xlsx_owner_deferrals[key]={count:value.count,operation:value.operation};
+      }
+    }
+  }
   // Use only bounded route hints, never old contacts or fleet facts.
-  if(useExcel&&navigationRegion&&planned.length&&state.phase_index<PHASES.length&&
+  // Rebuild: derive exact route hints from the account's compact native
+  // ledgers once, instead of scanning large regional checkpoint JSON.
+  // Existing local route hints are preserved. Fresh identity is still
+  // mandatory. Legacy poll mode keeps its previous historical path.
+  if(localReplay&&planned.length&&state.phase_index<PHASES.length&&!state.xlsx_native_navigation&&
+    String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
+    const began=performance.now();
+    try{
+      const nav=await loadSabyNativeNavigation({selected:planned,account:env.SABY_LOGIN,
+        directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports")});
+      const applied=applySabyHistoricalNavigationPlan(planned,nav);
+      state.xlsx_native_navigation={checked:true,applied,summary:nav.summary,ledger_sweeps:nav.ledger_sweeps,
+        ledger_items:nav.ledger_items,scan_bytes:nav.scan_bytes,elapsed_ms:Math.round(performance.now()-began)};
+    }catch{
+      state.xlsx_native_navigation={checked:true,applied:0,status:"native_navigation_unavailable",
+        elapsed_ms:Math.round(performance.now()-began)};
+    }
+    console.info("[SABY_STAGE12_NATIVE_NAVIGATION] "+JSON.stringify(state.xlsx_native_navigation));
+  }
+  if(useExcel&&!ownerRebuild&&navigationRegion&&planned.length&&state.phase_index<PHASES.length&&
     !state.xlsx_navigation&&String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
     const began=performance.now();
     try{
@@ -284,6 +331,9 @@ export async function runSabyContactFirst({
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
+          xlsxLocalImports:state.xlsx_local_imports,xlsxNativeNavigation:state.xlsx_native_navigation??null,
+          xlsxOwnerDeferred:ownerDeferredPause,
+          xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
@@ -309,6 +359,51 @@ export async function runSabyContactFirst({
     sabyAddTiming(state.timing,"checkpoint_ms",performance.now()-start);
     return out;
   };
+  // Reconcile immutable local data BEFORE opening Chromium, and once
+  // more after recovery of a previously acknowledged receipt. Read
+  // only the current sweep, never borrow another sweep's unverified
+  // owner or old file. The regional attempt keys remain untouched.
+  const replayLocalReceipts=async()=>{
+    if(!localReplay)return;
+    const began=performance.now();
+    const local=await readSabyStage12LocalReceipts({
+      directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
+      account:env.SABY_LOGIN,sweepId:state.xlsx_pipeline_id});
+    if(!local)return;
+    const allowed=new Set(state.planned_inns),summary={applied:0,already_applied:0,
+      owner_conflict:0,different_workbook:0,ignored:0};
+    for(const ticket of local.items()){
+      abort();
+      if(ticket.state!=="parsed"||ticket.file_source)continue;
+      const entry=byInn.get(ticket.owner.inn);
+      if(!entry||!allowed.has(ticket.owner.inn)||ceased.has(entry)){summary.ignored++;continue;}
+      const disposition=sabyLocalReceiptDisposition(entry.row,ticket);
+      if(disposition!=="local_import"){summary[disposition]++;continue;}
+      const cached=await local.cached(ticket.owner.inn);
+      if(!cached)throw Error("SABY_STAGE12_LOCAL_RECEIPT_MISSING");
+      const {record,preserveVerifiedAt}=planSabyLocalReceiptImport({...cached,row:entry.row,
+        transport:entry.transport,phoneOwners:ownerMap});
+      if(!record)throw Error("SABY_STAGE12_LOCAL_PLAN_CHANGED");
+      const beforePhones=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
+      phoneClaims.observe(entry.row,record);
+      const applied=applySabyEnrichment(entry.row,record,{phoneOwners:ownerMap,transport:entry.transport});
+      if(applied.status!=="ok")throw Error("SABY_STAGE12_LOCAL_IMPORT_OWNER");
+      if(preserveVerifiedAt)entry.row.__evidence.saby.verified_at=preserveVerifiedAt;
+      refreshClaims(phoneClaims.reconcile(entry.row,beforePhones));
+      gaps.set(entry,workGaps(entry));
+      for(const [stat,flag] of [["phonesAdded","phoneAdded"],["emailsAdded","emailAdded"],
+        ["transportsAdded","transportAdded"],["revenuesAdded","revenueAdded"],["employeesAdded","employeesAdded"]])
+        if(applied[flag])state.stats[stat]++;
+      summary.applied++;state.xlsx_local_imports++;
+      // Bounded local-only checkpoint groups, independent of browser
+      // visit timing. Crash before checkpoint just replays the same
+      // immutable file; no new Save or UI attempt is needed.
+      if(summary.applied%8===0){await save();reclaim();}
+    }
+    if(summary.applied%8!==0)await save();
+    console.info("[SABY_STAGE12_LOCAL_REPLAY] "+JSON.stringify({...summary,
+      elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
+  };
   if(!settings.enabled)return snapshot(true);
   abort();
   // Save the migrated cursor BEFORE acquiring Chromium. A memory pause
@@ -317,6 +412,7 @@ export async function runSabyContactFirst({
     console.info("[SABY_FULL_CARD_MIGRATED] "+JSON.stringify(state.full_card_migration));
   // Save before waiting for RAM so a competing Saby job can yield safely.
   await save();
+  await replayLocalReceipts();
   // Skip entirely completed/empty plans without opening Chromium.
   if(!planned.length||state.phase_index===PHASES.length){
     state.phase_index=PHASES.length;
@@ -344,6 +440,7 @@ export async function runSabyContactFirst({
     try{
     if(pipeline?.authenticated===false)throw new SabyBrowserSessionLost("authentication_unavailable");
     requireSabyBrowserSession(page,ctx.context);
+    await replayLocalReceipts();
     if(pipeline?.exportsEnabled===false){
       if(pipeline.recoveryRotation===true)return "rotate";
       log("SABY_STAGE12_XLSX_BLOCKED",{reason:"account_export_journal_not_ready",
@@ -353,9 +450,23 @@ export async function runSabyContactFirst({
     for(;state.phase_index<PHASES.length;){
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
-      const tasks=planned.filter(e=>any(needs(e,phase))&&
-        !attempted.has(phase+":"+sabyInn(e.row["ИНН"])))
-        .sort((a,b)=>{
+      const taskKey=e=>phase+":"+sabyInn(e.row["ИНН"]);
+      const pendingTasks=planned.filter(e=>any(needs(e,phase))&&!attempted.has(taskKey(e)));
+      if(ownerRebuild){
+        const pendingKeys=new Set(pendingTasks.map(taskKey));
+        for(const key of Object.keys(state.xlsx_owner_deferrals)){
+          if(key.startsWith(phase+":")&&!pendingKeys.has(key))delete state.xlsx_owner_deferrals[key];
+        }
+      }
+      const held=e=>ownerRebuild&&(ownerDeferralsThisRun.get(taskKey(e))||0)>=maxOwnerDeferrals;
+      const tasks=pendingTasks.filter(e=>!held(e)).sort((a,b)=>{
+          // A transiently failed owner moves behind fresh work after
+          // safe context closure. Keep phone priority within each
+          // recovery cohort, not ahead of every healthy company.
+          if(ownerRebuild){
+            const recoveryOrder=(ownerDeferralsThisRun.get(taskKey(a))||0)-(ownerDeferralsThisRun.get(taskKey(b))||0);
+            if(recoveryOrder)return recoveryOrder;
+          }
           // In a migrated full pass, repeatedly failed companies from
           // old contact passes must not exhaust the first-phone cohort
           // before genuinely new companies have a chance. Keep missing
@@ -372,7 +483,7 @@ export async function runSabyContactFirst({
           return contactResearchPriority(b.row)-contactResearchPriority(a.row);
         });
       phaseDone=[...attempted].filter(key=>key.startsWith(phase+":")).length;
-      phaseTotal=phaseDone+tasks.length;
+      phaseTotal=phaseDone+pendingTasks.length;
       log("SABY_SECTION_PLAN",{phase,scheduled:phaseTotal,visited:phaseDone});
       await onProgress(snapshot().stats);
       const commitVisit=async(entry,sections,key,record,error,visitMs)=>{
@@ -475,6 +586,10 @@ export async function runSabyContactFirst({
             scopedEmpty[inn]={kind:"scoped_exact_query_empty_v1",name:String(row["Организация"]||"").trim()};
         }
         attempted.add(key);phaseDone++;visits++;
+        if(ownerRebuild){
+          delete state.xlsx_owner_deferrals[key];ownerDeferralsThisRun.delete(key);
+          ownerDeferredStreak=0;
+        }
         // Drop the last browser record before the GC/snapshot boundary.
         const safeTimings=restoreSabyTiming();
         recordSabyVisitTiming(safeTimings,visitTiming,visitMs);
@@ -516,6 +631,28 @@ export async function runSabyContactFirst({
               report.outcomes.some(x=>!delivered.has(x.key)||x.delivered!==true)||
               (!report.rotate&&!report.stoppedByPolicy&&consecutive<settings.consecutiveErrors&&report.unprocessed?.length))
               throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+            if(ownerRebuild&&report.deferredTasks?.length){
+              if(!Array.isArray(report.deferredTasks)||report.deferredTasks.length!==1||
+                report.rotate!==true||report.recoveryRotation!==true)
+                throw Error("SABY_STAGE12_OWNER_DEFERRED_RESULT");
+              for(const d of report.deferredTasks){
+                if(!byKey.has(d.key)||delivered.has(d.key)||!report.unprocessed?.includes(d.key)||
+                  !ownerDeferredOperations.has(d.operation)||attempted.has(d.key))
+                  throw Error("SABY_STAGE12_OWNER_DEFERRED_RESULT");
+                const prior=state.xlsx_owner_deferrals[d.key]?.count||0,n=(ownerDeferralsThisRun.get(d.key)||0)+1;
+                if(!Number.isSafeInteger(prior+1)||n>maxOwnerDeferrals)
+                  throw Error("SABY_STAGE12_OWNER_DEFERRAL_BUDGET");
+                state.xlsx_owner_deferrals[d.key]={count:prior+1,operation:d.operation};
+                ownerDeferralsThisRun.set(d.key,n);ownerDeferredStreak++;
+                log("SABY_STAGE12_OWNER_QUEUE_DEFERRED",{key:d.key,operation:d.operation,
+                  invocation_deferrals:n,consecutive:ownerDeferredStreak,visit_consumed:false});
+              }
+              await save();
+              // A service-wide failure cannot rotate once per owner.
+              // Stop after the configured bounded consecutive errors.
+              if(ownerDeferredStreak>=settings.consecutiveErrors)return "owner_deferred";
+              return "rotate";
+            }
             if(report.recoveryRotation===true&&report.rotate===true&&!delivered.size)return "rotate";
             if(report.stoppedByPolicy||consecutive>=settings.consecutiveErrors||!delivered.size&&report.unprocessed?.length)throw circuit;
             if(report.rotate)return "rotate";
@@ -552,6 +689,13 @@ export async function runSabyContactFirst({
           await sleep(delayMs,undefined,{signal:signal??undefined});
           sabyAddTiming(state.timing,"delay_ms",performance.now()-start);
         }
+      }
+      // Exhausted transient budgets stay pending. Do not advance to
+      // the next pass or claim the region complete while held tasks
+      // still need this phase. A later invocation can recover them.
+      if(ownerRebuild&&pendingTasks.some(e=>held(e)&&any(needs(e,phase))&&!attempted.has(taskKey(e)))){
+        log("SABY_STAGE12_OWNER_QUEUE_HELD",{phase,held:pendingTasks.filter(e=>held(e)&&any(needs(e,phase))&&!attempted.has(taskKey(e))).length});
+        return "owner_deferred";
       }
       state.phase_index++;
       await save();
@@ -612,6 +756,9 @@ export async function runSabyContactFirst({
       }
       if(sessionOutcome==="xlsx_blocked"){
         xlsxBlocked=true;circuitOpen=true;browserError="";break;
+      }
+      if(sessionOutcome==="owner_deferred"){
+        ownerDeferredPause=true;circuitOpen=true;browserError="";break;
       }
       circuitOpen=false;browserError="";
       if(sessionOutcome!=="rotate")break;

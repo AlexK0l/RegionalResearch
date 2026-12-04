@@ -7,6 +7,8 @@ import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
+import {runSabyStage12OwnerWindow} from "./sabyStage12OwnerWindow.js";
+import {sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "./sabyStage12LocalReplay.js";
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
@@ -41,14 +43,17 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   readSummary=readSabyVehicleSummary,sessionReady=sabyProfileSessionReady,freeMemory=()=>availableMemory(env),
   recoveryAttempted=new Set(),baselineState={}}={}){
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");requireSabyBrowserSession(page,context);};
-  const capacity=String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   const requestedOverlap=String(env.SABY_STAGE12_LOOKUP_OVERLAP??"poll").toLowerCase();
+  // Rebuild branch only. Do not select this mode on production until
+  // the measured acceptance requirements in the design are met.
+  const ownerEngine=requestedOverlap==="owner";
+  const capacity=!ownerEngine&&String(env.SABY_STAGE12_EXPORT_MAX_PENDING??"1")==="2"?2:1;
   // Production acceptance on 2026-12-04 failed: concurrent full-cycle
   // lookup increased interaction times, caused pre-Save fallback and an
   // unknown-key submission. Keep the experimental scheduler isolated;
   // even a previously installed cycle setting cannot activate it here.
   const overlap=capacity===1?
-    requestedOverlap==="cycle"?"poll":["poll","transfer"].includes(requestedOverlap)?requestedOverlap:"off":
+    requestedOverlap==="cycle"?"poll":["poll","transfer","owner"].includes(requestedOverlap)?requestedOverlap:"off":
     "off";
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
@@ -57,6 +62,37 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
+  // This is an inert catalog page, not another mutation-capable export
+  // lane. Only the owner engine can opt in. Never start a lookup during
+  // an outstanding receipt or unsafe session.
+  let catalogPage=null,stopCatalogTracker=null,catalogRetired=false;
+  const catalogEnabled=ownerEngine&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
+  const retireCatalog=async(reason)=>{
+    catalogRetired=true;
+    if(catalogPage){
+      const p=catalogPage;catalogPage=null;
+      stopCatalogTracker?.();stopCatalogTracker=null;
+      await p.close();
+      onEvent({stage:"stage12_catalog_link_retired",reason});
+    }
+  };
+  const catalogResolver=catalogEnabled?{
+    retire:retireCatalog,
+    async getPage(){
+      if(catalogRetired||unsafe||active.size||!store?.canSave())return null;
+      if(await freeMemory()<512*1024*1024){
+        if(catalogPage)await retireCatalog("headroom");
+        return null;
+      }
+      if(!catalogPage){
+        need(context.pages().length===1,"CATALOG_PAGE_LIMIT");
+        catalogPage=await context.newPage();catalogPage.setDefaultTimeout(6000);
+        stopCatalogTracker=trackSabySessionSockets(catalogPage);
+      }
+      requireSabyBrowserSession(catalogPage,context);
+      return catalogPage;
+    }
+  }:null;
   let latestReceiptKey=/^[a-f0-9]{64}$/.test(baselineState.latestReceiptKey||"")?baselineState.latestReceiptKey:null;
   const usableBaseline=w=>stableSabySerialReadyWindow([w,w])&&(!latestReceiptKey||w.some(r=>r.receipt_key===latestReceiptKey));
   let sharedBaseline=usableBaseline(baselineState.window)?structuredClone(baselineState.window):null;
@@ -82,7 +118,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(authenticated){
       store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
         account:settings.login,sweepId});
-      if(store&&(store.canSave()||store.recoverable?.().some(x=>!recoveryAttempted.has(x.ticket.id)))){
+      for(const ack of store?.localAcknowledgments?.()||[])
+        emit("stage12_receipt_ack_recovered",{...ack,new_save:false});
+      if(store&&(store.canSave()||[...(store.recoverable?.()||[]),...(store.unknownRecoverable?.()||[])]
+        .some(x=>!recoveryAttempted.has(x.ticket.id)))){
         // The old persistent-profile cancellation bug is checked on
         // synthetic local files BEFORE any actual Saby Save.
         const probe=await transferPreflight(context,{onDiagnostic:onEvent});
@@ -106,7 +145,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const lookup=async(l,row)=>{
     if(await reusable(l,row)){emit("stage12_lookup_reused",{inn:row.inn});return l.card;}
-    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent});
+    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent,
+      ...(catalogResolver?{catalogResolver}:{})});
     l.evidence=await readEvidence(l.page,l.card,{onEvent});return l.card;
   };
   const getLane=async i=>{
@@ -137,6 +177,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
         }},
         persistReceiptIntent:(t,p)=>store.persistIntent(t,p),persistFastReadyProof:(t,p)=>store.persistProof(t,p),
+        persistReceiptNotice:(t,p)=>store.persistNotice(t,p),persistPendingProof:(t,p)=>store.persistPendingProof(t,p),
         onEvent,openVerifiedCard:row=>lookup(l,row)});
     }
     return l;
@@ -167,6 +208,22 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // is disabled or fails; never silently lose those recovered rows.
     if(error instanceof SabyReview&&error.scope==="company")throw error;
     emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
+    if(prepared?.appliedOwner){
+      const started=performance.now();
+      // The exact receipt was already imported by the local data plane.
+      // Resolve only the remaining fields, without re-parsing or applying
+      // the historical report again. Fresh owner proof remains mandatory.
+      const owner=prepared.appliedOwner,row={inn:task.inn,name:task.row["Организация"]};
+      try{
+        const source=structuredClone(task.row),hint=freshSabyExportSourceRow(row,owner);
+        source.__evidence={...source.__evidence,...hint.__evidence};
+        await pace();const c=await openCard(l.page,row,settings,{sourceRow:source,onEvent});
+        if(!sameSabyExportVerifiedOwner(c.owner,owner))
+          throw new SabyReview("Saby: cached owner changed",{scope:"company",code:"card_changed"});
+        return await collectOnCard(l.page,task.row,settings,mask,c);
+      }finally{emit("stage12_local_gap_supplement",{inn:task.inn,contacts:mask.contacts,financials:mask.financials,
+        fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}
+    }
     if(prepared?.cached){
       const started=performance.now();
       // A cached source is not a new live card proof. Resolve its exact
@@ -208,10 +265,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // no new Save or paid request is issued by recovery.
   try{
     if(transferReady&&store?.recoverable){
-      const candidates=store.recoverable().filter(x=>!recoveryAttempted.has(x.ticket.id));
+      const candidates=[...store.recoverable(),...(store.unknownRecoverable?.()||[])]
+        .filter(x=>!recoveryAttempted.has(x.ticket.id));
       if(candidates.length>2){store.block();emit("stage12_recovery_blocked",{reason:"outstanding_limit"});}
-      else for(const descriptor of candidates){
-        abort();const t=descriptor.ticket;recoveryAttempted.add(t.id);
+      else for(let descriptor of candidates){
+        abort();let t=descriptor.ticket;recoveryAttempted.add(t.id);
         const l=await getLane(0),row={inn:t.owner.inn,name:t.owner.name};
         l.task={key:"recovery:"+t.id,row:freshSabyExportSourceRow(row,{...t.owner,verified:true})};
         l.card=null;l.evidence=null;l.modalAttempted=false;
@@ -220,7 +278,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         catch(e){if(e?.code!=="ENOENT")throw e;store.block();emit("stage12_recovery_blocked",{reason:"original_supplement_missing"});break;}
         try{
           await l.page.bringToFront();
-          const proof=await l.adapter.recoverReady(t,{acknowledged:true});
+          let proof;
+          if(!t.receipt_key){
+            proof=await l.adapter.recoverUnacknowledgedReady(t,descriptor);
+            descriptor=await store.reconcileRecoveredUnknown(descriptor,proof);
+            t=descriptor.ticket;
+            emit("stage12_receipt_ack_recovered",{inn:t.owner.inn,mode:"fresh_history",new_save:false});
+          }else proof=await l.adapter.recoverReady(t,{acknowledged:true});
           const ready=await store.reconcileRecoveredReady(descriptor,proof);
           const d=await l.adapter.download(ready);
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
@@ -246,7 +310,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   }
   if(requestedOverlap==="cycle")emit("stage12_lookup_overlap_rejected",{
     requested:"cycle",effective:overlap,reason:"live_acceptance_failed_20261204"});
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:2,lookup_overlap:overlap});
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
     // Recovery may have left an unsettled history in this tab. The
@@ -254,7 +318,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // touching it; subsequent sessions use cached/card-only work.
     abort();
     if(unsafe)return {outcomes:[],skipped:[],rotate:true,recoveryRotation:true,unprocessed:tasks.map(t=>t.key)};
-    const result=await runSabyStage12RollingWindow({tasks,capacity,...options,
+    const runWindow=ownerEngine?runSabyStage12OwnerWindow:runSabyStage12RollingWindow;
+    const result=await runWindow({tasks,capacity,...options,
       finishWhileLookup:overlap==="transfer",
       preferSpare:()=>settings.reuseCatalogHistory===true&&hasSabyMountedCatalogHint(lanes[1]?.page)&&
         !hasSabyMountedCatalogHint(lanes[0]?.page),
@@ -274,7 +339,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         }
       }:null,
       canUseSpare:async()=>{
-        const allowed=!!store?.canSave()&&await freeMemory()>=512*1024*1024;
+        const allowed=!ownerEngine&&!!store?.canSave()&&await freeMemory()>=512*1024*1024;
         // The rolling scheduler calls this only when lane 1 is free.
         // Return its unused renderer memory if service pressure rises.
         if(!allowed&&lanes[1]&&![...active.values()].some(x=>x.lane===1)){
@@ -288,6 +353,16 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // page, focus switch or card proof is needed to read its bytes.
         const previous=store?.ticketFor(task.inn);
         if(previous?.state==="parsed"){
+          if(ownerEngine){
+            const disposition=sabyLocalReceiptDisposition(task.row,previous);
+            if(disposition==="already_applied"){
+              emit("stage12_local_receipt_reused",{inn:task.inn,new_save:false});
+              return {kind:"card",appliedOwner:{...previous.owner,verified:true},
+                mask:remainingSabyLocalReceiptSections(task.row,task.sections)};
+            }
+            if(disposition!=="local_import")
+              throw new SabyReview("Saby: stored workbook conflict",{scope:"company",code:"card_changed"});
+          }
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
           emit("stage12_export_cache_hit",{inn:task.inn});
           const cached=workbookPlan(task,owner,c.observation,c.ticket);
@@ -429,8 +504,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,
     async close(){
     if(closed)return;closed=true;
-    for(const stop of trackers)stop?.();
-    for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});
-    await store?.close();
+    try{
+      stopCatalogTracker?.();stopCatalogTracker=null;
+      if(catalogPage)await catalogPage.close().catch(()=>{});
+      catalogPage=null;
+      for(const stop of trackers)stop?.();
+      for(const l of lanes.slice(1))if(l)await l.page.close().catch(()=>{});
+    }finally{await store?.close();}
   }};
 }

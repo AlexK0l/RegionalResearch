@@ -5,6 +5,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {createSabyExportQueue} from "./sabyExportQueue.js";
+import {sabyNameMatches} from "./sabyEnrichment.js";
+import {validSabyReceiptNotice,validateSabyDurableReceiptProof,validReadyWindow} from "./sabySerialReceiptProof.js";
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_EXPORT_STORE_"+c);};
@@ -28,6 +30,44 @@ async function atomic(dir,name,value,{replace=false}={}){
   else {await fs.link(tmp,file);await fs.unlink(tmp);}
   await syncDir(dir);
 }
+// The observation is immutable and fsynced BEFORE the atomic parsed
+// ledger transition. Both the writer and the independent local reader
+// use the identical receipt/hash/owner contract.
+async function readParsedObservation(dir,t){
+  need(t.state==="parsed","OBSERVATION_STATE");
+  const x=await read(path.join(dir,"observation-"+t.id+".json")),o=x.observation;
+  need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&x.sha===hash(JSON.stringify(o))&&
+    o.file_sha256===t.file_sha256&&o.identity?.status==="matched_export"&&
+    o.identity.inn===t.owner.inn&&o.identity.kpp===t.owner.kpp&&
+    sabyNameMatches(o.identity.name,t.owner.name),"OBSERVATION_HASH");
+  return {ticket:structuredClone(t),observation:o};
+}
+
+// Read one atomic ledger snapshot without creating directories, acquiring
+// the account lock, or changing any ticket. Only its parsed immutable
+// observations are exposed. A concurrent writer may add a new observation
+// later; the next invocation/recovery reads that new snapshot. Never read
+// a ready/uncertain observation as if it were already a parsed receipt.
+export async function readSabyStage12LocalReceipts({directory,account,sweepId}={}){
+  need(path.isAbsolute(directory||"")&&typeof account==="string"&&account.trim()&&uuid(sweepId),"CONFIG");
+  const root=path.join(directory,hash(account.trim().toLowerCase()));
+  const dir=path.join(root,"sweep-"+sweepId);
+  for(const d of [directory,root,dir]){
+    let stat;try{stat=await fs.lstat(d);}catch(e){if(e?.code==="ENOENT")return null;throw e;}
+    need(stat.isDirectory()&&await fs.realpath(d)===d,"LOCAL_PATH");
+  }
+  const ledger=createSabyExportQueue({snapshot:await read(path.join(dir,"ledger.json")),
+    maxPending:2,persist:async()=>{throw Error("SABY_STAGE12_EXPORT_STORE_READ_ONLY");}}).snapshot();
+  const byInn=new Map(ledger.items.filter(t=>t.state==="parsed"&&!t.file_source).map(t=>[t.owner.inn,t]));
+  return {
+    items:()=>structuredClone(ledger.items),
+    async cached(inn){
+      const t=byInn.get(inn);
+      return t?readParsedObservation(dir,t):null;
+    }
+  };
+}
+
 export async function openSabyStage12ExportStore({directory,account,sweepId}={}){
   need(path.isAbsolute(directory||"")&&typeof account==="string"&&account.trim()&&uuid(sweepId),"CONFIG");
   await fs.mkdir(directory,{recursive:true,mode:0o700});
@@ -85,6 +125,43 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
     }
     const queue=currentQueue;
     const outstandingTicket=r=>r.queue.snapshot().items.find(t=>t.id===r.id);
+    // Inspect the entire account BEFORE restoring a lost acknowledgement:
+    // another unresolved submission or a key already used by any sweep
+    // makes the serial proof ineligible. Intent-only is never enough.
+    const localAcknowledgments=[];
+    let unknownEvidence=null;
+    const optional=async(d,name)=>{
+      try{return await read(path.join(d,name));}
+      catch(e){if(e?.code==="ENOENT")return null;throw e;}
+    };
+    if(initialOutstanding.length===1){
+      const r=initialOutstanding[0],t=outstandingTicket(r);
+      if(!t.receipt_key&&(t.state==="reserved"||t.state==="uncertain"&&t.reason==="submission_uncertain")){
+        const intent=await optional(r.dir,"receipt-intent-"+t.id+".json"),
+          fast=await optional(r.dir,"receipt-fast-ready-"+t.id+".json"),
+          pending=await optional(r.dir,"receipt-pending-"+t.id+".json");
+        if(fast||pending){
+          const proofs=[fast,pending].filter(Boolean),keys=proofs.map(p=>validateSabyDurableReceiptProof(t,intent,p));
+          if(keys.every(k=>k&&k===keys[0])&&!excluded.has(keys[0])){
+            const restored=await r.queue.reconcileUnacknowledgedReceipt(t.id,intent,proofs[0]);
+            excluded.add(restored.receipt_key);
+            localAcknowledgments.push({inn:t.owner.inn,mode:fast?"ready_window":"pending_window"});
+          }
+          // Invalid or competing persisted proof remains blocked.
+        }else{
+          const notice=await optional(r.dir,"receipt-notice-"+t.id+".json");
+          if(validSabyReceiptNotice(t,intent,notice)&&validReadyWindow(intent.before))
+            unknownEvidence={sweepId:r.sweepId,ticket:t,intent,notice};
+        }
+      }
+    }
+    const unknownRef=descriptor=>{
+      const r=initialOutstanding.length===1?initialOutstanding[0]:null,t=r&&outstandingTicket(r);
+      need(!closed&&unknownEvidence&&descriptor?.sweepId===unknownEvidence.sweepId&&
+        descriptor?.ticket?.id===unknownEvidence.ticket.id&&t&&!t.receipt_key&&
+        validSabyReceiptNotice(t,unknownEvidence.intent,unknownEvidence.notice),"UNKNOWN_RECOVERY_REF");
+      return {r,t};
+    };
     const recoveryRef=(descriptor)=>{
       need(!closed&&descriptor?.ticket?.id&&descriptor.sweepId,"RECOVERY_REF");
       const r=initialOutstanding.find(x=>x.sweepId===descriptor.sweepId&&x.id===descriptor.ticket.id),t=r&&outstandingTicket(r);
@@ -103,8 +180,21 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
         return !terminal(t)&&["submitted","ready","uncertain"].includes(t.state)&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")?
           [{sweepId:r.sweepId,ticket:t}]:[];
       }),
+      localAcknowledgments:()=>structuredClone(localAcknowledgments),
+      unknownRecoverable:()=>unknownEvidence?[structuredClone(unknownEvidence)]:[],
+      async reconcileRecoveredUnknown(descriptor,result){
+        const {r,t}=unknownRef(descriptor),{intent,notice}=unknownEvidence,proof=result?.proof;
+        const key=validateSabyDurableReceiptProof(t,intent,proof);
+        need(key&&result.status==="ready"&&result.receipt_key===key&&!excluded.has(key)&&
+          JSON.stringify(proof.notice)===JSON.stringify(notice.notice),"UNKNOWN_RECOVERY_PROOF");
+        // Crash after this fsync can use the same local proof on restart.
+        await atomic(r.dir,"receipt-fast-ready-"+t.id+".json",proof);
+        const restored=await r.queue.reconcileUnacknowledgedReceipt(t.id,intent,proof);
+        excluded.add(key);unknownEvidence=null;
+        return {sweepId:r.sweepId,ticket:restored};
+      },
       async recoverySupplement(descriptor){
-        const {r,t}=recoveryRef(descriptor);
+        const {r,t}=descriptor?.ticket?.receipt_key?recoveryRef(descriptor):unknownRef(descriptor);
         return read(path.join(r.dir,"supplement-"+t.id+".json"));
       },
       async reconcileRecoveredReady(descriptor,proof){
@@ -127,15 +217,14 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       persistSupplement:(t,evidence)=>atomic(dir,"supplement-"+t.id+".json",evidence),
       persistIntent:(t,proof)=>atomic(dir,"receipt-intent-"+t.id+".json",proof),
       persistProof:(t,proof)=>atomic(dir,"receipt-fast-ready-"+t.id+".json",proof),
+      persistNotice:(t,proof)=>atomic(dir,"receipt-notice-"+t.id+".json",proof),
+      persistPendingProof:(t,proof)=>atomic(dir,"receipt-pending-"+t.id+".json",proof),
       persistRejected:(t,diagnostic)=>atomic(dir,"rejected-"+t.id+".json",{id:t.id,inn:t.owner.inn,...diagnostic}),
       persistObservation:(t,o)=>writeObservation(dir,t,o),
       async cached(inn){
         const t=queue.snapshot().items.find(x=>x.owner.inn===inn);
         if(t?.state!=="parsed")return null;
-        const x=await read(path.join(dir,"observation-"+t.id+".json")),o=x.observation;
-        need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&x.sha===hash(JSON.stringify(o))&&o.file_sha256===t.file_sha256&&
-          o.identity?.status==="matched_export"&&o.identity.inn===inn&&o.identity.kpp===t.owner.kpp,"OBSERVATION_HASH");
-        return {ticket:t,observation:o};
+        return readParsedObservation(dir,t);
       }
     };
   }catch(error){await close();throw error;}

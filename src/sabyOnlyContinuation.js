@@ -221,6 +221,8 @@ export async function runSabyOnlyContinuation({
       sabyStats:stats,
       sabyRecoveryText:paused?(stats?.xlsxBlocked?
         "Выгрузки Excel заблокированы: требуется восстановить предыдущий заказ. ":
+        stats?.xlsxOwnerDeferred?
+        "Остались задачи после ограниченных системных восстановлений; попытки компаний сохранены. ":
         stats?.circuitOpen||stats?.browserError?
         "Saby недоступен после ограниченных переподключений. ":
         stats?.deadlineReached?"Достигнут лимит времени Saby. ":

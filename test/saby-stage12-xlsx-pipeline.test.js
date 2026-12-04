@@ -127,7 +127,7 @@ test("local observation durable before parsed transition survives restart withou
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
 
-for(const mode of ["two_slots","cycle"])
+for(const mode of ["two_slots","cycle","owner"])
 test("native session imports real workbook bytes through durable receipts, then reuses parsed files ("+mode+")",async()=>{
   const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-bytes-"))),sweepId=randomUUID();
   const calls=[],pages=[],events=[],sourceTasks=tasks.map((t,i)=>({...t,row:row(i)}));
@@ -148,8 +148,8 @@ test("native session imports real workbook bytes through durable receipts, then 
     return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
   }
   const options={page,context,sweepId,settings:{login:"test",delayMs:0},phoneOwners:new Map(),
-    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:mode==="cycle"?"1":"2",
-      SABY_STAGE12_LOOKUP_OVERLAP:mode==="cycle"?"cycle":"off"},
+    env:{SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_EXPORT_MAX_PENDING:mode==="two_slots"?"2":"1",
+      SABY_STAGE12_LOOKUP_OVERLAP:mode==="two_slots"?"off":mode},
     sessionReady:async()=>true,freeMemory:()=>1024*1024*1024,transferPreflight:async()=>({ok:true}),
     onEvent:e=>events.push(e),
     openCard:async(p,r)=>{
@@ -187,6 +187,13 @@ test("native session imports real workbook bytes through durable receipts, then 
       assert.ok(events.some(x=>x.stage==="stage12_lookup_overlap_rejected"&&x.requested==="cycle"&&x.effective==="poll"));
       assert.ok(events.some(x=>x.stage==="stage12_xlsx_session"&&x.lookup_overlap==="poll"));
       assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
+    }
+    if(mode==="owner"){
+      assert.equal(pages.length,1);
+      assert.equal(events.filter(x=>x.stage==="stage12_cycle_lookup_started").length,0);
+      assert.equal(events.filter(x=>x.stage==="stage12_export_in_flight").length,2);
+      assert.ok(events.filter(x=>x.stage==="stage12_export_in_flight").every(x=>x.active===1));
+      assert.ok(events.some(x=>x.stage==="stage12_xlsx_session"&&x.ui_lanes===1&&x.lookup_overlap==="owner"));
     }
     assert.equal(events.filter(x=>x.stage==="stage12_export_parsed").length,2);
     const before=[...calls];
@@ -290,4 +297,47 @@ test("failed in-session export reset does not consume a card-only visit or any l
     assert.deepEqual(calls,["open:"+ids[0]]);
     assert.equal(events.filter(x=>x.stage==="stage12_export_ui_unresolved").length,1);
   }finally{await session?.close();await fs.rm(directory,{recursive:true,force:true});}
+});
+
+test("owner queue rotates transient failure to the back without consuming its company attempt",async()=>{
+  const result={direct_buyers:ids.map((_,i)=>row(i)),intermediaries:[],leasing:[],statistics:[]},orders=[],saved=[];
+  let fail=true;
+  const out=await runCheckpointedSabyStage12({result,env:{SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_STAGE12_XLSX_PROFILE_MODE:"existing",GIRBO_STAGE_ENABLED:"false"},
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:true,close:async()=>{},
+      collectWindow:async(tasks,{onOutcome,refreshTask})=>{
+        orders.push(tasks.map(t=>t.inn));
+        if(fail){fail=false;return {outcomes:[],skipped:[],unprocessed:tasks.map(t=>t.key),
+          rotate:true,recoveryRotation:true,deferredTasks:[{key:tasks[0].key,operation:"prepare"}]};}
+        const outcomes=[],skipped=[];
+        for(const initial of tasks){const t=refreshTask(initial);if(!t){skipped.push(initial.key);continue;}
+          const i=ids.indexOf(t.inn),r=record(i,t.sections);
+          if(r.contacts.status==="collected")r.contacts.phones=["7495123456"+(7+i)];
+          const x={key:t.key,record:r,elapsed_ms:5};await onOutcome(x,t);
+          outcomes.push({key:t.key,delivered:true,elapsed_ms:5});
+        }
+        return {outcomes,skipped,unprocessed:[],rotate:false,deferredTasks:[]};
+      }}),persistCheckpoint:async(phase,p)=>saved.push(structuredClone(p))});
+  assert.equal(orders[1][0],orders[0][1]);
+  assert.equal(out.stats.fullSweepCompleted,true);assert.equal(out.stats.totalAttempts,2);
+  assert.equal(out.stats.xlsxOwnerPendingDeferrals,0);
+  assert.ok(saved.some(p=>Object.keys(p.saby_pass_state.xlsx_owner_deferrals||{}).length===1&&p.saby_pass_state.attempted.length===0));
+});
+test("owner queue holds exhausted transient recovery separately from attempts and does not finish the pass",async()=>{
+  const result={direct_buyers:[row(0)],intermediaries:[],leasing:[],statistics:[]};
+  let calls=0;
+  const out=await runCheckpointedSabyStage12({result,env:{SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_STAGE12_XLSX_PROFILE_MODE:"existing",GIRBO_STAGE_ENABLED:"false"},
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:true,close:async()=>{},
+      collectWindow:async tasks=>{calls++;return {outcomes:[],skipped:[],unprocessed:tasks.map(t=>t.key),
+        rotate:true,recoveryRotation:true,deferredTasks:[{key:tasks[0].key,operation:"prepare"}]};}}),
+    persistCheckpoint:async()=>{}});
+  assert.equal(calls,2);assert.equal(out.stats.fullSweepCompleted,false);
+  assert.equal(out.stats.xlsxOwnerDeferred,true);assert.equal(out.stats.xlsxOwnerPendingDeferrals,1);
+  assert.equal(out.passState.phase_index,0);assert.deepEqual(out.passState.attempted,[]);
+  assert.equal(out.passState.xlsx_owner_deferrals["full:"+ids[0]].count,2);
 });
