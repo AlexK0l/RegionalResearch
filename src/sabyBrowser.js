@@ -2,9 +2,12 @@
 // single persistent Playwright session, bounded DOM polling, independent
 // contacts/truck recovery, and no Google Sheets or paid OpenAI dependencies.
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium,errors as playwrightErrors } from "playwright";
 import { extractSabyPhoneDetails } from "./phoneExport.js";
-import { readSabyFinancials } from "./sabyFinancials.js";
+import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.js";
+import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
+import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
+import {readSabyExportAtomicSnapshot,readSabyExportAtomicBundle} from "./sabyExportAtomicSnapshot.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -18,16 +21,16 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
-  isUnconfirmedSabyZeroResult} from "./sabySearchState.js";
+  isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
 import {verifySabyCard,sabyCardRoute,safeCardDiagnostic,
   classifySabyCardReviewCode} from "./sabyCard.js";
-import {createSabyInitialDetailGate} from "./sabyInitialDetailGate.js";
-import { authenticateSaby, sabyCredentials } from "./sabyAuth.js";
+import {createSabyInitialDetailGate,recoverSabyStalledInitialDetail} from "./sabyInitialDetailGate.js";
+import { authenticateSaby, sabyCredentials,sabyProfileSessionReady } from "./sabyAuth.js";
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
 import {selectSabyInnCandidate,verifySabyPublicNameFallback,
-  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
+  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair,scanSabyPrivateRegistryOwner} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
   consolidateSabyResultRows} from "./sabySearchRows.js";
 import {auditSearchName} from "./sabyIdentityAudit.js";
@@ -60,7 +63,7 @@ import {
 } from "./sabyPostRouteIdentity.js";
 import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
-import {collectSabyVehicleInventory} from "./sabyVehicleSummary.js";
+import {collectSabyVehicleInventory,readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
 import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisclosure.js";
 
@@ -165,7 +168,7 @@ export function sabyBrowserSettings(env = process.env) {
 let sessionQueue = Promise.resolve();
 // A persistent Chrome/Chromium user data directory cannot be opened by two
 // processes at once. This serializes overlapping regional studies in Node.
-export async function withSabyBrowser(task, {env = process.env, autoLogin = true} = {}) {
+export async function withSabyBrowser(task, {env = process.env, autoLogin = true, acceptDownloads = false, downloadsPath = null} = {}) {
   let release;
   const predecessor = sessionQueue;
   sessionQueue = new Promise(resolve => { release = resolve; });
@@ -174,11 +177,14 @@ export async function withSabyBrowser(task, {env = process.env, autoLogin = true
   try {
     const settings = sabyBrowserSettings(env);
     if(process.env.REGIONALRESEARCH_SHUTDOWN_REQUESTED==="true")throw Error("SERVICE_SHUTDOWN_BROWSER_BLOCKED");
+    if(downloadsPath!==null&&(!path.isAbsolute(downloadsPath)||acceptDownloads!==true||env.SABY_SMOKE_ONLY!=="true"))
+      throw Error("SABY_EXPORT_TRANSFER_DOWNLOAD_PATH_SCOPE");
     context = await chromium.launchPersistentContext(settings.profileDir, {
       ...(process.env.REGIONALRESEARCH_MANAGED_SHUTDOWN==="true"?{handleSIGTERM:false,handleSIGINT:false}:{}),
       ...(settings.channel ? {channel:settings.channel} : {}),
       headless:settings.headless, viewport:{width:1440,height:920},
-      acceptDownloads:false,
+      acceptDownloads:acceptDownloads===true,
+      ...(downloadsPath!==null?{downloadsPath}:{}),
       timeout:30000
     });
     const page = context.pages()[0] || await context.newPage();
@@ -322,7 +328,8 @@ async function openCompany(page, row, settings, timing=null) {
     catalog_history_attempted:0,catalog_history_hit:0,catalog_history_fallback:0,
     scoped_owner_hits:0,public_rejection_reused:0,scoped_empty_hits:0,
     catalog_history_unresolved:0,catalog_mounted_attempted:0,catalog_mounted_hit:0,
-    catalog_mounted_remembered:0,mounted_field_proof_ms:0};
+    catalog_mounted_remembered:0,mounted_field_proof_ms:0,
+    detail_recovery_attempted:0,detail_recovery_committed:0,detail_recovery_ms:0};
   const verifyPublic=createSabyVisitPublicVerifier(undefined,()=>{
     components.public_rejection_reused=1;
   });
@@ -385,7 +392,7 @@ async function openCompany(page, row, settings, timing=null) {
       transport=observeSabySearchTransport(page,inn,{armed:false});
       components.catalog_history_fallback=1;
       components.catalog_history_hit=0;components.catalog_mounted_hit=0;
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       catalog={historyAttempted:true,historyHit:false};
       await measure("catalog_ms",()=>page.goto(BASE,{waitUntil:"commit",timeout:settings.timeoutMs}));
       if(!isListRoute()||!isSabyProfileUrl(page.url()))
@@ -425,7 +432,7 @@ async function openCompany(page, row, settings, timing=null) {
         (await findResultRows(page,inn,{includeInnOnly:true,includeBranches:true})).length>0;
     }catch{}
     if(stale){
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_fallback=1;components.catalog_history_hit=0;
       components.catalog_mounted_hit=0;
       transport?.stop();
@@ -443,7 +450,7 @@ async function openCompany(page, row, settings, timing=null) {
   const submitted=await measure("submit_ms",submitSearch);
   if(!submitted.ok){
     if(catalog.historyHit){
-      noteSabyCatalogColdFallback(page);
+      noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_unresolved=1;
     }
     transport?.stop();
@@ -460,6 +467,12 @@ async function openCompany(page, row, settings, timing=null) {
   console.info("[SABY_SEARCH] "+submitted.method);
   let until=Date.now()+Math.min(18000,settings.timeoutMs);
   let submissionAt=Date.now(),transportRecoveryUsed=false;
+  // Do not abbreviate a search for a company with a trusted saved-card
+  // hint, or any production/legacy search. The experimental defer is a
+  // review result and must still pass the independent matched quality gate.
+  const zeroWatch=publicFallback&&settings.exportSettledZeroDefer===true&&
+    !savedSabyFinanceCardUrl(row)?createSabySettledZeroWatch():null;
+  let nextZeroProbe=0;
   let rows=[],selection="not_found",lastSelected=null,nameRecovered=false;
   async function candidates() {
     // For optional fallback retain branch rows for Node-side
@@ -543,6 +556,27 @@ async function openCompany(page, row, settings, timing=null) {
         }
       }
     }
+    if(zeroWatch){
+      const eligible=selected.reason==="not_found"&&selected.observed===0&&!selected.row&&
+        beforeSearch?.spinnerVisible===true&&beforeSearch.inputExact===false&&
+        transport?.hasIdleCompletedExactInnQuery()===true&&isListRoute();
+      if(!eligible)zeroWatch.reset();
+      else if(Date.now()-submissionAt>=7000&&Date.now()>=nextZeroProbe){
+        nextZeroProbe=Date.now()+650;
+        const state=await readSabySearchState(page,inn).catch(()=>null);
+        const at=Date.now();
+        if(zeroWatch.observe({at,elapsedMs:at-submissionAt,before:beforeSearch,state,
+          selection:selected,settled:transport?.hasIdleCompletedExactInnQuery()===true,
+          traffic:transport?.summary(),onListRoute:isListRoute()})){
+          // Keep the existing final two DOM samples + exact-candidate
+          // re-scan below. Do not mark the company empty or change the
+          // legal identity checks, submit again, or suppress service errors.
+          console.info("[SABY_SEARCH_SETTLED_ZERO] "+JSON.stringify({
+            status:"early_review_only",elapsed_ms:at-submissionAt}));
+          break;
+        }
+      }
+    }
     if(publicFallback&&shouldRecoverSilentSabySearch({
       route:sabyCardRoute(page.url()),reason:selected.reason,
       observed:Number(selected.observed||0),
@@ -558,7 +592,7 @@ async function openCompany(page, row, settings, timing=null) {
       // and re-submit is permitted; never repeat a dispatched query.
       transportRecoveryUsed=true;
       if(catalog.historyHit){
-        noteSabyCatalogColdFallback(page);
+        noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
         components.catalog_history_hit=0;components.catalog_history_fallback=1;
         components.catalog_mounted_hit=0;
       }
@@ -586,6 +620,7 @@ async function openCompany(page, row, settings, timing=null) {
             {code:"search_input_failed"});
         console.info("[SABY_SEARCH] "+second.method+"_after_hydration_recovery");
         submissionAt=Date.now();
+        zeroWatch?.reset();nextZeroProbe=0;
         until=submissionAt+Math.min(18000,settings.timeoutMs);
         lastSelected=null;
         selection="not_found";
@@ -668,7 +703,7 @@ async function openCompany(page, row, settings, timing=null) {
     // Do not repeat a dispatched query. A proven idle mounted list is
     // not a navigation failure merely because the company is unresolved.
     if(catalog.historyHit){
-      if(!remembered)noteSabyCatalogColdFallback(page);
+      if(!remembered)noteSabyCatalogColdFallback(page,{mounted:catalog.mountedReuse===true});
       components.catalog_history_unresolved=1;
     }
     if(publicFallback){
@@ -764,13 +799,30 @@ async function openCompany(page, row, settings, timing=null) {
   await page.mouse.click(r.x+Math.min(120,r.w*.25),r.y+Math.min(20,r.h*.25));
   if(timing)timing.search_ms=Math.round(performance.now()-searchStarted);
   const startCard=Date.now();
-  const cardUntil=startCard+Math.min(18000,settings.timeoutMs);
+  let cardUntil=startCard+Math.min(18000,settings.timeoutMs);
+  let detailRecoveryTried=false;
   let last={ok:false,reason:"not_detail_page",detail:{route:"list"}};
   let reClicked=false;
   let publicFallbackAttempted=false;
   let publicFallbackFailureReason="";
   let publicFallbackRejection=null;
-  while(Date.now()<cardUntil) {
+  while(true) {
+    if(Date.now()>=cardUntil){
+      if(settings.exportDetailRecovery!==true||detailRecoveryTried||!initialGate.pending||initialGate.blocked)break;
+      detailRecoveryTried=true;
+      const recovered=await measure("detail_recovery_ms",()=>recoverSabyStalledInitialDetail(page,initialGate,{
+        timeoutMs:Math.min(5000,settings.timeoutMs),
+        onEvent:info=>{
+          components.detail_recovery_attempted=1;
+          console.info("[SABY_DETAIL_RECOVERY] "+JSON.stringify(info));
+        }
+      }));
+      if(!recovered)break;
+      components.detail_recovery_committed=1;
+      // Preserve the original gate; a direct route is NOT owner proof.
+      // No new search or click during this bounded recovery window.
+      cardUntil=Date.now()+Math.min(12000,settings.timeoutMs);
+    }
     try {
       components.card_scans++;
       const outcome=await measure("card_scan_ms",()=>initialGate.read(page,inn,name,{
@@ -903,6 +955,215 @@ async function openCompany(page, row, settings, timing=null) {
 
 // Same bounded ancestor rule as the legacy locator loop, but one
 // synchronous DOM read instead of up to six Playwright round trips.
+// Explicitly experimental entry point, unused by collectSabyCompany and
+// Stage12. Reuse the production resolver rather than a new search path.
+// The export requires a stronger, independently observed KPP as well.
+// Reset only the known first-party catalog, before any export reservation.
+// A navigation/authorization failure cannot permit the next Save.
+export async function resetSabyExportCardUi(page,settings=sabyBrowserSettings()){
+  if(!isSabyProfileUrl(page.url())||page.isClosed())return false;
+  forgetSabyCatalogOrigin(page);
+  await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:Math.min(15000,settings.timeoutMs)});
+  const until=Date.now()+Math.min(8000,settings.timeoutMs);
+  do{
+    if(!isSabyProfileUrl(page.url())||sabyCardRoute(page.url())!=="list")return false;
+    if(await sabyProfileSessionReady(page))return true;
+    await delay(350);
+  }while(Date.now()<until);
+  return false;
+}
+export async function openSabyExportCard(page,row,settings=sabyBrowserSettings(),{sourceRow=null,onEvent=()=>{}}={}){
+  const inn=sabyInn(row?.inn),name=String(row?.name||"").trim();
+  if(inn.length!==10||!name)throw Error("SABY_EXPORT_OWNER_INPUT");
+  const sourceMatches=sourceRow&&sabyInn(sourceRow["ИНН"])===inn&&sabyNameMatches(name,sourceRow["Организация"]);
+  const source=sourceMatches?sourceRow:{"ИНН":inn,"Организация":name};
+  let usedHint=false,opened=null;
+  if(sourceMatches&&savedSabyFinanceCardUrl(source)){
+    const start=performance.now();
+    opened=await openSavedSabyFinanceCard(page,source,settings);
+    usedHint=Boolean(opened);
+    onEvent({stage:"export_saved_card",hit:usedHint,elapsed_ms:Math.round(performance.now()-start)});
+  }
+  if(!opened){
+    const start=performance.now();
+    opened=await openCompany(page,source,settings);
+    onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
+  }
+  const priorKpps=sourceMatches?[
+    sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
+    sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
+  ].filter(k=>/^\d{9}$/.test(k||"")):[];
+  const bound=await bindSabyExportCard(page,opened,{inn,name,priorKpps,onEvent});
+  if(bound)return bound;
+  if(usedHint){
+    // A cold search can resolve stale navigation, but must never erase
+    // a known same-INN branch/KPP conflict from the original source row.
+    const start=performance.now();
+    const fresh=await openCompany(page,source,settings);
+    onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
+    const checked=await bindSabyExportCard(page,fresh,{inn,name,priorKpps,onEvent});
+    if(checked)return checked;
+  }
+  throw Error("SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED");
+}
+
+// Strict positive owner binding of the already opened card. No second
+// navigation, no copying a KPP from the checkpoint or expected ticket.
+async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=>{}}){
+  const url=opened.verifiedRoute,safe=safeSabyNavigationUrl(url);
+  const lost=reason=>{onEvent({stage:"export_owner_proof_missing",reason});return null;};
+  if(!safe||opened.identity?.verified!==true||opened.identity.inn!==inn||
+    !sabyNameMatches(name,opened.identity.name)||page.url()!==url){
+    return lost("initial_owner_or_route_mismatch");
+  }
+  const root=page.locator('[data-qa="contractorCard-dialog-Stack"]').filter({visible:true});
+  // The markup verifier binds the exact own INN/name and not a related
+  // company. Extract only a bounded labelled requisite pair in this root.
+  const read=async()=>{
+    if(page.url()!==url)return lost("route_changed");
+    // A single positively matched scoped snapshot replaces the separate
+    // root lookup, broad identity read and innerText round trips.
+    // Unknown layouts/absent KPP keep the existing strict fallback.
+    const atomic=await readSabyExportAtomicSnapshot(page,{route:url,inn,name,identity:opened.identity});
+    if(page.url()!==url)return lost("route_changed");
+    if(atomic)return atomic.owner;
+    if(await root.count()!==1)return lost("content_root_not_unique");
+    const assessment=await verifySabyCard(page,inn,name,{markupFirst:true});
+    if(page.url()!==url)return lost("route_changed");
+    if(!assessment.ok||assessment.proof!=="scoped_markup"){
+      // openCompany may already have established a strict independent
+      // full/short-name bridge. Re-read the unique exact own markup row
+      // and current private title, then demand the same labelled KPP.
+      // No new public query, fuzzy matching, or historical KPP copy.
+      const identity=opened.identity;
+      if(!["registered_public_requisites","registered_independent_private_requisites"].includes(identity?.verification))
+        return lost("scoped_identity_missing");
+      const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+      if(page.url()!==url)return lost("route_changed");
+      if(!scoped)return lost("registered_alias_scope_missing");
+      const pair=recoverSabyDetailRequisitePair(scoped.text,inn);
+      if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:scoped.title,pair}))
+        return lost("registered_alias_recheck_failed");
+      return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString()};
+    }
+    const text=await root.innerText({timeout:3000});
+    if(text.length>135000)return lost("content_bound_exceeded");
+    const pair=recoverSabyDetailRequisitePair(text,inn);
+    // When the existing registered-identity path independently verified
+    // KPP, allow it only if the current scoped markup still matches and
+    // the local pair extractor did not report contradictory evidence.
+    const accepted=String(opened.identity.kpp||"");
+    const kpp=pair.kpp||(pair.reason==="no_scoped_inn_kpp"&&/^\d{9}$/.test(accepted)?accepted:"");
+    if(page.url()!==url)return lost("route_changed");
+    if(!/^\d{9}$/.test(kpp)){
+      const reason=new Set(["inn_conflict","kpp_ambiguous","multiple_requisites","audit_inn_conflict",
+        "audit_kpp_ambiguous","audit_section_ambiguous"]).has(pair.reason)?pair.reason:"scoped_kpp_missing";
+      return lost(reason);
+    }
+    if(accepted&&kpp!==accepted)return lost("kpp_conflict");
+    return {inn,kpp,name:assessment.verifiedName,source_url:safe,verified:true,verified_at:new Date().toISOString()};
+  };
+  // A scoped root can remount between count() and innerText(). Retry
+  // only its initial read, never a click or an unverified card route.
+  const owner=await readSabyExportInitialOwner({route:url,currentRoute:()=>page.url(),read,
+    isTimeout:error=>error instanceof playwrightErrors.TimeoutError,wait:delay,onEvent});
+  if(!owner)return null;
+  if(priorKpps.some(k=>k!==owner.kpp))return lost("prior_kpp_conflict");
+  return {owner,root,openedIdentity:structuredClone(opened.identity),
+    readPassiveBundle:options=>readSabyExportAtomicBundle(page,{owner,identity:opened.identity,...options}),
+    readVisibleFinance:()=>readSabyExportAtomicSnapshot(page,{route:url,inn,name,identity:opened.identity,
+      expectedOwner:owner,finance:true}),
+    verifyOwner:async()=>{
+    const current=await read().catch(()=>null);
+    return Boolean(current&&current.inn===owner.inn&&current.kpp===owner.kpp&&
+      current.source_url===owner.source_url&&sabyNameMatches(owner.name,current.name));
+  }};
+}
+
+// Pilot-only supplement on the SAME freshly verified card, before the
+// export. An observed independent category total may reconcile the XLSX;
+// the annual finance reader supplies a fiscal year and exact rubles.
+// No old fleet drawer expansion, extra exported sections or new search.
+export async function readSabyExportFirstEvidence(page,card,{onEvent=()=>{},
+  readFleet=readSabyExportFleetIndex,readFinance=readSabyFinancials,wait=delay}={}){
+  const route=page.url(),started=performance.now();
+  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait,onEvent});
+  if(typeof card.readPassiveBundle==="function"){
+    let atomic=null;
+    try{atomic=await card.readPassiveBundle({onEvent});}catch{/* use original strict reads */}
+    if(page.url()!==route)throw Error("SABY_EXPORT_OWNER_CHANGED");
+    if(atomic){
+      // The bundle has a fresh positive INN/name/KPP proof in each
+      // DOM observation. Still re-verify the owner before preparation.
+      await guard("export_first_before_save");
+      onEvent({stage:"export_first_passive",index_count:atomic.index?.count??null,
+        navigation_total:atomic.navigation_total,annual_revenue:atomic.financials?.revenue_rub!=null,
+        employees:atomic.financials?.employees!=null,atomic:true,
+        elapsed_ms:Math.round(performance.now()-started)});
+      return {owner:structuredClone(card.owner),...atomic,
+        observed_at:new Date().toISOString(),mode:"export_first_passive"};
+    }
+    onEvent({stage:"export_atomic_passive_fallback"});
+  }
+  await guard("export_first_before_passive");
+  // Only passive reads. Do not mount finance, open fleet, scroll, or
+  // repeat a full-card collector before the spreadsheet is obtained.
+  let index=null,navigation_total=null,financials=null;
+  try{
+    const observed=await readFleet(page,{route,verifyOwner:card.verifyOwner,onEvent});
+    index=observed.index;navigation_total=observed.navigation_total;
+    financials=validSabyFinancialEvidence(await readFinance(page,{
+      visibleOnly:true,sameCard:()=>page.url()===route
+    }));
+  }catch{
+    // Optional evidence is expendable, never owner proof. The final
+    // guard MUST still verify the exact same card before submission.
+    index=null;navigation_total=null;financials=null;
+  }
+  await guard("export_first_before_save");
+  onEvent({stage:"export_first_passive",index_count:index?.count??null,navigation_total,
+    annual_revenue:financials?.revenue_rub!=null,employees:financials?.employees!=null,
+    elapsed_ms:Math.round(performance.now()-started)});
+  return {owner:structuredClone(card.owner),index,navigation_total,financials,
+    observed_at:new Date().toISOString(),mode:"export_first_passive"};
+}
+
+export async function readSabyExportCardEvidence(page,card,{onEvent=()=>{},visibleOnly=false}={}){
+  const route=page.url(),same=()=>page.url()===route;
+  const guard=phase=>requireSabyExportOwnerProof({card,currentRoute:()=>page.url(),route,phase,wait:delay,onEvent});
+  await guard("before_index");
+  const start=performance.now();
+  // One early passive scan, not three identical waits on an unmounted
+  // widget. The existing summary validator independently reconciles
+  // the exact visible navigation total and categories.
+  const s=await readSabyVehicleSummary(page,route,{onDiagnostic:d=>onEvent({stage:"export_live_index_diagnostic",attempt:1,...d})});
+  await guard("after_index");
+  let index=s?{count:s.count,categories:s.groups.map(g=>({category:g.category,count:g.count}))}:null;
+  let navigation_total=index?.count??null;
+  onEvent({stage:"export_live_index",status:index?"observed":"unknown",
+    count:index?.count??null,elapsed_ms:Math.round(performance.now()-start)});
+  const financeStart=performance.now();
+  let financials=null;
+  try{financials=validSabyFinancialEvidence(await readSabyFinancials(page,{sameCard:same,visibleOnly}));}
+  catch{/* Missing is not zero. Recheck ownership before export. */}
+  await guard("after_finance");
+  onEvent({stage:"export_live_finance",revenue_verified:financials?.revenue_rub!=null,
+    employees_verified:financials?.employees!=null,mode:visibleOnly?"visible_only_recovery":"full",
+    elapsed_ms:Math.round(performance.now()-financeStart)});
+  if(!index){
+    // Finance has completed and exact ownership is still positively
+    // verified. The optional fleet supplement is now PASSIVE ONLY.
+    // 087267e proved additional heading scrolling can change the route;
+    // never trade a valid card/export for that optional UI operation.
+    const passive=await readSabyExportFleetIndex(page,{route,
+      verifyOwner:async()=>{await guard("fleet_index_passive");return true;},onEvent});
+    index=passive.index;navigation_total=passive.navigation_total;
+  }
+  await guard("before_export_evidence");
+  return {owner:structuredClone(card.owner),index,navigation_total,financials,observed_at:new Date().toISOString(),
+    mode:visibleOnly?"visible_only_recovery":"full"};
+}
+
 export function readSabyContactAncestorText(heading){
   let node=heading,text="";
   for(let i=0;i<6;i++){
@@ -1643,7 +1904,7 @@ export function quickSabyFleetFromPreview(preview,originalUrl,currentUrl){
   const verified=verifiedTrucks({trucks:{status:"verified",count:preview.count,vehicles:preview.rows}});
   return verified?{status:"verified",...verified}:{status:"missing"};
 }
-async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
+async function collectSabyCompanyAttempt(page, row, settings, sections=null,openedOverride=null) {
   const optimized=sections?.optimized===true,quick=optimized&&sections.quickDetails===true;
   const combined=optimized&&!quick&&sections.combinedDetails===true;
   const fullCard=combined&&sections.fullCard===true;
@@ -1654,9 +1915,9 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     const start=performance.now();
     try{return await fn();}finally{timing[key]=(timing[key]||0)+Math.round(performance.now()-start);}
   };
-  let opened;
+  let opened=openedOverride;
   try{
-    if(sections){
+    if(!opened&&sections){
       const hint=savedSabyFinanceCardUrl(row);
       if(hint){
         opened=await timed("saved_card_ms",()=>openSavedSabyFinanceCard(page,row,settings));
@@ -1676,6 +1937,26 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     // search or identity verification must also contribute to diagnostics.
     if(error&&typeof error==="object")error.sabyTiming={...timing};
     throw error;
+  }
+  // Opt-in only for the experimental Excel/card handoff. 187's
+  // production collector intentionally remains unchanged by default.
+  let repairOwner=null;
+  if(sections?.strictRepairOwner){
+    const inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
+    const expected=sections.strictRepairOwner===true?null:sections.strictRepairOwner;
+    const priorKpps=[
+      row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:null,
+      row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:null,
+      expected?.kpp
+    ].filter(k=>/^\d{9}$/.test(k||""));
+    const bound=await timed("repair_owner_ms",()=>bindSabyExportCard(page,opened,{inn,name,priorKpps}));
+    if(!bound||expected&&(expected.inn!==bound.owner.inn||
+      !sabyNameMatches(expected.name,bound.owner.name)||expected.kpp!==bound.owner.kpp||
+      !compareSabyVerifiedFleetDetail(expected.source_url,bound.owner.source_url).ok))
+      throw new SabyReview("Saby: repair owner proof unavailable",{scope:"company",code:"card_changed"});
+    repairOwner=bound.owner;
+    opened={...opened,identity:{...opened.identity,kpp:repairOwner.kpp}};
+    console.info("[SABY_GAP_OWNER_PROOF] "+JSON.stringify({verified:true,basis:"fresh_scoped_owner"}));
   }
   const {identity,verifiedRoute}=opened;
   const sameCard=()=>page.url()===verifiedRoute&&sabyCardRoute(verifiedRoute)==="detail"||
@@ -1705,6 +1986,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     }
   }
   const ready=async(requested)=>{
+    if(sections?.visibleContactsOnly===true&&requested?.contacts&&!requested.financials&&!requested.trucks)return;
     if(markup&&sameCard()&&(
       requested?.contacts&&markup.contacts||
       requested?.financials&&markup.financials||
@@ -1734,6 +2016,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   // A fleet-only full visit waits after closing any contact overlay.
   if(!sharedReadiness||sections.contacts||sections.financials)await ready(firstReady);
   const result={identity,source:"SABY",source_url:optimized?verifiedRoute:page.url(),
+    ...(repairOwner?{repair_owner_proof:structuredClone(repairOwner)}:{}),
     // Navigation-only hint captured immediately after identity proof,
     // before any section/widget changes the route. Its strict URL
     // allowlist and fresh ownership verification remain mandatory.
@@ -1754,7 +2037,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   const contactRead=()=>read("contacts",async()=>{
     // Preserve the original non-disclosure path, including the direct
     // ownContacts fallback. Only a source-proven "Еще" opts into recovery.
-    if(!fullCard||!markup?.moreContacts||!sameCard()){
+    if(sections?.visibleContactsOnly===true||!fullCard||!markup?.moreContacts||!sameCard()){
       if(markup?.contacts){
         timing.markup_contacts_hits=1;
         return markup.contacts;
@@ -1792,7 +2075,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     }
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
-      needsRevenue:!optimized||sabyFinancialGaps(row).revenue
+      needsRevenue:sections?.freshFinancialFields?
+        sections.freshFinancialFields.revenue:!optimized||sabyFinancialGaps(row).revenue
     });
   });
   // New production contact visits read contacts FIRST, then only visible
@@ -1808,7 +2092,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   if(fullCard&&sections.contacts&&settings.markupFastPath!==false&&sameCard()&&!markup?.contacts){
     try{
       const refreshed=await timed("markup_ms",()=>readSabyMarkupSnapshot(page,{
-        row,identity,originalUrl:verifiedRoute,sections:{contacts:true},allVehicles:false
+        row,identity,originalUrl:verifiedRoute,sections:{contacts:true,freshContactFields:sections.freshContactFields},allVehicles:false
       }));
       timing.markup_scans=(timing.markup_scans||0)+1;
       if(refreshed){
@@ -1819,6 +2103,36 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
     }catch{/* Preserve the existing fallback read. */}
   }
   if(optimized&&sections.contacts)await contactRead();
+  if(repairOwner&&sections?.freshContactFields&&contactPanelRestored&&sameCard()){
+    const needs=sections.freshContactFields;
+    const missing=()=>needs.phones&&!result.contacts?.phones?.length||needs.emails&&!result.contacts?.emails?.length;
+    if(missing()){
+      const before=result.contacts;
+      const began=performance.now();
+      let extra=null,attempts=0;
+      // Do not change the route or repeat an overlay disclosure. Wait
+      // for at most two scoped reads of the ordinary own-contact widget.
+      for(const ms of [350,500]){
+        if(!sameCard())break;
+        await delay(ms);attempts++;
+        if(!sameCard())break;
+        const next=await readSabyMarkupSnapshot(page,{row,identity,originalUrl:verifiedRoute,
+          sections:{contacts:true,freshContactFields:needs},allVehicles:false}).catch(()=>null);
+        if(next?.contacts?.status==="collected"&&sameCard()){extra=next.contacts;break;}
+      }
+      if(extra&&sameCard()){
+        const phones=[...new Set([...(before?.phones||[]),...extra.phones])],
+          emails=[...new Set([...(before?.emails||[]),...extra.emails])];
+        result.contacts={status:"collected",phones,emails,
+          phone_details:[...(before?.phone_details||[]),...(extra.phone_details||[])]};
+      }
+      timing.contacts_ms=(timing.contacts_ms||0)+Math.round(performance.now()-began);
+      console.info("[SABY_EXPORT_CONTACT_RECHECK] "+JSON.stringify({
+        inn:identity.inn,attempts,found:!!extra,phones:result.contacts?.phones?.length||0,
+        emails:result.contacts?.emails?.length||0
+      }));
+    }
+  }
   if(!contactPanelRestored){
     // Nov 30 regression: 110 vehicles and revenue were skipped when
     // Escape did not restore the owned card. Keep only the pre-disclosure
@@ -1921,9 +2235,29 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       const verifiedCategories=new Set(priorPartial?.groups.map(g=>g.category)||[]);
       const retryPriorityCategories=priorPartial?.categories
         .filter(g=>!verifiedCategories.has(g.category)).map(g=>g.category)||[];
+      const readScopedFleetOwner=async()=>{
+        const current=page.url();
+        if(!repairOwner||!sameCard()||!safeSabyNavigationUrl(current))return null;
+        const checked=await bindSabyExportCard(page,{identity,verifiedRoute:current},{
+          inn:identity.inn,name:identity.name,priorKpps:[repairOwner.kpp],
+          onEvent:d=>console.info("[SABY_FLEET_EXPORT_OWNER] "+JSON.stringify({inn:identity.inn,...d}))});
+        return checked&&sameCard()&&page.url()===current?checked.owner:null;
+      };
       const collectAll=async(pollAfterHeading=false)=>{
         const all=await collectSabyVehicleInventory(page,{originalUrl:verifiedRoute,wait:delay,pollAfterHeading,
           openNavigation:pollAfterHeading,retryPriorityCategories,
+          // Both experimental paths rebind the actual current same-card
+          // owner. No navigation or inferred KPP is introduced here.
+          ...(repairOwner&&typeof sections?.reconcileExportSummary==="function"?{
+            reconcileExportSummary:summary=>sections.reconcileExportSummary(summary,readScopedFleetOwner)
+          }:{}),
+          ...(repairOwner&&typeof sections?.reconcileExportCategories==="function"?{
+            reconcileExportCategories:summary=>sections.reconcileExportCategories(summary,readScopedFleetOwner)
+          }:{}),
+          ...(repairOwner&&typeof sections?.reconcileOperatorCategories==="function"?{
+            reconcileOperatorCategories:summary=>sections.reconcileOperatorCategories(summary,readScopedFleetOwner),
+            operatorProofRequired:sections.operatorProofRequired===true
+          }:{}),
           headerNavigationRecovery:fullCard&&settings.sharedFleetHydration!==false,
           // Opt out without changing any cursor or verified data.
           sharedCategoryHydration:fullCard&&settings.sharedFleetHydration!==false,
@@ -1935,6 +2269,10 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
         });
         if(!sameCard())throw new SabyReview("Saby card changed",{scope:"company",code:"card_changed"});
         if(all.navigationAttempted)fleetProgress.category_navigation_attempted=true;
+        if(all.exportIndexProof)result.export_index_proof=all.exportIndexProof;
+        if(all.exportCategoryProof)result.export_category_proof=all.exportCategoryProof;
+        if(all.operatorCategoryProof)result.operator_category_proof=all.operatorCategoryProof;
+        if(all.fleet)delete result.export_category_proof;
         if(all.fleet)result.vehicle_fleet=all.fleet;
         if(all.partial)result.vehicle_fleet_partial=all.partial;
         if(all.trucks)result.trucks=all.trucks;
@@ -1951,7 +2289,9 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
       // useful but is not a verified complete fleet or a verified zero.
       // An already attempted/encountered all-category drawer must not
       // trigger another independent truck-only opener in the same visit.
-      const handled=all=>all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
+      const handled=all=>all.exportIndexProof||all.fleet||all.drawerOpened||all.drawerAttempted||all.drawerEncountered||all.trucks||
+        all.exportCategoryProof?.selected_categories.includes("Грузовые")||
+        all.operatorCategoryProof?.selected_categories.includes("Грузовые")||all.operatorProofUnavailable||
         all.partial&&!all.partial.categories.some(g=>g.category==="Грузовые");
       let afterHeading=null;
       if(allVehicles){
@@ -1959,7 +2299,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
         if(handled(all))return;
         if(all.status==="missing")afterHeading=async()=>{
           const recovered=await collectAll(true);
-          return handled(recovered)?(recovered.trucks||{status:"missing"}):null;
+          return handled(recovered)?(recovered.trucks||{status:"missing"}):
+            sections?.operatorProofRequired===true?{status:"review"}:null;
         };
       }
       const trucks=afterHeading?
@@ -2000,13 +2341,13 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null) {
   }
   // The private DOM diagnostic is intentionally still smoke-only; the
   // production rollout records review/deferred statuses but no raw DOM.
-  if(settings.publicIdentityFallback===true &&
+  if(settings.publicIdentityFallback===true &&!result.export_index_proof&&
      result.trucks.status!=="verified"&&result.vehicle_fleet?.status!=="verified") {
     const evidence=await observeSabyFleetDOM(page);
     console.warn("[SABY_FLEET_DIAG] "+JSON.stringify(
       safeSabyFleetFailure(fleetProgress,evidence)));
   }
-  if(result.contacts.status==="missing" && result.trucks.status==="missing"&&result.vehicle_fleet?.status!=="verified") {
+  if(!result.export_index_proof&&result.contacts.status==="missing" && result.trucks.status==="missing"&&result.vehicle_fleet?.status!=="verified") {
     console.warn("[SABY_SECTION_DIAG] "+JSON.stringify(
       await safeSabySectionDiagnostic(page)));
   }
@@ -2121,6 +2462,21 @@ export async function collectSabyFinancialsOnly(page, row, settings = sabyBrowse
 // warranting a second full visit. The stage owns bounded gap recovery.
 export async function collectSabySections(page,row,settings,sections){
   return collectSabyCompanyAttempt(page,row,settings,sections);
+}
+
+// Experimental single-visit handoff. No new search or navigation is
+// permitted to get to the initial card. The normal collector may still
+// perform its original guarded disclosure/fleet restoration if needed.
+export async function collectSabySectionsOnExportCard(page,row,settings,sections,card){
+  const owner=card?.owner,inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim();
+  if(owner?.verified!==true||owner.inn!==inn||!sabyNameMatches(name,owner.name)||
+    !/^\d{9}$/.test(owner.kpp||"")||!safeSabyNavigationUrl(owner.source_url)||
+    page.url()!==owner.source_url||typeof card.verifyOwner!=="function"||
+    await card.verifyOwner()!==true||page.url()!==owner.source_url)
+    throw new SabyReview("Saby: same visit proof unavailable",{scope:"company",code:"card_changed"});
+  return collectSabyCompanyAttempt(page,row,settings,{...sections,strictRepairOwner:owner},{
+    identity:{...(card.openedIdentity||{}),inn,name:owner.name,kpp:owner.kpp,verified:true},verifiedRoute:owner.source_url
+  });
 }
 
 export async function collectSabyCompany(page, row, settings = sabyBrowserSettings()) {

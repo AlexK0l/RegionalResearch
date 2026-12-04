@@ -12,12 +12,14 @@ import {classifyStage13UnknownModels} from "./priorityStage13AI.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
 import {sabyFleetTreeProductionEnabled} from "./sabyBrowser.js";
 import {runCheckpointedSabyStage12} from "./sabyCheckpointIntegration.js";
+import {startSabyStage12Timer} from "./sabyStageTiming.js";
 import {runSabyOnlyWithRecovery} from "./sabyOnlyRecovery.js";
 import {sabyEligibleRows,sabyInn,sabyStoredSectionCoverage,sabyWorkGaps,sabyHasWork} from "./sabyEnrichment.js";
 import {sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
   sabyVehicleCategoryScope,SABY_ALL_VEHICLE_CATEGORIES} from "./sabyVisitPolicy.js";
 import {contactPhoneCoverage} from "./publicContactEnrichment.js";
 import {sabyPassFinished} from "./sabyPassCursor.js";
+import {repairSabyRyazanInterruptedCursor} from "./sabyRyazanInterruptedCursor.js";
 
 // Older completed regional studies may predate Stage12 entirely. Derive a
 // bounded Saby work plan strictly from their existing, finalized commercial
@@ -165,8 +167,10 @@ export async function runSabyOnlyContinuation({
   // Reset a finished cursor for an explicitly requested NEW sweep before
   // the first durable safe point. A memory pause there must not accidentally
   // resurrect the already exhausted parent sweep.
-  const savedPass=source.saby_pass_state;
+  const repairedPass=contactFirst?repairSabyRyazanInterruptedCursor(source,sourceJobId):null;
+  const savedPass=repairedPass||source.saby_pass_state;
   const contactPassState=validSabyPassCursor(savedPass)&&(memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
+  if(repairedPass)console.info("[SABY_CLOSED_BROWSER_CURSOR_REPAIRED] "+JSON.stringify(repairedPass.closed_browser_repair));
   const startedAt=Date.now();
   const rootJobId=String(source.saby_continuation_root_job_id||sourceJobId);
   let snapshot={
@@ -194,6 +198,7 @@ export async function runSabyOnlyContinuation({
   const stageStatuses=STEPS.map((name,i)=>({
     step:i+1,name,
     status:i===11?"running":i===12?"waiting":"done",
+    ...(i===11?{startedAt,durationLabel:"текущий запуск"}:{}),
     detail:i===11?"Saby из SQLite · без OpenAI":i===12?"Ожидает Saby":"из сохранённого исследования"
   }));
   const report=async (stats,finished=false,paused=false)=>{
@@ -214,7 +219,9 @@ export async function runSabyOnlyContinuation({
       sabyCurrent:Number(stats?.processed||0),
       sabyTotal:Number(stats?.scheduled||0),
       sabyStats:stats,
-      sabyRecoveryText:paused?(stats?.circuitOpen||stats?.browserError?
+      sabyRecoveryText:paused?(stats?.xlsxBlocked?
+        "Выгрузки Excel заблокированы: требуется восстановить предыдущий заказ. ":
+        stats?.circuitOpen||stats?.browserError?
         "Saby недоступен после ограниченных переподключений. ":
         stats?.deadlineReached?"Достигнут лимит времени Saby. ":
         "Осталась необработанная часть очереди Saby. ")+
@@ -231,7 +238,8 @@ export async function runSabyOnlyContinuation({
     final_result:result,
     saby_completed_inns:source.saby_completed_inns,
     saby_deferred_inns:source.saby_deferred_inns,
-    saby_attempted_inns:source.saby_attempted_inns||[],
+    saby_attempted_inns:repairedPass?(source.saby_attempted_inns||[]).filter(inn=>!repairedPass.closed_browser_repair.keys.includes("full:"+inn)):
+      source.saby_attempted_inns||[],
     ...(contactFirst?{saby_pass_state:contactPassState}:{})
   },true);
   await report({processed:0,scheduled:checked.pending});
@@ -248,12 +256,13 @@ export async function runSabyOnlyContinuation({
     return ()=>{};
   }:undefined;
   let outcome;
+  const stage12Timer=startSabyStage12Timer();
   if(contactFirst){
     // Explicit new continuation after an exhausted sweep may retry its gaps;
     // a memory resume preserves the exact per-section cursor.
     outcome=await runCheckpointedSabyStage12({
       result,env:{...env,SABY_CHECKPOINT_EVERY:"1"},signal,startedAt,
-      girboPriorOutcomes:source.girbo_backfill_outcomes||{},contactFirst:true,passState:contactPassState,
+      girboPriorOutcomes:source.girbo_backfill_outcomes||{},contactFirst:true,passState:contactPassState,navigationRegion:source.region,
       acquireSabyBrowser,sessionRunner,collectSections,
       onProgress:stats=>report(stats),
       onGirboProgress:stats=>onProgress({phase:"saby",step:12,percent:0,statuses:stageStatuses,girboStats:stats}),
@@ -288,6 +297,12 @@ export async function runSabyOnlyContinuation({
   }finally{releaseBrowser?.();}
   }
 
+  const stage12Timing=stage12Timer.stop();
+  // Wall clock for the visible current invocation only. The durable
+  // regional clock remains the independent accumulated active metric.
+  stageStatuses[11].completedAt=Date.now();
+  stageStatuses[12].startedAt=stageStatuses[11].completedAt;
+  if(outcome.passState)stage12Timing.saby_pass_state=outcome.passState;
   await onProgress({phase:"priority",step:13,percent:99,
     statuses:stageStatuses.map((s,i)=>i===11
       ?{...s,status:"done",detail:"Текущий проход Saby окончен"}:
@@ -311,7 +326,7 @@ export async function runSabyOnlyContinuation({
       onBatchComplete:aiState=>{
         stage13Cost=Number(aiState.estimated_cost_usd||0);
         return persist("priority",{
-          completed_stage:12,final_result:result,priority_ai_stats:aiState
+          completed_stage:12,final_result:result,priority_ai_stats:aiState,...stage12Timing
         });
       }
     });
@@ -333,8 +348,9 @@ export async function runSabyOnlyContinuation({
     saby_stats:outcome.stats,
     priority_stats:priorityStats,
     priority_ai_stats:priorityAIStats,
-    stage12_duration_ms:Date.now()-startedAt
+    ...stage12Timing
   });
+  stageStatuses[12].completedAt=Date.now();
   await report(outcome.stats,true,paused);
   return {
     mode:"saby_only",region:String(source.region),result,

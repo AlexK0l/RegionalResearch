@@ -280,7 +280,13 @@ test("pipeline stage 12 is after final QA and has no own paid web calls",()=>{
   assert.ok(source.indexOf("finalizeProductionResearch(finalResult")<
     source.lastIndexOf("runCheckpointedSabyStage12("));
   assert.match(source,/saby_completed_inns/);
-  assert.match(source,/stage12_duration_ms/);
+  const stageStart=source.lastIndexOf("const sabyOutcome = await runCheckpointedSabyStage12(");
+  const stop=source.indexOf("const stage12Timing=stage12Timer.stop();",stageStart);
+  const priority=source.indexOf("startStep(statuses[12]);",stageStart);
+  assert.ok(stageStart>=0&&stop>stageStart&&priority>stop);
+  assert.match(source.slice(priority),/\.\.\.stage12Timing/);
+  const timer=readFileSync(new URL("../src/sabyStageTiming.js",import.meta.url),"utf8");
+  assert.match(timer,/stage12_duration_ms:elapsed/);
 });
 
 test("one verified Saby phone is saved while unverified direct-buyer fleet stays deferred",async()=>{
@@ -430,4 +436,16 @@ test("existing verified legacy Saby truck evidence without status remains comple
   // A single bad vehicle would invalidate an apparently verified legacy fleet.
   row.__evidence.saby.trucks.vehicles=[];
   assert.equal(sabyStoredSectionCoverage(row,{transport:true}).complete,false);
+});
+
+test("late resume and Saby-only checkpoint stopped Stage12 timing before priority work",()=>{
+  for(const name of ["lateCheckpointResume","sabyOnlyContinuation"]){
+    const source=readFileSync(new URL("../src/"+name+".js",import.meta.url),"utf8");
+    const start=source.indexOf("stage12Timer=startSabyStage12Timer()");
+    const stop=source.indexOf("stage12Timer.stop()",start);
+    const priority=source.indexOf("await classifyStage13UnknownModels(",stop);
+    assert.ok(start>=0&&stop>start&&priority>stop,name);
+    assert.match(source.slice(priority),/\.\.\.stage12Timing/);
+    assert.doesNotMatch(source.slice(priority),/stage12_duration_ms\s*:\s*Date\.now/);
+  }
 });

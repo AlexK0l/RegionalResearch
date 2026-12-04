@@ -83,14 +83,19 @@ export async function readSabyMarkupSnapshot(page,{row,identity,originalUrl,sect
     // Completion means the requested CRM fields can be filled, not
     // that all entries behind "Еще N" were disclosed. Missing fields
     // always go through the existing collector and retry policy.
-    if((phones.length||emails.length)&&
-       (phones.length||parsePhoneEntries(row?.["Телефон"]).length)&&
-       (emails.length||companyEmailCell(row))){
+    // Export handoff asks for the specific fields missing from the
+    // fresh workbook. The other field may already be supplied by that
+    // verified workbook even when the old CRM row has no value.
+    const needs=sections?.freshContactFields;
+    const complete=needs?
+      (needs.phones!==true||phones.length>0)&&(needs.emails!==true||emails.length>0):
+      (phones.length||parsePhoneEntries(row?.["Телефон"]).length)&&(emails.length||companyEmailCell(row));
+    if((phones.length||emails.length)&&complete){
       out.contacts={phones,phone_details:phoneDetails,emails,status:"collected"};
     }
   }
   if(sections?.financials&&raw.financial){
-    const value=parseSabyFinancialSnapshot(raw.financial),gaps=sabyFinancialGaps(row);
+    const value=parseSabyFinancialSnapshot(raw.financial),gaps=sections.freshFinancialFields??sabyFinancialGaps(row);
     if(value.status==="collected"&&(!gaps.revenue||value.revenue_rub!==null)&&
        (!gaps.employees||value.employees!==null))out.financials=value;
   }

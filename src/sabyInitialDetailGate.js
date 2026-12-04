@@ -42,7 +42,7 @@ const pending=(url,reason)=>({
 // Ordinary, never-versioned detail reads keep their existing behavior.
 export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
   if(typeof readCard!=="function")throw Error("SABY_DETAIL_READER_REQUIRED");
-  let expected=null,prior=null,blocked=false,canonicalSeen=false,settled=false;
+  let expected=null,prior=null,blocked=false,canonicalSeen=false,settled=false,recoveryTaken=false;
   const emit=status=>onEvent(status);
   const block=()=>{
     if(!blocked)emit("unexpected_transition");
@@ -72,6 +72,19 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
     get pending(){return !settled&&Boolean(expected)||blocked;},
     get blocked(){return blocked;},
     get sawVersioned(){return Boolean(expected);},
+    // Navigation hint only, derived from the exact selected transient
+    // route and the already established one-v removal policy. No data
+    // or ownership proof is granted here. Never expose this URL to logs
+    // or persist it; never recover a changed ID, key or canonical card.
+    takeStalledRecoveryRoute(raw){
+      if(recoveryTaken||blocked||settled||canonicalSeen||!expected)return null;
+      const v=versionedDetail(raw);
+      if(!v.present||v.key!==expected)return null;
+      const u=new URL(raw);u.searchParams.delete("v");
+      const route=safeSabyNavigationUrl(u.href);
+      if(!route||canonicalKey(route)!==expected)return null;
+      recoveryTaken=true;prior=null;return route;
+    },
     async read(page,inn,name,options={}){
       const before=page.url(),state=observe(before);
       if(state==="blocked")return pending(before,"detail_hydration_blocked");
@@ -112,6 +125,29 @@ export function createSabyInitialDetailGate({readCard,onEvent=()=>{}}={}){
       return scoped?{...result,verifiedRoute:after}:result;
     }
   };
+}
+
+// Optional native-Excel recovery of a previously selected detail whose
+// transient versioned route did not settle by the existing deadline.
+// One ordinary browser navigation, never an internal API call, search
+// replay, or proof. The caller must retain the SAME initial gate and
+// perform two fresh scoped proofs before any export or collection.
+export async function recoverSabyStalledInitialDetail(page,gate,{timeoutMs=5000,onEvent=()=>{}}={}){
+  if(typeof page?.goto!=="function"||typeof gate?.takeStalledRecoveryRoute!=="function")return false;
+  const before=page.url(),route=gate.takeStalledRecoveryRoute(before);
+  if(!route||page.url()!==before)return false;
+  const start=performance.now();
+  try{
+    await page.goto(route,{waitUntil:"commit",timeout:Math.max(500,Math.min(5000,Number(timeoutMs)||5000))});
+    // A changed target is not a successful recovery. The gate will also
+    // independently reject any subsequent change or foreign card.
+    const current=page.url(),key=canonicalKey(current)??versionedDetail(current).key;
+    const ok=key===canonicalKey(route);
+    onEvent({status:ok?"navigation_committed":"route_changed",elapsed_ms:Math.round(performance.now()-start)});
+    return ok;
+  }catch{
+    onEvent({status:"navigation_failed",elapsed_ms:Math.round(performance.now()-start)});return false;
+  }
 }
 
 // A missing widget is not systemic. Only a verified visit that explicitly

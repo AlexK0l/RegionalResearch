@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   fullWebLimits, researchWebScope, costEnvLimitUsd, contactLimits,
   validBatchContactItem, mayRetryContactPhone, normalizeRussianPhone, contactResearchPriority, protectedContactAllowance,
-  planContactGroups,planPhoneGapRecovery,mergeRecoveredPhoneResult
+  planContactGroups,planPriorityContactGroups,isPriorityPhoneGap,contactStageReserve,contactRequestReserve,runPriorityContactSchedule,planPhoneGapRecovery,mergeRecoveredPhoneResult
 } from "../src/researchCostPolicy.js";
 import { identitySnippetFact, reuseIdentityObservedFacts } from "../src/identityFactReuse.js";
 
@@ -156,7 +156,7 @@ test("contact priority never treats invalid telephone as a completed phone", () 
 
 test("protected contacts share is conditional and does not enlarge the global cap", () => {
   assert.deepEqual(protectedContactAllowance({}),
-    { webCalls: 145, estimatedUsd: 1.2 });
+    { webCalls: 200, estimatedUsd: 2.4 });
   assert.deepEqual(protectedContactAllowance({
     OPENAI_CONTACTS_PROTECTED_WEB_CALLS: "0",
     OPENAI_CONTACTS_PROTECTED_ESTIMATED_USD: "0"
@@ -166,6 +166,7 @@ test("protected contacts share is conditional and does not enlarge the global ca
     OPENAI_CONTACTS_PROTECTED_ESTIMATED_USD: "10"
   }), { webCalls: 340, estimatedUsd: 5 });
   assert.equal(fullWebLimits({}).total, 1850);
+  assert.deepEqual(protectedContactAllowance({OPENAI_CONTACTS_PROTECTED_WEB_CALLS:"145",OPENAI_CONTACTS_PROTECTED_ESTIMATED_USD:"1.2"}),{webCalls:145,estimatedUsd:1.2});
 });
 
 
@@ -179,7 +180,7 @@ test("phone-first batches never mix phone gaps with secondary contacts",()=>{
   assert.deepEqual(groups.otherGroups.map(g=>g.map(x=>x.id)),[["a","d"]]);
 });
 
-test("phone-specific recovery includes primary-completed phone gaps, excludes omitted/retried/known-phone rows",()=>{
+test("phone-specific recovery includes received but uncommitted phone gaps, excludes omitted/retried/committed/known-phone rows",()=>{
   const rows=["good","omitted","retried","known","done","no-inn","no-source","already-returned"]
     .map(id=>({...row(),id,"Телефон":id==="known"?"79001234567":"","ИНН":id==="no-inn"?"":"6732111122"}));
   const first={status:"ok",phones:[],emails:["sales@carrier.example"],leader:"Иванов И.И.",
@@ -188,7 +189,7 @@ test("phone-specific recovery includes primary-completed phone gaps, excludes om
   answers.get("no-source").source_urls=[];
   answers.get("already-returned").phones=["79001234567"];
   assert.deepEqual(planPhoneGapRecovery(rows,answers,new Set(["done"]),new Set(["retried"]),r=>r.id)
-    .map(r=>r.id),["good","done"]);
+    .map(r=>r.id),["good"]);
   assert.equal(mergeRecoveredPhoneResult(first,null),first);
   assert.equal(mergeRecoveredPhoneResult(first,{phones:["79001234567"],source_urls:[]}),first);
   const updated=mergeRecoveredPhoneResult(first,{phones:["8 900 1234567"],emails:["wrong@carrier.example"],
@@ -208,4 +209,90 @@ test("a paid phone retry with no phone retains only source hints, not a successf
   assert.deepEqual(merged,{...first,phone_recovery_source_urls:["https://carrier.example/contacts"]});
   assert.equal(mergeRecoveredPhoneResult(merged,retry),merged);
   assert.equal(first.phone_recovery_source_urls,undefined);
+});
+
+
+test("A/B telephone batches remain separate even with an incomplete last batch",()=>{
+  const rows=[
+    {...row(),id:"c",__final_grade:"C"},
+    {...row(),id:"b",__final_grade:"B"},
+    {...row(),id:"a",__final_grade:"A"},
+    {...row(),id:"a-email",__final_grade:"A","Телефон":"79001234567"},
+    {...row(),id:"b-invalid",__final_grade:"B","Телефон":"не найден"},
+    {...row(),id:"legacy",__final_grade:"","Основание":"A — подтверждено"}
+  ];
+  const p=planPriorityContactGroups(rows,3), ids=groups=>groups.map(g=>g.map(x=>x.id));
+  assert.deepEqual(ids(p.priorityPhoneGroups),[["a","legacy","b"],["b-invalid"]]);
+  assert.deepEqual(ids(p.phoneGroups),[["c"]]);
+  assert.deepEqual(ids(p.otherGroups),[["a-email"]]);
+  assert.equal(isPriorityPhoneGap(rows[3]),false);
+  assert.equal(isPriorityPhoneGap(rows[4]),true);
+  assert.equal(new Set([...p.priorityPhoneGroups,...p.phoneGroups,...p.otherGroups].flat()).size,rows.length);
+});
+
+test("recovery hold is bounded by the actual remaining calls and enabled quotas",()=>{
+  const wants={hasPhoneGaps:true,hasRecoveryCandidates:true,phoneRetries:12,omissionBatches:8};
+  assert.deepEqual(contactStageReserve(200,wants),{conflictWebCalls:6,recoveryWebCalls:24});
+  assert.deepEqual(contactStageReserve(10,wants),{conflictWebCalls:0,recoveryWebCalls:1});
+  assert.deepEqual(contactStageReserve(2,wants),{conflictWebCalls:0,recoveryWebCalls:0});
+  assert.deepEqual(contactStageReserve(0,wants),{conflictWebCalls:0,recoveryWebCalls:0});
+  assert.deepEqual(contactStageReserve(200,{...wants,phoneRetries:0,omissionBatches:0}),{conflictWebCalls:6,recoveryWebCalls:0});
+  assert.deepEqual(contactStageReserve(200,{...wants,hasRecoveryCandidates:false}),{conflictWebCalls:6,recoveryWebCalls:0});
+  assert.deepEqual(contactStageReserve(200,{...wants,phoneRetries:1,omissionBatches:1}),{conflictWebCalls:6,recoveryWebCalls:5});
+  for(let n=0;n<2000;n++){
+    const hold=contactStageReserve(n,wants);
+    assert.ok(hold.conflictWebCalls+hold.recoveryWebCalls<=Math.floor(n/4));
+  }
+});
+
+test("primary and secondary calls cannot consume contact recovery and conflict reserves",()=>{
+  const hold={conflictWebCalls:6,recoveryWebCalls:24};
+  for(const label of ["contact batch | 5 companies","contact web | a","contact phone retry | b"]){
+    assert.equal(contactRequestReserve(hold,label,"contacts"),30);
+    assert.equal(contactRequestReserve({...hold,recoveryWebCalls:0},label,"contacts"),6);
+  }
+  assert.equal(contactRequestReserve(hold,"phone verify | 79001234567","contacts"),0);
+  assert.equal(contactRequestReserve(hold,"identity | firm","identity"),0);
+  assert.equal(contactRequestReserve(undefined,"contact batch | a","contacts"),0);
+});
+
+function scheduleFixture({interrupt=false}={}){
+  const events=[];
+  let hold=0,available=20,pauses=0;
+  const priorityPhoneRows=[{id:"A"},{id:"B"}],remainingPhoneRows=[{id:"C"}];
+  const p={
+    priorityPhoneGroups:[priorityPhoneRows],phoneGroups:[remainingPhoneRows],otherGroups:[[{id:"secondary"}]],
+    priorityPhoneRows,remainingPhoneRows,
+    holdPrimaryRecovery:(cohort,rows)=>{events.push("hold:"+cohort);hold=cohort==="priority_ab"?6:4;},
+    releaseRecoveryHold:()=>{events.push("release_recovery");hold=2;},
+    runContactGroups:async groups=>{
+      events.push("primary:"+groups.flat().map(x=>x.id).join(","));
+      while(available-hold>=3)available-=3;
+      assert.ok(available>=hold);
+    },
+    runContactGapRecovery:async(rows,cohort)=>{
+      events.push("recover:"+cohort);
+      if(available-hold>=2)available-=2;
+      assert.ok(available>=hold);
+    },
+    contactSafePoint:async()=>{if(interrupt&&++pauses===1)throw Error("MEMORY_PAUSE");},
+    clearHold:()=>{events.push("clear");hold=0;}
+  };
+  return {p,events,available:()=>available,hold:()=>hold};
+}
+
+test("actual scheduler waits for priority recovery before lower grades and secondary contacts",async()=>{
+  const f=scheduleFixture();
+  await runPriorityContactSchedule(f.p);
+  assert.deepEqual(f.events,["hold:priority_ab","primary:A,B","release_recovery","recover:priority_ab",
+    "hold:remaining_phone","primary:C","release_recovery","recover:remaining_phone","primary:secondary","clear"]);
+  assert.ok(f.available()>=2,"ownership proof reserve remains after all primary work");
+  assert.equal(f.hold(),0);
+});
+
+test("pause after primary drains before any recovery or lower-grade request",async()=>{
+  const f=scheduleFixture({interrupt:true});
+  await assert.rejects(runPriorityContactSchedule(f.p),/MEMORY_PAUSE/);
+  assert.deepEqual(f.events,["hold:priority_ab","primary:A,B","clear"]);
+  assert.equal(f.hold(),0);
 });

@@ -3,6 +3,7 @@
 // continue from their own phase. No discovery/INN/contact API calls.
 import {recoverPriorityCheckpointOffline} from "./priorityCheckpointRecovery.js";
 import {runCheckpointedSabyStage12} from "./sabyCheckpointIntegration.js";
+import {startSabyStage12Timer} from "./sabyStageTiming.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
 import {girboStageEnabled} from "./girBoStage.js";
 import {publicContactEnabled,runPublicContactEnrichment,contactPhoneCoverage} from "./publicContactEnrichment.js";
@@ -128,6 +129,7 @@ export async function runLateCheckpointResume({
 
   let publicContactStats=source.public_contact_stats||null;
   let fnsContactStats=source.fns_contact_stats||null;
+  let stage12Timing={};
   let saby={
     stats:source.saby_stats||null,
     completedInns:asArray(source.saby_completed_inns),
@@ -140,7 +142,7 @@ export async function runLateCheckpointResume({
     statuses[11].startedAt=Date.now();
     statuses[11].detail="продолжение Stage12 из сохранённых контактов";
     await progress({phase:"saby",step:12,percent:96,statuses});
-    const startedAt=Date.now();
+    const startedAt=Date.now(),stage12Timer=startSabyStage12Timer();
     saby=await runCheckpointedSabyStage12({
       result,
       completedInns:saby.completedInns,
@@ -173,6 +175,8 @@ export async function runLateCheckpointResume({
           sabyStats:stats});
       }
     });
+    stage12Timing=stage12Timer.stop();
+    if(saby.passState)stage12Timing.saby_pass_state=saby.passState;
   }
   // Completed Stage11 snapshots do not re-enter paid contact work. On a
   // new version they may still use the independent public sources.
@@ -180,7 +184,7 @@ export async function runLateCheckpointResume({
     if(publicContactEnabled(env)&&Number(source.contact_stats?.version||0)>=2)
       restorePublicContactSourceHints(result,source.contact_primary_results);
     await persistCheckpoint("saby",{stage11_completed:true,public_contact_post_saby_ready:true,final_result:result,
-      saby_stats:saby.stats,saby_completed_inns:saby.completedInns,
+      ...stage12Timing,saby_stats:saby.stats,saby_completed_inns:saby.completedInns,
       saby_deferred_inns:saby.deferredInns,saby_attempted_inns:saby.attemptedInns});
     if(publicContactEnabled(env))await runPublicContactEnrichment({
       result,env,signal,priorOutcomes:source.public_contact_outcomes||{},
@@ -229,7 +233,7 @@ export async function runLateCheckpointResume({
         completed_stage:12,stage11_completed:true,
         final_result:result,
         priority_ai_stats:aiStats,
-        saby_stats:saby.stats,
+        ...stage12Timing,saby_stats:saby.stats,
         saby_completed_inns:saby.completedInns,
         saby_deferred_inns:saby.deferredInns,
         saby_attempted_inns:saby.attemptedInns
@@ -246,7 +250,7 @@ export async function runLateCheckpointResume({
     completed_stage:9,stage11_completed:true,
     contact_stats:{...source.contact_stats,final_phone_coverage:finalPhoneCoverage},
     final_result:result,final_quality_gate:quality,
-    saby_stats:saby.stats,
+    ...stage12Timing,saby_stats:saby.stats,
     saby_completed_inns:saby.completedInns,
     saby_deferred_inns:saby.deferredInns,
     saby_attempted_inns:saby.attemptedInns,

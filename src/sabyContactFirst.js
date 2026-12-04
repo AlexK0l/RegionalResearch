@@ -2,6 +2,13 @@
 // deadline. Durable per-section cursors survive cooperative pauses/reconnects.
 // The legacy single-company collector remains available for diagnostics.
 import {setTimeout as sleep} from "node:timers/promises";
+import {randomUUID} from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {createSabyStage12ExcelSession,sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
+import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
+import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -19,9 +26,12 @@ import {SABY_FAST_STRATEGY,SABY_COMBINED_RETRY_STRATEGY,sabyVisitStrategy,rememb
   sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
   sabyVehicleCategoryScope,SABY_ALL_VEHICLE_CATEGORIES} from "./sabyVisitPolicy.js";
 import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
+import {normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
 import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPassPhases}
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
+import {createSabySweepClock,summarizeSabySweepAttempts} from "./sabyStageTiming.js";
+import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 
 const LEGACY_PHASES=SABY_LEGACY_PHASES;
 const PHASE_LABELS={
@@ -121,8 +131,15 @@ export async function runSabyContactFirst({
   sessionRunner=withSabyBrowser,collectSections=collectSabySections,
   acquireSabyBrowser,onProgress=async()=>{},persistCheckpoint=async()=>{},
   recoveryWait=ms=>sleep(ms,undefined,{signal:signal??undefined}),maxRestarts=2,
-  collectGarbage=typeof global.gc==="function"?()=>global.gc():null
+  collectGarbage=typeof global.gc==="function"?()=>global.gc():null,
+  monotonicNow=()=>performance.now(),createExcelSession=createSabyStage12ExcelSession,
+  navigationRegion="",loadHistoricalNavigation=loadSabyHistoricalNavigation
 }={}){
+  const invocationStarted=monotonicNow();
+  const requestedExcel=sabyStage12ExcelEnabled(env);
+  // New native-XLSX sweeps use the existing bounded full/retry cursor.
+  // Old pinned fleet scopes are not widened on resume.
+  if(requestedExcel)env={...env,SABY_FULL_CARD_PASS_ENABLED:"true",SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true"};
   const settings=sabyStage12Settings(env);
   // This bounds browser lifetime, never the regional sweep. A rotation is
   // ordinary maintenance, not a failed task or a consumed retry.
@@ -133,6 +150,8 @@ export async function runSabyContactFirst({
   const sessionLimit=boundedPositive(env.SABY_BROWSER_RECYCLE_EVERY,25,200);
   const gcEvery=boundedPositive(env.SABY_GC_EVERY,10,100);
   maxRestarts=Math.max(0,Math.min(2,Math.trunc(Number(maxRestarts)||0)));
+  const restoredFrom=requestedExcel||passState?.xlsx_pipeline_id?new Map(["direct_buyers","intermediaries","leasing"]
+    .flatMap(s=>result[s]||[]).map(r=>[r,new Set(parsePhoneEntries(r["Телефон"]).map(x=>x.phone))])):null;
   const restoredPhones=reconcileStoredSabyPhones(result);
   if(restoredPhones.numbersAppended||restoredPhones.conflicts)
     console.info("[SABY_STORED_PHONE_RECONCILIATION] "+JSON.stringify(restoredPhones));
@@ -156,7 +175,19 @@ export async function runSabyContactFirst({
   const ceased=new Set(entries.filter(entry=>acceptedLegalStatusProof(entry.row)));
   const state=safeState(passState,entries,settings.maxCompanies,env,fleetScope,gaps,ceased);
   state.fleet_categories=fleetCategories;
+  const sweepClock=createSabySweepClock({plannedInns:state.planned_inns,priorCursor:passState,
+    startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
+  const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
+  if(useExcel||passState?.xlsx_pipeline_id){
+    const id=passState?.xlsx_pipeline_id??randomUUID();
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
+    state.xlsx_pipeline_id=id;
+    if(passState?.closed_browser_repair)state.closed_browser_repair=structuredClone(passState.closed_browser_repair);
+    if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
+    state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
+    state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
+  }
   const PHASES=sabyPassPhases(state);
   const fullCounts=fullCard?fullCardLedger(state,{
     migrating:validSabyPassCursor(passState)&&passState.strategy!==SABY_FULL_CARD_STRATEGY
@@ -176,6 +207,23 @@ export async function runSabyContactFirst({
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
+  // Use only bounded route hints, never old contacts or fleet facts.
+  if(useExcel&&navigationRegion&&planned.length&&state.phase_index<PHASES.length&&
+    !state.xlsx_navigation&&String(env.SABY_STAGE12_HISTORY_NAVIGATION_ENABLED??"true").toLowerCase()!=="false"){
+    const began=performance.now();
+    try{
+      // The regional live run found only one reusable route in twelve
+      // large snapshots. Bound the default lookup to two same-region
+      // sources; never repeat it for an already checked cursor.
+      const nav=await loadHistoricalNavigation({selected:planned,region:navigationRegion,maxSources:2,sameRegionOnly:true});
+      const applied=applySabyHistoricalNavigationPlan(planned,nav);
+      state.xlsx_navigation={checked:true,applied,summary:nav.summary,skipped_oversize:nav.skipped_oversize||0,
+        elapsed_ms:Math.round(performance.now()-began)};
+    }catch(error){
+      state.xlsx_navigation={checked:true,applied:0,status:"history_read_unavailable",elapsed_ms:Math.round(performance.now()-began)};
+    }
+    console.info("[SABY_STAGE12_HISTORY_NAVIGATION] "+JSON.stringify(state.xlsx_navigation));
+  }
   // A new scoped empty attestation applies only within this frozen pass,
   // to the unchanged source name and a committed full attempt. Legacy
   // unconfirmed/ordinary empty reviews are never retroactively skipped.
@@ -187,17 +235,27 @@ export async function runSabyContactFirst({
         [[inn,{kind:proof.kind,name:proof.name}]]:[];
     }):[]);
   const ownerMap=phoneOwnersForResult(result);
+  const phoneClaims=state.xlsx_pipeline_id?createSabyStage12PhoneClaims({result,owners:ownerMap,tracked:passState?.xlsx_phone_additions,restoredFrom}):null;
+  const refreshClaims=change=>{
+    if(!change)return;
+    state.xlsx_phone_retractions+=change.retracted;
+    for(const row of change.changed){const e=byInn.get(sabyInn(row["ИНН"]));if(e)gaps.set(e,workGaps(e));}
+  };
+  if(phoneClaims){state.xlsx_phone_additions=phoneClaims.appended;refreshClaims(phoneClaims.initialReconciliation());}
+  let nativeEnabled=useExcel,isolatedProfile=null;
+  const recoveryAttempted=new Set(),baselineState={};
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
-  let restarts=0,consecutive=0,circuitOpen=false,browserError="";
+  let restarts=0,consecutive=0,circuitOpen=false,browserError="",xlsxBlocked=false;
   let releaseBrowser,phaseDone=0,phaseTotal=0,rotations=0;
   const reclaim=()=>{
     if(typeof collectGarbage==="function")try{collectGarbage();}catch{/* best effort */}
   };
-  const stateSnapshot=()=>({...state,timing:{...state.timing},attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
+  const stateSnapshot=regionalClock=>({...state,timing:{...state.timing},regional_clock:regionalClock,
+    attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
       scoped_empty_searches:{...scopedEmpty}}:{})});
-  const snapshot=()=>{
+  const snapshot=(returned=false)=>{
     const deferred=[],done=[],skipped=[];
     for(const entry of entries){
       const inn=sabyInn(entry.row["ИНН"]);
@@ -209,6 +267,8 @@ export async function runSabyContactFirst({
     const plannedSet=new Set(state.planned_inns);
     const unscheduled=deferred.filter(id=>!plannedSet.has(id)).length;
     const fullSweepCompleted=state.phase_index===PHASES.length&&!circuitOpen&&!browserError&&!unscheduled;
+    const regionalClock=sweepClock.snapshot(state.timing,{returned,sweepComplete:fullSweepCompleted,enabled:settings.enabled,
+      overlapped:Boolean(state.xlsx_pipeline_id)});
     return {
       stats:{enabled:settings.enabled,eligible:entries.length,invalidInnOrName:all.invalid.length,
         duplicateInn:all.duplicates.length,scheduled:planned.length,processed:visited.size,
@@ -221,6 +281,11 @@ export async function runSabyContactFirst({
         browserRotations:rotations,browserSessionTaskLimit:sessionLimit,
         visitStrategy:state.strategy,fleetScope:state.fleet_scope,
         fleetCategoryScope:fleetCategories,timing:{...state.timing},
+        ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
+          xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
+          xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
+          xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
+        regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
@@ -231,7 +296,7 @@ export async function runSabyContactFirst({
       completedInns:done,deferredInns:settings.enabled?deferred:[],
       skippedLegalCessationInns:skipped,
       attemptedInns:[...visited].filter(id=>deferred.includes(id)),
-      passState:stateSnapshot()
+      passState:stateSnapshot(regionalClock)
     };
   };
   const save=async()=>{
@@ -244,7 +309,7 @@ export async function runSabyContactFirst({
     sabyAddTiming(state.timing,"checkpoint_ms",performance.now()-start);
     return out;
   };
-  if(!settings.enabled)return snapshot();
+  if(!settings.enabled)return snapshot(true);
   abort();
   // Save the migrated cursor BEFORE acquiring Chromium. A memory pause
   // or crash after this boundary cannot migrate it again or erase attempts.
@@ -255,12 +320,36 @@ export async function runSabyContactFirst({
   // Skip entirely completed/empty plans without opening Chromium.
   if(!planned.length||state.phase_index===PHASES.length){
     state.phase_index=PHASES.length;
-    return save();
+    await save();return snapshot(true);
   }
   const circuit=Error("SABY_SECTION_CIRCUIT");
   const log=(event,payload)=>console.info("["+event+"] "+JSON.stringify(payload));
-  const runSession=async({page,settings:browserSettings})=>{
+  const runSession=async ctx=>{
+    const {page,settings:browserSettings}=ctx;
     let visits=0;
+    const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
+      phoneOwners:ownerMap,collectCard:collectSections,recoveryAttempted,baselineState,
+      onEvent:e=>{
+        const m=state.xlsx_metrics;
+        const key={stage12_export_in_flight:"acknowledged",stage12_export_parsed:"parsed",
+          stage12_export_rejected:"rejected",stage12_export_cache_hit:"cacheHits",stage12_visible_fleet:"visibleCards",
+          stage12_card_fallback:"cardFallbacks",stage12_pre_save_deferred:"preSaveDeferrals",
+          stage12_lookup_overlapped:"overlappedLookups",stage12_lookup_reused:"reusedLookups",
+          stage12_export_recovered:"recoveredReceipts",stage12_recovery_blocked:"blockedRecoveries"}[e.stage];
+        if(key)m[key]++;
+        if(e.stage==="stage12_xlsx_session"){m.sessions++;if(!e.exports_enabled)m.blockedSessions++;}
+        if(e.stage==="stage12_export_in_flight")m.maxInFlight=Math.max(m.maxInFlight,Number(e.active)||0);
+        log("SABY_STAGE12_XLSX",e);
+      }}):null;
+    try{
+    if(pipeline?.authenticated===false)throw new SabyBrowserSessionLost("authentication_unavailable");
+    requireSabyBrowserSession(page,ctx.context);
+    if(pipeline?.exportsEnabled===false){
+      if(pipeline.recoveryRotation===true)return "rotate";
+      log("SABY_STAGE12_XLSX_BLOCKED",{reason:"account_export_journal_not_ready",
+        attempted:attempted.size,new_save:false,card_only_pass:false});
+      return "xlsx_blocked";
+    }
     for(;state.phase_index<PHASES.length;){
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
@@ -286,18 +375,11 @@ export async function runSabyContactFirst({
       phaseTotal=phaseDone+tasks.length;
       log("SABY_SECTION_PLAN",{phase,scheduled:phaseTotal,visited:phaseDone});
       await onProgress(snapshot().stats);
-      for(const entry of tasks){
+      const commitVisit=async(entry,sections,key,record,error,visitMs)=>{
+        const {row,transport}=entry,inn=sabyInn(row["ИНН"]);
         abort();
-        const {row,transport}=entry,inn=sabyInn(row["ИНН"]),sections=needs(entry,phase);
-        const key=phase+":"+inn;
-        if(attempted.has(key)||!any(sections))continue;
-        if(visits>=sessionLimit)return "rotate";
-        let record,error;
-        const visitStart=performance.now();
-        try{record=await collectSections(page,row,browserSettings,sections);}
-        catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;error=e;}
-        abort();
-        const visitMs=Math.round(performance.now()-visitStart);
+        if(isSabyBrowserSessionLost(error))throw error;
+        if(error||!record)requireSabyBrowserSession(page,ctx.context);
         let visitTiming=record?{timing:record.timing}:{timing:error?.sabyTiming};
         recordSabyVisitTiming(state.timing,visitTiming,visitMs);
         let appliedOk=false;
@@ -315,7 +397,7 @@ export async function runSabyContactFirst({
           const relevant=(sections.contacts&&record?.contacts?.status==="collected")||
             (sections.trucks&&(record?.trucks?.status==="verified"||
               (allVehicleCategories&&Boolean(verifiedSabyVehicleFleet(record?.vehicle_fleet)||
-                verifiedSabyVehiclePartial(record?.vehicle_fleet_partial)))))||
+                verifiedSabyVehiclePartial(record?.vehicle_fleet_partial)||normalizeSabyWorkbookFleet(record?.workbook_fleet)))))||
             (sections.financials&&Boolean(validSabyFinancialEvidence(record?.financials)));
           // Save a valid navigation hint even when all requested widgets
           // were absent. The next visit still freshly verifies the card.
@@ -324,7 +406,10 @@ export async function runSabyContactFirst({
           // in-flight sweeps can safely reuse them too.
           const ownershipLost=!relevant&&lostAllRequestedSabySections(record,sections);
           if(!ownershipLost)rememberSabyNavigationHint(row,record);
+          const beforePhones=phoneClaims?parsePhoneEntries(row["Телефон"]).map(x=>x.phone):null;
+          if(relevant)phoneClaims?.observe(row,record);
           const applied=relevant?applySabyEnrichment(row,record,{phoneOwners:ownerMap,transport}):null;
+          if(applied?.status==="ok"&&phoneClaims)refreshClaims(phoneClaims.reconcile(row,beforePhones));
           gaps.set(entry,workGaps(entry));
           // A navigation/identity failure or an unentered section must
           // not consume its separate full attempt. The browser explicitly
@@ -370,12 +455,13 @@ export async function runSabyContactFirst({
           // Emit fixed categories, not raw Playwright errors or page data.
           if(sections.trucks&&!sections.quickDetails){
             const completeFleet=!gaps.get(entry).trucks;
-            const status=completeFleet?"verified":
+            const reportedOnly=completeFleet&&gaps.get(entry).reportedFleetCount!==undefined&&gaps.get(entry).fleetCount===null;
+            const status=reportedOnly?"reported_xlsx":completeFleet?"verified":
               ["missing","review"].includes(record?.trucks?.status)?record.trucks.status:"unknown";
             const code=(record?.errors||[]).map(String).find(x=>
-              /^trucks: (?:fleet_heading_missing|truck_preview_missing|truck_preview_ambiguous|truck_count_invalid|vehicle_rows_incomplete|contact_overlay_not_closed|fleet_interaction_failed|card_changed)$/.test(x));
+              /^trucks: (?:fleet_heading_missing|truck_preview_missing|truck_preview_ambiguous|truck_count_invalid|vehicle_rows_incomplete|contact_overlay_not_closed|fleet_interaction_failed|card_changed|provider_section_unavailable_deferred)$/.test(x));
             log("SABY_FLEET_OUTCOME",{inn,phase,status,
-              reason:completeFleet?"verified":code?code.slice(8):
+              reason:reportedOnly?"source_rows_collected":completeFleet?"verified":code?code.slice(8):
                 status==="missing"?"section_missing":applied?.status==="review"?"identity_mismatch":"unresolved"});
           }
           consecutive=ownershipLost?consecutive+1:0;
@@ -401,6 +487,64 @@ export async function runSabyContactFirst({
           contacts:sections.contacts,financials:sections.financials,trucks:sections.trucks,
           ...safeTimings,checkpoint_ms:Math.round(performance.now()-checkpointStart)});
         await onProgress({...saved.stats,company:row["Организация"]});
+        return appliedOk;
+      };
+      if(pipeline){
+        let index=0;
+        while(index<tasks.length){
+          abort();
+          if(visits>=sessionLimit)return "rotate";
+          const batch=[];
+          const rolling=typeof pipeline.collectWindow==="function";
+          while(index<tasks.length&&batch.length<Math.min(rolling?sessionLimit:2,sessionLimit-visits)){
+            const entry=tasks[index++],inn=sabyInn(entry.row["ИНН"]),sections=needs(entry,phase),key=phase+":"+inn;
+            if(!attempted.has(key)&&any(sections))batch.push({entry,row:entry.row,inn,key,sections});
+          }
+          if(!batch.length)continue;
+          state.xlsx_metrics.batches++;
+          if(rolling){
+            const delivered=new Set(),byKey=new Map(batch.map(t=>[t.key,t]));
+            const report=await pipeline.collectWindow(batch,{
+              refreshTask:t=>{const sections=needs(t.entry,phase);return !attempted.has(t.key)&&any(sections)?{...t,sections}:null;},
+              shouldStop:()=>consecutive>=settings.consecutiveErrors,
+              onOutcome:async(x,t)=>{
+                if(!byKey.has(t.key)||x.key!==t.key||delivered.has(t.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)
+                  throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+                await commitVisit(t.entry,t.sections,t.key,x.record,x.error,x.elapsed_ms);delivered.add(t.key);
+              }});
+            if(!report||!Array.isArray(report.outcomes)||report.outcomes.length!==delivered.size||
+              report.outcomes.some(x=>!delivered.has(x.key)||x.delivered!==true)||
+              (!report.rotate&&!report.stoppedByPolicy&&consecutive<settings.consecutiveErrors&&report.unprocessed?.length))
+              throw Error("SABY_STAGE12_XLSX_WINDOW_RESULT");
+            if(report.recoveryRotation===true&&report.rotate===true&&!delivered.size)return "rotate";
+            if(report.stoppedByPolicy||consecutive>=settings.consecutiveErrors||!delivered.size&&report.unprocessed?.length)throw circuit;
+            if(report.rotate)return "rotate";
+            continue;
+          }
+          const report=await pipeline.collectBatch(batch);
+          if(!report||!Array.isArray(report.outcomes)||new Set(report.outcomes.map(x=>x.key)).size!==report.outcomes.length||
+            report.outcomes.some(x=>!batch.some(t=>t.key===x.key)||!Number.isFinite(x.elapsed_ms)||x.elapsed_ms<0)||
+            !report.rotate&&report.outcomes.length!==batch.length)throw Error("SABY_STAGE12_XLSX_BATCH_RESULT");
+          // Only returned outcomes consume a durable attempt. Parsed
+          // observations survive pause/rotation in the account journal.
+          const outcomes=new Map(report.outcomes.map(x=>[x.key,x]));
+          for(const t of batch){
+            const x=outcomes.get(t.key);if(!x)continue;
+            await commitVisit(t.entry,t.sections,t.key,x.record,x.error,x.elapsed_ms);
+          }
+          if(consecutive>=settings.consecutiveErrors||!report.outcomes.length)throw circuit;
+          if(report.rotate)return "rotate";
+        }
+      }else for(const entry of tasks){
+        abort();
+        const {row}=entry,inn=sabyInn(row["ИНН"]),sections=needs(entry,phase),key=phase+":"+inn;
+        if(attempted.has(key)||!any(sections))continue;
+        if(visits>=sessionLimit)return "rotate";
+        let record,error;const visitStart=performance.now();
+        try{record=await collectSections(page,row,browserSettings,sections);}
+        catch(e){if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;error=e;}
+        const visitMs=Math.round(performance.now()-visitStart);
+        const appliedOk=await commitVisit(entry,sections,key,record,error,visitMs);
         if(consecutive>=settings.consecutiveErrors)throw circuit;
         if(phaseDone<phaseTotal&&visits<sessionLimit){
           const delayMs=pacing.next({success:appliedOk,systemic:consecutive>0,elapsedMs:visitMs});
@@ -412,8 +556,15 @@ export async function runSabyContactFirst({
       state.phase_index++;
       await save();
     }
+    }finally{await pipeline?.close();}
   };
   try{
+    // Do not reopen a persistent Chromium profile that has already
+    // been closed by a native download session. A separate clean profile
+    // is authenticated normally for each process, including rotations.
+    // The durable receipt store and in-memory settled history are NOT
+    // tied to Chromium profile files. Existing user profile is untouched.
+    const freshProfile=nativeEnabled&&String(env.SABY_STAGE12_XLSX_PROFILE_MODE??"isolated")!=="existing";
     if(acquireSabyBrowser){
       const start=performance.now();releaseBrowser=await acquireSabyBrowser();
       sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
@@ -422,6 +573,11 @@ export async function runSabyContactFirst({
       abort();
       let callbackError;
       let sessionOutcome;
+      if(freshProfile){
+        if(isolatedProfile)await fs.rm(isolatedProfile,{recursive:true,force:true});
+        isolatedProfile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-stage12-xlsx-"));
+        log("SABY_STAGE12_FRESH_PROFILE",{rotation:rotations,reconnect:restarts});
+      }
       try{
         const openStart=performance.now();
         let closeStart=null;
@@ -430,15 +586,17 @@ export async function runSabyContactFirst({
           try{sessionOutcome=await runSession(ctx);}
           catch(e){callbackError=e;throw e;}
           finally{closeStart=performance.now();}
-        },{env});
+        },{env:nativeEnabled&&isolatedProfile?{...env,SABY_PROFILE_DIR:isolatedProfile}:env,
+          ...(nativeEnabled?{acceptDownloads:true}:{})});
         if(closeStart!==null)sabyAddTiming(state.timing,"session_close_ms",performance.now()-closeStart);
       }catch(e){
         if(isMemoryPause(e)||signal?.aborted||e?.message==="JOB_CANCELLED")throw e;
         // A checkpoint/storage/programming failure must never be treated
         // as a browser reconnect and silently replay successful work.
-        if(callbackError&&callbackError!==circuit)throw callbackError;
+        if(callbackError&&callbackError!==circuit&&!isSabyBrowserSessionLost(callbackError))throw callbackError;
         circuitOpen=e===circuit;
         browserError=circuitOpen?"":"SABY_BROWSER_UNAVAILABLE";
+        if(isSabyBrowserSessionLost(e))log("SABY_STAGE12_SESSION_LOST",{reason:e.reason,attempted:attempted.size});
         if(restarts===maxRestarts)break;
         restarts++;
         consecutive=0;
@@ -451,6 +609,9 @@ export async function runSabyContactFirst({
           sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
         }
         continue;
+      }
+      if(sessionOutcome==="xlsx_blocked"){
+        xlsxBlocked=true;circuitOpen=true;browserError="";break;
       }
       circuitOpen=false;browserError="";
       if(sessionOutcome!=="rotate")break;
@@ -465,8 +626,12 @@ export async function runSabyContactFirst({
         sabyAddTiming(state.timing,"admission_ms",performance.now()-start);
       }
     }
-    const out=await save();
-    log("SABY_SECTION_DONE",{...out.stats,remaining:out.deferredInns.length});
-    return out;
-  }finally{releaseBrowser?.();}
+    await save();
+  }finally{
+    releaseBrowser?.();
+    if(isolatedProfile)await fs.rm(isolatedProfile,{recursive:true,force:true}).catch(()=>log("SABY_STAGE12_XLSX_PROFILE_CLEANUP",{}));
+  }
+  const out=snapshot(true);
+  log("SABY_SECTION_DONE",{...out.stats,remaining:out.deferredInns.length});
+  return out;
 }

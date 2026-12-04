@@ -143,14 +143,22 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
   originalUrl,readTree=readSabyFleetTree,collectTree=collectSabyFleetTree,
   wait=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now(),
   deadline=now()+175000,onDiagnostic,
-  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[]
+  setExpanded=setSabyFleetCategoryExpanded,completedGroups=[],reconciledGroups=[]
 }={}){
   const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
   const todo=new Set(pending),polls=new Map(pending.map(g=>[g,0]));
   const spent=new Map(pending.map(g=>[g,0])),lastSeed=new Map(),lastTreeDetail=new Map();
   const expandedAttempts=new Map(),released=new Map(),groupKeys=new Map();
   const footerRecovery=new Set();
-  const releasable=new Set(completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count));
+  // A separately reconciled workbook category can occupy the same
+  // shared DOM window as a fully read card category. It may be
+  // collapsed only after a fresh exact expanded header check. Never
+  // attach workbook models to the card's observed group.
+  const reconciled=new Set(reconciledGroups.filter(g=>isSabyVehicleCategory(g?.category)&&
+    Number.isSafeInteger(g.count)&&g.count>0&&g.count<=5000&&
+    !pending.some(x=>x.category===g.category)&&!g.vehicles));
+  const releasable=new Set([...completedGroups.filter(g=>Array.isArray(g.vehicles)&&g.vehicles.length===g.count),
+    ...reconciled]);
   const actions=new Set(["clicked","already","unavailable","wrong_company","click_failed"]);
   const toggle=async(g,key,expanded)=>{
     if(!same()||now()>=deadline)return "unavailable";
@@ -197,7 +205,8 @@ export async function collectSabyPendingVehicleGroups(page,pending,{
          (/^-/u.test(g.key)&&g.key!==seed.groupKey)||seed.expanderState!=="expanded")continue;
       const action=await toggle(g,seed.groupKey,false);
       if(!same()||action==="wrong_company")return "wrong_company";
-      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action});
+      notify(onDiagnostic,{reason:"category_release",category:g.category,expected:g.count,release:action,
+        ...(reconciled.has(g)?{source:"reconciled_workbook"}:{})});
       if(action==="clicked")return "clicked";
     }
     return "unavailable";
@@ -421,7 +430,9 @@ export async function collectSabyVehicleInventory(page,{
   recoverSummary=null,pollAfterHeading=false,openNavigation=false,
   recoverNavigation=recoverSabyVehicleNavigation,onDiagnostic,
   sharedCategoryHydration=false,preferNavigation=false,
-  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false
+  readDrawerPresence=readDrawerPresenceDefault,retryPriorityCategories=[],headerNavigationRecovery=false,
+  reconcileExportSummary=null,reconcileExportCategories=null,reconcileOperatorCategories=null,
+  operatorProofRequired=false
 }={}){
   const guard=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.());
   const same=()=>guard().ok===true;
@@ -468,6 +479,50 @@ export async function collectSabyVehicleInventory(page,{
   }
   if(!same()||!raw)return missing;
   const s=structuredClone(raw);
+  // Only an explicitly supplied isolated export callback can replace
+  // expensive vehicle traversal. It returns bound evidence, never a
+  // fabricated card inventory. Unavailable proof retains the old path.
+  if(!quick&&typeof reconcileExportSummary==="function"){
+    let proof=null;
+    try{proof=await reconcileExportSummary(s);}catch{/* retain full card fallback */}
+    if(!same())return missing;
+    if(proof){
+      notify(onDiagnostic,{reason:"xlsx_same_visit_index_reconciled",announced_count:s.count,groups:s.groups.length});
+      return {...missing,status:"xlsx_same_visit_index_reconciled",drawerOpened:opened,exportIndexProof:proof};
+    }
+  }
+  let categoryProof=null,operatorProof=null;
+  const skipped=new Set();
+  if(!quick&&typeof reconcileExportCategories==="function"&&s.groups.some(g=>!g.vehicles)){
+    let proof=null;
+    try{proof=await reconcileExportCategories(s);}catch{/* preserve original traversal */}
+    if(!same())return missing;
+    const names=proof?.selected_categories;
+    if([2,3].includes(proof?.version)&&Array.isArray(names)&&names.length>0&&
+      new Set(names).size===names.length&&names.every(name=>s.groups.some(g=>g.category===name&&!g.vehicles))){
+      categoryProof=proof;
+      for(const name of names)skipped.add(name);
+      notify(onDiagnostic,{reason:"xlsx_same_visit_categories_selected",groups:skipped.size,
+        vehicles:s.groups.filter(g=>skipped.has(g.category)).reduce((n,g)=>n+g.count,0)});
+    }
+  }
+  // Explicit read-only operator workbook diagnostic. It cannot create
+  // an automated receipt proof or enter the normal export journal.
+  if(!quick&&!categoryProof&&typeof reconcileExportCategories!=="function"&&
+     typeof reconcileExportSummary!=="function"&&typeof reconcileOperatorCategories==="function"&&
+     s.groups.some(g=>!g.vehicles)){
+    let proof=null;
+    try{proof=await reconcileOperatorCategories(s);}catch{/* original card fallback */}
+    if(!same())return missing;
+    const names=proof?.selected_categories;
+    if(proof?.kind==="operator_workbook_readonly_v1"&&Array.isArray(names)&&names.length>0&&
+      new Set(names).size===names.length&&names.every(name=>s.groups.some(g=>g.category===name&&!g.vehicles))){
+      operatorProof=proof;
+      for(const name of names)skipped.add(name);
+      notify(onDiagnostic,{reason:"operator_workbook_categories_selected",groups:skipped.size,
+        vehicles:s.groups.filter(g=>skipped.has(g.category)).reduce((n,g)=>n+g.count,0)});
+    }
+  }
   const outcome=()=>{
     if(!same())return missing;
     const fleet=verifiedSabyVehicleFleet({status:"verified",count:s.count,groups:s.groups});
@@ -479,10 +534,16 @@ export async function collectSabyVehicleInventory(page,{
       groups:s.groups.filter(g=>g.vehicles)
     });
     return {status:fleet?"verified":"partial",fleet,partial,trucks,drawerOpened:opened,
-      drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted};
+      drawerAttempted,drawerEncountered,navigationAttempted:missing.navigationAttempted,
+      ...(categoryProof&&partial?{exportCategoryProof:categoryProof}:{}),
+      ...(operatorProof&&partial?{operatorCategoryProof:operatorProof}:{}),
+      ...(operatorProofRequired&&!operatorProof&&partial?{operatorProofUnavailable:true}:{})};
   };
-  if(s.groups.every(g=>g.vehicles)||quick)return outcome();
-  const pending=s.groups.filter(g=>!g.vehicles);
+  // In the explicitly read-only operator experiment, do not repeat
+  // the ten-minute full traversal if no safe workbook skip was proven.
+  if(s.groups.every(g=>g.vehicles)||quick||operatorProofRequired&&!operatorProof)return outcome();
+  const pending=s.groups.filter(g=>!g.vehicles&&!skipped.has(g.category));
+  if(!pending.length)return outcome();
   // A retry can have several large independently verified categories
   // already persisted. Re-read all categories for any fresh complete
   // fleet, but spend the bounded window on the unresolved ones FIRST.
@@ -491,6 +552,9 @@ export async function collectSabyVehicleInventory(page,{
     const priority=new Set(retryPriorityCategories.filter(isSabyVehicleCategory));
     if(priority.size)pending.sort((a,b)=>Number(priority.has(b.category))-Number(priority.has(a.category)));
   }
+  // Only for proven workbook-assisted repairs: preserve trailer-related
+  // truck coverage first; all other unfinished categories remain queued.
+  if(categoryProof||operatorProof)pending.sort((a,b)=>Number(b.category==="Грузовые")-Number(a.category==="Грузовые"));
   // Only the full shared production path uses adaptive budget. Sum
   // pending counts, not already complete tile groups. The one-card
   // deadline and per-category caps remain hard limits.
@@ -540,7 +604,8 @@ export async function collectSabyVehicleInventory(page,{
       if(!opened)return outcome();
       const safe=await collectSabyPendingVehicleGroups(page,pending,{
         originalUrl,readTree,collectTree,wait,now,deadline,onDiagnostic,
-        completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles))
+        completedGroups:s.groups.filter(g=>Array.isArray(g.vehicles)),
+        reconciledGroups:s.groups.filter(g=>skipped.has(g.category))
       });
       return safe?outcome():missing;
     }

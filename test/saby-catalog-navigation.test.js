@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
-  forgetSabyCatalogOrigin,rememberSabyEmptyCatalog,rememberSabySettledCatalog,noteSabyCatalogColdFallback} from "../src/sabyCatalogNavigation.js";
+  forgetSabyCatalogOrigin,rememberSabyEmptyCatalog,rememberSabySettledCatalog,noteSabyCatalogColdFallback,hasSabyMountedCatalogHint} from "../src/sabyCatalogNavigation.js";
 
 const detail="https://profile.saby.ru/page/contractor-info?id=11111111-1111-4111-8111-111111111111";
 function fixture(initial=detail,{back=SABY_CATALOG_URL,fail=false}={}){
@@ -156,4 +156,35 @@ test("same URL is insufficient: document, prior exact query and stable UI must s
   }
   const f=settledFixture();await f.remember();forgetSabyCatalogOrigin(f.page);
   assert.deepEqual(await f.open(),{historyAttempted:false,historyHit:false});
+});
+
+test("failed detail history does not disable a freshly proven mounted catalog",async()=>{
+  const f=settledFixture();
+  for(let i=0;i<3;i++)noteSabyCatalogColdFallback(f.page);
+  assert.equal(await f.remember(),true);
+  assert.equal(hasSabyMountedCatalogHint(f.page),true);
+  const actual=await f.open();
+  assert.equal(actual.mountedReuse,true);
+  assert.equal(f.events.length,0);
+  assert.equal(hasSabyMountedCatalogHint(f.page),false);
+  // The disabled detail-history budget is unchanged.
+  f.page.change(detail);
+  rememberSabyCatalogOrigin(f.page,SABY_CATALOG_URL,detail);
+  assert.deepEqual(await openSabyCatalog(f.page,{reuse:true}),{historyAttempted:false,historyHit:false});
+  assert.deepEqual(f.events.map(e=>e[0]),["goto"]);
+});
+test("mounted catalog has its own bounded failures without poisoning detail history",async()=>{
+  const f=settledFixture();
+  for(let i=0;i<3;i++){
+    assert.equal(await f.remember(),true);
+    f.remount();
+    assert.equal((await f.open()).mountedAttempted,true);
+  }
+  assert.equal(await f.remember(),true);
+  assert.equal(hasSabyMountedCatalogHint(f.page),false);
+  assert.deepEqual(await f.open(),{historyAttempted:false,historyHit:false});
+  f.page.change(detail);
+  rememberSabyCatalogOrigin(f.page,SABY_CATALOG_URL,detail);
+  assert.deepEqual(await openSabyCatalog(f.page,{reuse:true}),{historyAttempted:true,historyHit:true});
+  assert.equal(f.events.at(-1)[0],"back");
 });

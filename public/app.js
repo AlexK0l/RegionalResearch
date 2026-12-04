@@ -364,11 +364,14 @@ function formatDuration(ms){
 
 function stepStateText(item){
   const base=item.detail||({waiting:"ожидает",running:"выполняется",done:"выполнен"}[item.status]||item.status);
-  if(item.status==="running"&&item.startedAt){
-    return base+" · "+formatDuration(Date.now()-Number(item.startedAt));
+  const durationPrefix=item.durationLabel?String(item.durationLabel)+": ":"";
+  if(item.status==="running"&&item.startedAt&&!item.completedAt){
+    return base+" · "+durationPrefix+formatDuration(Date.now()-Number(item.startedAt));
   }
-  if(item.status==="done"&&item.startedAt&&item.completedAt){
-    return base+" · "+formatDuration(Number(item.completedAt)-Number(item.startedAt));
+  // Saby-only can finish an invocation in a resumable waiting state.
+  // Show its frozen elapsed time rather than restarting the UI clock.
+  if((item.status==="done"||item.durationLabel)&&item.startedAt&&item.completedAt){
+    return base+" · "+durationPrefix+formatDuration(Number(item.completedAt)-Number(item.startedAt));
   }
   return base;
 }
@@ -722,6 +725,10 @@ function setProgress(p){
       " · на проверку: "+Number(stats.review||0)+
       (stats.passIndex===1&&Number.isFinite(stats.retryPending)?" · кандидатов на повтор: до "+stats.retryPending:"")+
       (stats.retrySkippedScopedEmpty?" · подтверждено пустых запросов: "+stats.retrySkippedScopedEmpty:"")+
+      (stats.regionalTiming?.segments>1&&Number.isSafeInteger(stats.regionalTiming.recorded_active_ms)&&
+        stats.regionalTiming.recorded_active_ms>=0?
+        " · учтённое время прохода: "+formatDuration(stats.regionalTiming.recorded_active_ms)+
+        (stats.regionalTiming.prior_time_unknown?" (предыдущая история неполная)":" (без перерывов между запусками)"):"")+
       (p.sabyRecoveryText?" · "+p.sabyRecoveryText:"");
   }else if(p.phase==="priority"){
     e.contactBox.hidden=true;
