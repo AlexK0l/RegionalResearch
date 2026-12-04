@@ -8,6 +8,7 @@ import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyE
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
 import {runSabyStage12OwnerWindow} from "./sabyStage12OwnerWindow.js";
+import {sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "./sabyStage12LocalReplay.js";
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
@@ -171,6 +172,22 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // is disabled or fails; never silently lose those recovered rows.
     if(error instanceof SabyReview&&error.scope==="company")throw error;
     emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
+    if(prepared?.appliedOwner){
+      const started=performance.now();
+      // The exact receipt was already imported by the local data plane.
+      // Resolve only the remaining fields, without re-parsing or applying
+      // the historical report again. Fresh owner proof remains mandatory.
+      const owner=prepared.appliedOwner,row={inn:task.inn,name:task.row["Организация"]};
+      try{
+        const source=structuredClone(task.row),hint=freshSabyExportSourceRow(row,owner);
+        source.__evidence={...source.__evidence,...hint.__evidence};
+        await pace();const c=await openCard(l.page,row,settings,{sourceRow:source,onEvent});
+        if(!sameSabyExportVerifiedOwner(c.owner,owner))
+          throw new SabyReview("Saby: cached owner changed",{scope:"company",code:"card_changed"});
+        return await collectOnCard(l.page,task.row,settings,mask,c);
+      }finally{emit("stage12_local_gap_supplement",{inn:task.inn,contacts:mask.contacts,financials:mask.financials,
+        fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}
+    }
     if(prepared?.cached){
       const started=performance.now();
       // A cached source is not a new live card proof. Resolve its exact
@@ -293,6 +310,16 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // page, focus switch or card proof is needed to read its bytes.
         const previous=store?.ticketFor(task.inn);
         if(previous?.state==="parsed"){
+          if(ownerEngine){
+            const disposition=sabyLocalReceiptDisposition(task.row,previous);
+            if(disposition==="already_applied"){
+              emit("stage12_local_receipt_reused",{inn:task.inn,new_save:false});
+              return {kind:"card",appliedOwner:{...previous.owner,verified:true},
+                mask:remainingSabyLocalReceiptSections(task.row,task.sections)};
+            }
+            if(disposition!=="local_import")
+              throw new SabyReview("Saby: stored workbook conflict",{scope:"company",code:"card_changed"});
+          }
           const c=await store.cached(task.inn),owner={...c.ticket.owner,verified:true};
           emit("stage12_export_cache_hit",{inn:task.inn});
           const cached=workbookPlan(task,owner,c.observation,c.ticket);

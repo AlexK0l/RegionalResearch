@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {createSabyExportQueue} from "./sabyExportQueue.js";
+import {sabyNameMatches} from "./sabyEnrichment.js";
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_EXPORT_STORE_"+c);};
@@ -28,6 +29,44 @@ async function atomic(dir,name,value,{replace=false}={}){
   else {await fs.link(tmp,file);await fs.unlink(tmp);}
   await syncDir(dir);
 }
+// The observation is immutable and fsynced BEFORE the atomic parsed
+// ledger transition. Both the writer and the independent local reader
+// use the identical receipt/hash/owner contract.
+async function readParsedObservation(dir,t){
+  need(t.state==="parsed","OBSERVATION_STATE");
+  const x=await read(path.join(dir,"observation-"+t.id+".json")),o=x.observation;
+  need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&x.sha===hash(JSON.stringify(o))&&
+    o.file_sha256===t.file_sha256&&o.identity?.status==="matched_export"&&
+    o.identity.inn===t.owner.inn&&o.identity.kpp===t.owner.kpp&&
+    sabyNameMatches(o.identity.name,t.owner.name),"OBSERVATION_HASH");
+  return {ticket:structuredClone(t),observation:o};
+}
+
+// Read one atomic ledger snapshot without creating directories, acquiring
+// the account lock, or changing any ticket. Only its parsed immutable
+// observations are exposed. A concurrent writer may add a new observation
+// later; the next invocation/recovery reads that new snapshot. Never read
+// a ready/uncertain observation as if it were already a parsed receipt.
+export async function readSabyStage12LocalReceipts({directory,account,sweepId}={}){
+  need(path.isAbsolute(directory||"")&&typeof account==="string"&&account.trim()&&uuid(sweepId),"CONFIG");
+  const root=path.join(directory,hash(account.trim().toLowerCase()));
+  const dir=path.join(root,"sweep-"+sweepId);
+  for(const d of [directory,root,dir]){
+    let stat;try{stat=await fs.lstat(d);}catch(e){if(e?.code==="ENOENT")return null;throw e;}
+    need(stat.isDirectory()&&await fs.realpath(d)===d,"LOCAL_PATH");
+  }
+  const ledger=createSabyExportQueue({snapshot:await read(path.join(dir,"ledger.json")),
+    maxPending:2,persist:async()=>{throw Error("SABY_STAGE12_EXPORT_STORE_READ_ONLY");}}).snapshot();
+  const byInn=new Map(ledger.items.filter(t=>t.state==="parsed"&&!t.file_source).map(t=>[t.owner.inn,t]));
+  return {
+    items:()=>structuredClone(ledger.items),
+    async cached(inn){
+      const t=byInn.get(inn);
+      return t?readParsedObservation(dir,t):null;
+    }
+  };
+}
+
 export async function openSabyStage12ExportStore({directory,account,sweepId}={}){
   need(path.isAbsolute(directory||"")&&typeof account==="string"&&account.trim()&&uuid(sweepId),"CONFIG");
   await fs.mkdir(directory,{recursive:true,mode:0o700});
@@ -132,10 +171,7 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       async cached(inn){
         const t=queue.snapshot().items.find(x=>x.owner.inn===inn);
         if(t?.state!=="parsed")return null;
-        const x=await read(path.join(dir,"observation-"+t.id+".json")),o=x.observation;
-        need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&x.sha===hash(JSON.stringify(o))&&o.file_sha256===t.file_sha256&&
-          o.identity?.status==="matched_export"&&o.identity.inn===inn&&o.identity.kpp===t.owner.kpp,"OBSERVATION_HASH");
-        return {ticket:t,observation:o};
+        return readParsedObservation(dir,t);
       }
     };
   }catch(error){await close();throw error;}

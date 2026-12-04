@@ -23,3 +23,9 @@ Use a distinct controlled cohort, no duplicate Save on previously acknowledged/u
 ## First implementation
 
 `src/sabyStage12OwnerWindow.js` separates foreground transaction stages and records per-operation timing. It uses existing callbacks and receipt store, no new browser pages. `SABY_STAGE12_LOOKUP_OVERLAP=owner` explicitly selects it on this branch, forces one server slot and one UI lane. Added deterministic failure/commit tests and the existing actual XLSX-byte fixture under the new scheduler. This is the initial control-plane replacement, not a measured acceleration or finished data-plane redesign.
+
+## Independent local replay implemented
+
+The current sweep's atomic ledger is now readable without a browser or account-lock mutation. Only parsed, immutable, hash-checked automated observations qualify. Before browser admission and after recovery, the owner engine applies previously unapplied files via the existing workbook-first parser/record contract and regional phone-claim reconciliation. Exact matching INN, name, KPP and compatible private route are mandatory; different stored workbook hashes/owner conflicts are not overwritten. Newer independent financial evidence and card timestamps remain intact. Eight-file bounded local checkpoints are replayable by file hash. These operations do not alter any attempted key, full-card mask or retry budget, and expose a separate local-import count. They can salvage data even when a different receipt prevents new Saves. Once the same report is applied, a later retry can go directly to actual remaining field collection rather than reconstructing/reapplying that workbook. No mass export or repeat Save. Other production modes remain unchanged.
+
+This is local reconciliation for the current sweep, not permission to copy arbitrary historical data from other sweeps. An unknown submission is still blocked, and an unresolved file/owner conflict is not silently resolved.

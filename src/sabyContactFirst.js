@@ -8,6 +8,8 @@ import path from "node:path";
 import os from "node:os";
 import {createSabyStage12ExcelSession,sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
 import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
+import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
+import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
@@ -179,6 +181,8 @@ export async function runSabyContactFirst({
     startedAt:invocationStarted,now:monotonicNow});
   const fullCard=state.strategy===SABY_FULL_CARD_STRATEGY;
   const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
+  const localReplay=useExcel&&String(env.SABY_STAGE12_LOOKUP_OVERLAP??"").toLowerCase()==="owner"&&
+    typeof env.SABY_LOGIN==="string"&&Boolean(env.SABY_LOGIN.trim());
   if(useExcel||passState?.xlsx_pipeline_id){
     const id=passState?.xlsx_pipeline_id??randomUUID();
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
@@ -186,6 +190,7 @@ export async function runSabyContactFirst({
     if(passState?.closed_browser_repair)state.closed_browser_repair=structuredClone(passState.closed_browser_repair);
     if(passState?.xlsx_navigation?.checked===true)state.xlsx_navigation=structuredClone(passState.xlsx_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
+    state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
@@ -284,6 +289,7 @@ export async function runSabyContactFirst({
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
+          xlsxLocalImports:state.xlsx_local_imports,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
@@ -309,6 +315,51 @@ export async function runSabyContactFirst({
     sabyAddTiming(state.timing,"checkpoint_ms",performance.now()-start);
     return out;
   };
+  // Reconcile immutable local data BEFORE opening Chromium, and once
+  // more after recovery of a previously acknowledged receipt. Read
+  // only the current sweep, never borrow another sweep's unverified
+  // owner or old file. The regional attempt keys remain untouched.
+  const replayLocalReceipts=async()=>{
+    if(!localReplay)return;
+    const began=performance.now();
+    const local=await readSabyStage12LocalReceipts({
+      directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
+      account:env.SABY_LOGIN,sweepId:state.xlsx_pipeline_id});
+    if(!local)return;
+    const allowed=new Set(state.planned_inns),summary={applied:0,already_applied:0,
+      owner_conflict:0,different_workbook:0,ignored:0};
+    for(const ticket of local.items()){
+      abort();
+      if(ticket.state!=="parsed"||ticket.file_source)continue;
+      const entry=byInn.get(ticket.owner.inn);
+      if(!entry||!allowed.has(ticket.owner.inn)||ceased.has(entry)){summary.ignored++;continue;}
+      const disposition=sabyLocalReceiptDisposition(entry.row,ticket);
+      if(disposition!=="local_import"){summary[disposition]++;continue;}
+      const cached=await local.cached(ticket.owner.inn);
+      if(!cached)throw Error("SABY_STAGE12_LOCAL_RECEIPT_MISSING");
+      const {record,preserveVerifiedAt}=planSabyLocalReceiptImport({...cached,row:entry.row,
+        transport:entry.transport,phoneOwners:ownerMap});
+      if(!record)throw Error("SABY_STAGE12_LOCAL_PLAN_CHANGED");
+      const beforePhones=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
+      phoneClaims.observe(entry.row,record);
+      const applied=applySabyEnrichment(entry.row,record,{phoneOwners:ownerMap,transport:entry.transport});
+      if(applied.status!=="ok")throw Error("SABY_STAGE12_LOCAL_IMPORT_OWNER");
+      if(preserveVerifiedAt)entry.row.__evidence.saby.verified_at=preserveVerifiedAt;
+      refreshClaims(phoneClaims.reconcile(entry.row,beforePhones));
+      gaps.set(entry,workGaps(entry));
+      for(const [stat,flag] of [["phonesAdded","phoneAdded"],["emailsAdded","emailAdded"],
+        ["transportsAdded","transportAdded"],["revenuesAdded","revenueAdded"],["employeesAdded","employeesAdded"]])
+        if(applied[flag])state.stats[stat]++;
+      summary.applied++;state.xlsx_local_imports++;
+      // Bounded local-only checkpoint groups, independent of browser
+      // visit timing. Crash before checkpoint just replays the same
+      // immutable file; no new Save or UI attempt is needed.
+      if(summary.applied%8===0){await save();reclaim();}
+    }
+    if(summary.applied%8!==0)await save();
+    console.info("[SABY_STAGE12_LOCAL_REPLAY] "+JSON.stringify({...summary,
+      elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
+  };
   if(!settings.enabled)return snapshot(true);
   abort();
   // Save the migrated cursor BEFORE acquiring Chromium. A memory pause
@@ -317,6 +368,7 @@ export async function runSabyContactFirst({
     console.info("[SABY_FULL_CARD_MIGRATED] "+JSON.stringify(state.full_card_migration));
   // Save before waiting for RAM so a competing Saby job can yield safely.
   await save();
+  await replayLocalReceipts();
   // Skip entirely completed/empty plans without opening Chromium.
   if(!planned.length||state.phase_index===PHASES.length){
     state.phase_index=PHASES.length;
@@ -344,6 +396,7 @@ export async function runSabyContactFirst({
     try{
     if(pipeline?.authenticated===false)throw new SabyBrowserSessionLost("authentication_unavailable");
     requireSabyBrowserSession(page,ctx.context);
+    await replayLocalReceipts();
     if(pipeline?.exportsEnabled===false){
       if(pipeline.recoveryRotation===true)return "rotate";
       log("SABY_STAGE12_XLSX_BLOCKED",{reason:"account_export_journal_not_ready",
