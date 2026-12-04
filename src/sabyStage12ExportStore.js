@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {createSabyExportQueue} from "./sabyExportQueue.js";
+import {RYAZAN_LEGACY_RECEIPT,isRyazanLegacyTicket,validRyazanLegacyIntent,validateRyazanLegacyProof} from "./sabyLegacyReceiptRecovery.js";
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_EXPORT_STORE_"+c);};
@@ -85,6 +86,21 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
     }
     const queue=currentQueue;
     const outstandingTicket=r=>r.queue.snapshot().items.find(t=>t.id===r.id);
+    const legacyRef=()=>{
+      const r=initialOutstanding.length===1?initialOutstanding[0]:null,t=r&&outstandingTicket(r);
+      need(!closed&&r?.sweepId===RYAZAN_LEGACY_RECEIPT.sweepId&&isRyazanLegacyTicket(t)&&!terminal(t),"LEGACY_SCOPE");
+      return {r,t};
+    };
+    const optional=async(d,n)=>{
+      try{return await read(path.join(d,n));}catch(e){if(e?.code==="ENOENT")return null;throw e;}
+    };
+    const legacyIntent=async(r,t)=>{
+      const intent=await read(path.join(r.dir,"receipt-intent-"+t.id+".json"));
+      need(validRyazanLegacyIntent(t,intent),"LEGACY_INTENT");
+      for(const name of ["receipt-fast-ready-","receipt-notice-","receipt-pending-"])
+        need(await optional(r.dir,name+t.id+".json")===null,"LEGACY_COMPETING_PROOF");
+      return intent;
+    };
     const recoveryRef=(descriptor)=>{
       need(!closed&&descriptor?.ticket?.id&&descriptor.sweepId,"RECOVERY_REF");
       const r=initialOutstanding.find(x=>x.sweepId===descriptor.sweepId&&x.id===descriptor.ticket.id),t=r&&outstandingTicket(r);
@@ -103,6 +119,25 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
         return !terminal(t)&&["submitted","ready","uncertain"].includes(t.state)&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")?
           [{sweepId:r.sweepId,ticket:t}]:[];
       }),
+      async ryazanLegacyRecovery(){
+        const {r,t}=legacyRef();
+        const evidence=await read(path.join(r.dir,"supplement-"+t.id+".json"));
+        return {sweepId:r.sweepId,ticket:t,evidence,
+          ...(t.receipt_key?{}:{intent:await legacyIntent(r,t)})};
+      },
+      async reconcileRyazanLegacyReady(result){
+        const {r,t}=legacyRef(),intent=await legacyIntent(r,t);
+        const key=validateRyazanLegacyProof(t,intent,result?.proof);
+        need(key&&result.status==="ready"&&result.receipt_key===key&&!excluded.has(key),"LEGACY_PROOF");
+        const filename="receipt-legacy-recovery-"+t.id+".json",old=await optional(r.dir,filename);
+        if(old)need(validateRyazanLegacyProof(t,intent,old)===key,"LEGACY_PROOF_CONFLICT");
+        else await atomic(r.dir,filename,result.proof);
+        // Fsync the real ordered-window evidence BEFORE READY. A retry
+        // after a crash must still freshly verify the same candidate.
+        const ready=await r.queue.reconcileRyazanLegacyReady(t.id,intent,result.proof);
+        excluded.add(key);
+        return {sweepId:r.sweepId,ticket:ready};
+      },
       async recoverySupplement(descriptor){
         const {r,t}=recoveryRef(descriptor);
         return read(path.join(r.dir,"supplement-"+t.id+".json"));
