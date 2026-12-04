@@ -198,6 +198,7 @@ export async function runSabyOnlyContinuation({
   const stageStatuses=STEPS.map((name,i)=>({
     step:i+1,name,
     status:i===11?"running":i===12?"waiting":"done",
+    ...(i===11?{startedAt,durationLabel:"текущий запуск"}:{}),
     detail:i===11?"Saby из SQLite · без OpenAI":i===12?"Ожидает Saby":"из сохранённого исследования"
   }));
   const report=async (stats,finished=false,paused=false)=>{
@@ -295,6 +296,10 @@ export async function runSabyOnlyContinuation({
   }
 
   const stage12Timing=stage12Timer.stop();
+  // Wall clock for the visible current invocation only. The durable
+  // regional clock remains the independent accumulated active metric.
+  stageStatuses[11].completedAt=Date.now();
+  stageStatuses[12].startedAt=stageStatuses[11].completedAt;
   if(outcome.passState)stage12Timing.saby_pass_state=outcome.passState;
   await onProgress({phase:"priority",step:13,percent:99,
     statuses:stageStatuses.map((s,i)=>i===11
@@ -343,6 +348,7 @@ export async function runSabyOnlyContinuation({
     priority_ai_stats:priorityAIStats,
     ...stage12Timing
   });
+  stageStatuses[12].completedAt=Date.now();
   await report(outcome.stats,true,paused);
   return {
     mode:"saby_only",region:String(source.region),result,
