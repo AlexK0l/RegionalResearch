@@ -39,7 +39,9 @@ test("unsubmitted modal and systemic search failure preserve cursor",async()=>{
     if(stage==="prepare")h.opts.prepare=async()=>{throw Error("systemic");};
     else h.opts.submit=async()=>null;
     const r=await runSabyStage12OwnerWindow(h.opts);
-    assert.deepEqual(r.outcomes,[]);assert.equal(r.stoppedByPolicy,true);
+    assert.deepEqual(r.outcomes,[]);assert.equal(r.stoppedByPolicy,false);
+    assert.equal(r.rotate,true);assert.equal(r.recoveryRotation,true);
+    assert.deepEqual(r.deferredTasks,[{key:"full:1",operation:"prepare"}]);
     assert.deepEqual(r.unprocessed,tasks.map(t=>t.key));
   }
 });

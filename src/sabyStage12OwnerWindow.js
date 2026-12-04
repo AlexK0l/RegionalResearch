@@ -14,7 +14,7 @@ export async function runSabyStage12OwnerWindow({
     new Set(tasks.map(t=>t.key)).size===tasks.length&&new Set(tasks.map(t=>t.inn)).size===tasks.length&&
     [prepare,submit,finish,release,repair,readCard,onError,abort,onEvent,shouldStop,refreshTask,canDeliverParsed].every(f=>typeof f==="function")&&
     (onOutcome===null||typeof onOutcome==="function"),"CONFIG");
-  const results=new Map(),skipped=[];
+  const results=new Map(),skipped=[],deferredTasks=[];
   let rotate=false,stoppedByPolicy=false,recoveryRotation=false;
   async function deliver(x,fields){
     need(!results.has(x.task.key),"DUPLICATE_RESULT");
@@ -35,11 +35,14 @@ export async function runSabyStage12OwnerWindow({
     if((stage==="prepare"||stage==="card")&&company(classified)){
       await deliver(x,{error:classified});return;
     }
-    rotate=true;
-    recoveryRotation=stage==="submit"||stage==="finish"||stage==="release"||stage==="repair";
-    stoppedByPolicy=!recoveryRotation;
+    // Close the context at this transaction boundary. The regional
+    // scheduler may move this owner behind fresh work in the next
+    // context, only after the account receipt guard has passed.
+    rotate=true;recoveryRotation=true;
+    const consumed=results.has(x.task.key);
+    if(!consumed)deferredTasks.push({key:x.task.key,operation:stage});
     onEvent({stage:"stage12_owner_deferred",inn:x.task.inn,operation:stage,
-      new_save:false,visit_consumed:results.has(x.task.key)});
+      new_save:false,visit_consumed:consumed});
   }
   for(const original of tasks){
     abort();if(shouldStop()){stoppedByPolicy=true;break;}
@@ -100,6 +103,6 @@ export async function runSabyStage12OwnerWindow({
     need(record,"REPAIR_RECORD");await deliver(x,{record});
   }
   return {outcomes:tasks.flatMap(t=>results.has(t.key)?[results.get(t.key)]:[]),
-    skipped,rotate,stoppedByPolicy,recoveryRotation,
+    skipped,rotate,stoppedByPolicy,recoveryRotation,deferredTasks,
     unprocessed:tasks.filter(t=>!results.has(t.key)&&!skipped.includes(t.key)).map(t=>t.key)};
 }
