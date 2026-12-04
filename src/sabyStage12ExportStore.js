@@ -6,6 +6,7 @@ import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {createSabyExportQueue} from "./sabyExportQueue.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
+import {validSabyReceiptNotice,validateSabyDurableReceiptProof,validReadyWindow} from "./sabySerialReceiptProof.js";
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_EXPORT_STORE_"+c);};
@@ -124,6 +125,43 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
     }
     const queue=currentQueue;
     const outstandingTicket=r=>r.queue.snapshot().items.find(t=>t.id===r.id);
+    // Inspect the entire account BEFORE restoring a lost acknowledgement:
+    // another unresolved submission or a key already used by any sweep
+    // makes the serial proof ineligible. Intent-only is never enough.
+    const localAcknowledgments=[];
+    let unknownEvidence=null;
+    const optional=async(d,name)=>{
+      try{return await read(path.join(d,name));}
+      catch(e){if(e?.code==="ENOENT")return null;throw e;}
+    };
+    if(initialOutstanding.length===1){
+      const r=initialOutstanding[0],t=outstandingTicket(r);
+      if(!t.receipt_key&&(t.state==="reserved"||t.state==="uncertain"&&t.reason==="submission_uncertain")){
+        const intent=await optional(r.dir,"receipt-intent-"+t.id+".json"),
+          fast=await optional(r.dir,"receipt-fast-ready-"+t.id+".json"),
+          pending=await optional(r.dir,"receipt-pending-"+t.id+".json");
+        if(fast||pending){
+          const proofs=[fast,pending].filter(Boolean),keys=proofs.map(p=>validateSabyDurableReceiptProof(t,intent,p));
+          if(keys.every(k=>k&&k===keys[0])&&!excluded.has(keys[0])){
+            const restored=await r.queue.reconcileUnacknowledgedReceipt(t.id,intent,proofs[0]);
+            excluded.add(restored.receipt_key);
+            localAcknowledgments.push({inn:t.owner.inn,mode:fast?"ready_window":"pending_window"});
+          }
+          // Invalid or competing persisted proof remains blocked.
+        }else{
+          const notice=await optional(r.dir,"receipt-notice-"+t.id+".json");
+          if(validSabyReceiptNotice(t,intent,notice)&&validReadyWindow(intent.before))
+            unknownEvidence={sweepId:r.sweepId,ticket:t,intent,notice};
+        }
+      }
+    }
+    const unknownRef=descriptor=>{
+      const r=initialOutstanding.length===1?initialOutstanding[0]:null,t=r&&outstandingTicket(r);
+      need(!closed&&unknownEvidence&&descriptor?.sweepId===unknownEvidence.sweepId&&
+        descriptor?.ticket?.id===unknownEvidence.ticket.id&&t&&!t.receipt_key&&
+        validSabyReceiptNotice(t,unknownEvidence.intent,unknownEvidence.notice),"UNKNOWN_RECOVERY_REF");
+      return {r,t};
+    };
     const recoveryRef=(descriptor)=>{
       need(!closed&&descriptor?.ticket?.id&&descriptor.sweepId,"RECOVERY_REF");
       const r=initialOutstanding.find(x=>x.sweepId===descriptor.sweepId&&x.id===descriptor.ticket.id),t=r&&outstandingTicket(r);
@@ -142,8 +180,21 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
         return !terminal(t)&&["submitted","ready","uncertain"].includes(t.state)&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")?
           [{sweepId:r.sweepId,ticket:t}]:[];
       }),
+      localAcknowledgments:()=>structuredClone(localAcknowledgments),
+      unknownRecoverable:()=>unknownEvidence?[structuredClone(unknownEvidence)]:[],
+      async reconcileRecoveredUnknown(descriptor,result){
+        const {r,t}=unknownRef(descriptor),{intent,notice}=unknownEvidence,proof=result?.proof;
+        const key=validateSabyDurableReceiptProof(t,intent,proof);
+        need(key&&result.status==="ready"&&result.receipt_key===key&&!excluded.has(key)&&
+          JSON.stringify(proof.notice)===JSON.stringify(notice.notice),"UNKNOWN_RECOVERY_PROOF");
+        // Crash after this fsync can use the same local proof on restart.
+        await atomic(r.dir,"receipt-fast-ready-"+t.id+".json",proof);
+        const restored=await r.queue.reconcileUnacknowledgedReceipt(t.id,intent,proof);
+        excluded.add(key);unknownEvidence=null;
+        return {sweepId:r.sweepId,ticket:restored};
+      },
       async recoverySupplement(descriptor){
-        const {r,t}=recoveryRef(descriptor);
+        const {r,t}=descriptor?.ticket?.receipt_key?recoveryRef(descriptor):unknownRef(descriptor);
         return read(path.join(r.dir,"supplement-"+t.id+".json"));
       },
       async reconcileRecoveredReady(descriptor,proof){
@@ -166,6 +217,8 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       persistSupplement:(t,evidence)=>atomic(dir,"supplement-"+t.id+".json",evidence),
       persistIntent:(t,proof)=>atomic(dir,"receipt-intent-"+t.id+".json",proof),
       persistProof:(t,proof)=>atomic(dir,"receipt-fast-ready-"+t.id+".json",proof),
+      persistNotice:(t,proof)=>atomic(dir,"receipt-notice-"+t.id+".json",proof),
+      persistPendingProof:(t,proof)=>atomic(dir,"receipt-pending-"+t.id+".json",proof),
       persistRejected:(t,diagnostic)=>atomic(dir,"rejected-"+t.id+".json",{id:t.id,inn:t.owner.inn,...diagnostic}),
       persistObservation:(t,o)=>writeObservation(dir,t,o),
       async cached(inn){

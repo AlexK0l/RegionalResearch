@@ -118,7 +118,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     if(authenticated){
       store=await openStore({directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
         account:settings.login,sweepId});
-      if(store&&(store.canSave()||store.recoverable?.().some(x=>!recoveryAttempted.has(x.ticket.id)))){
+      for(const ack of store?.localAcknowledgments?.()||[])
+        emit("stage12_receipt_ack_recovered",{...ack,new_save:false});
+      if(store&&(store.canSave()||[...(store.recoverable?.()||[]),...(store.unknownRecoverable?.()||[])]
+        .some(x=>!recoveryAttempted.has(x.ticket.id)))){
         // The old persistent-profile cancellation bug is checked on
         // synthetic local files BEFORE any actual Saby Save.
         const probe=await transferPreflight(context,{onDiagnostic:onEvent});
@@ -174,6 +177,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           return peer?lanes[peer.lane].adapter.concurrentWindow(owner,keys):null;
         }},
         persistReceiptIntent:(t,p)=>store.persistIntent(t,p),persistFastReadyProof:(t,p)=>store.persistProof(t,p),
+        persistReceiptNotice:(t,p)=>store.persistNotice(t,p),persistPendingProof:(t,p)=>store.persistPendingProof(t,p),
         onEvent,openVerifiedCard:row=>lookup(l,row)});
     }
     return l;
@@ -261,10 +265,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // no new Save or paid request is issued by recovery.
   try{
     if(transferReady&&store?.recoverable){
-      const candidates=store.recoverable().filter(x=>!recoveryAttempted.has(x.ticket.id));
+      const candidates=[...store.recoverable(),...(store.unknownRecoverable?.()||[])]
+        .filter(x=>!recoveryAttempted.has(x.ticket.id));
       if(candidates.length>2){store.block();emit("stage12_recovery_blocked",{reason:"outstanding_limit"});}
-      else for(const descriptor of candidates){
-        abort();const t=descriptor.ticket;recoveryAttempted.add(t.id);
+      else for(let descriptor of candidates){
+        abort();let t=descriptor.ticket;recoveryAttempted.add(t.id);
         const l=await getLane(0),row={inn:t.owner.inn,name:t.owner.name};
         l.task={key:"recovery:"+t.id,row:freshSabyExportSourceRow(row,{...t.owner,verified:true})};
         l.card=null;l.evidence=null;l.modalAttempted=false;
@@ -273,7 +278,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         catch(e){if(e?.code!=="ENOENT")throw e;store.block();emit("stage12_recovery_blocked",{reason:"original_supplement_missing"});break;}
         try{
           await l.page.bringToFront();
-          const proof=await l.adapter.recoverReady(t,{acknowledged:true});
+          let proof;
+          if(!t.receipt_key){
+            proof=await l.adapter.recoverUnacknowledgedReady(t,descriptor);
+            descriptor=await store.reconcileRecoveredUnknown(descriptor,proof);
+            t=descriptor.ticket;
+            emit("stage12_receipt_ack_recovered",{inn:t.owner.inn,mode:"fresh_history",new_save:false});
+          }else proof=await l.adapter.recoverReady(t,{acknowledged:true});
           const ready=await store.reconcileRecoveredReady(descriptor,proof);
           const d=await l.adapter.download(ready);
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
