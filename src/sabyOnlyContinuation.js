@@ -143,7 +143,7 @@ export function sabyOnlyConfigReady(env=process.env) {
 export function sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume=false}={}){
   const id=String(env.SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID||"").trim();
   const sweep=String(env.SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID||"").trim();
-  const uuid=x=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
+  const uuid=x=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
   const original=memoryResume?source.saby_continuation_source_job_id:sourceJobId;
   // Always discard the internal flag supplied by external configuration.
   const effective={...env,SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"false"};

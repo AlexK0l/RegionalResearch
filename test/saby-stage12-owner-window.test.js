@@ -71,7 +71,8 @@ test("durable cursor write failure is fatal, not converted to browser retry",asy
 });
 
 test("missing repair result leaves a terminal receipt's owner pending, not completed",async()=>{
-  const h=fixture();h.opts.finish=async x=>({record:null,plan:null,terminal:{state:"fallback"}});
+  const h=fixture(),finish=h.opts.finish;
+  h.opts.finish=async x=>{await finish(x);return {record:null,plan:null,terminal:{state:"fallback"}};};
   h.opts.repair=async()=>null;
   const r=await runSabyStage12OwnerWindow(h.opts);
   assert.deepEqual(r.outcomes,[]);assert.deepEqual(r.deferredTasks,[{key:"full:1",operation:"repair"}]);
