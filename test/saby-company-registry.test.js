@@ -80,3 +80,15 @@ test("historical exact route reused without factual promotion, conflicting route
   add({...p,route:route.replace("07a74800","07a74801")},"second");
   assert.equal(registry.resolve(target()).status,"review");
 });
+
+test("repeated historic source references share the immutable detailed payload",t=>{
+  const {registry}=fixture(t),row=target();
+  row.__evidence={saby_navigation_hint:{inn,name,kpp,source_url:route,verified_at:at}};
+  const p=projectSabyRegistryCheckpointRow(row),digest=sabyRegistryDigest(JSON.stringify(p));
+  for(let i=0;i<3;i++)registry.importSource({kind:"checkpoint",scope:"verified_saby",sourceRef:"checkpoint-"+i,digest,rows:[p]});
+  assert.equal(registry.summary().observations,3);
+  const a=registry.resolve(target());
+  assert.equal(a.observations.length,1);
+  assert.equal(a.observations[0].raw,undefined);
+  assert.deepEqual(registry.observation({sourceId:a.observations[0].source.id,payloadHash:a.observations[0].source.payload_hash}),p);
+});

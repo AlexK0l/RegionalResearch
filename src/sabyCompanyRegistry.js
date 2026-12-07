@@ -30,16 +30,16 @@ export const sabyRegistryAccount=login=>{
 export function sabyRegistryPath(env=process.env){return path.resolve(env.SABY_COMPANY_REGISTRY_PATH||"data/saby_companies.sqlite");}
 
 function validRoute(row,inn,kpp){
-  if(inn.length!==10||!/^\d{9}$/.test(kpp))return null;
+  if(inn.length===10?!/^\d{9}$/.test(kpp):inn.length!==12||kpp!=="")return null;
   const old=row.__evidence?.saby,hint=row.__evidence?.saby_navigation_hint;
   const candidates=[];
   if(sabyStoredSectionCoverage(row).trusted&&old.kpp===kpp&&date(old.verified_at)){
     const u=safeSabyNavigationUrl(old.source_url);
     if(u)candidates.push({route:u,verified_at:canonicalDate(old.verified_at)});
   }
-  const hinted=storedSabyNavigationHint(row);
-  if(hinted&&hint.kpp===kpp&&hint.inn===inn&&date(hint.verified_at))
-    candidates.push({route:hinted,verified_at:canonicalDate(hint.verified_at)});
+  const hinted=hint?.inn===inn&&hint.name===label(row["Организация"])&&
+    label(hint.kpp)===kpp&&date(hint.verified_at)?safeSabyNavigationUrl(hint.source_url):null;
+  if(hinted)candidates.push({route:hinted,verified_at:canonicalDate(hint.verified_at)});
   if(unique(candidates.map(x=>cardId(x.route))).length!==1)return null;
   return candidates.sort((a,b)=>b.verified_at.localeCompare(a.verified_at))[0];
 }
@@ -69,7 +69,7 @@ export function projectSabyRegistryCheckpointRow(row){
   else if(wb){fleet_count=wb.count;fleet_status="reported_positive";}
   else if(partial?.announced_count>0){fleet_count=partial.announced_count;fleet_status="partial_positive";}
   const ogrn=label(row["ОГРН"]);
-  return {inn,kpp,name,ogrn:/^\d{13}$/.test(ogrn)?ogrn:"",
+  return {inn,kpp,name,ogrn:(inn.length===10?/^\d{13}$/:/^\d{15}$/).test(ogrn)?ogrn:"",
     phones,emails,employees:f?.employees??null,revenue_rub:f?.revenue_rub??null,revenue_year:f?.revenue_year??null,
     fleet_status,fleet_count,...route,
     raw:{collection:trusted?old.collection:null,
@@ -97,7 +97,7 @@ function validateRow(r,kind,scope){
     need(r.route===null&&r.verified_at===null&&r.revenue_year===null&&r.fleet_count===null&&
       r.fleet_status===(scope==="fleet_any"?"filter_positive":"unknown"),"BULK_PROOF");
   }else{
-    need(r.inn.length===10&&safeSabyNavigationUrl(r.route)===r.route&&date(r.verified_at)&&
+    need((kind!=="receipt"||r.inn.length===10)&&safeSabyNavigationUrl(r.route)===r.route&&date(r.verified_at)&&
       r.fleet_status!=="filter_positive"&&
       (r.fleet_status==="unknown"?r.fleet_count===null:r.fleet_status==="verified_zero"?r.fleet_count===0:r.fleet_count>0),"OWNER_PROOF");
   }
@@ -123,10 +123,13 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       db.exec("BEGIN IMMEDIATE");
       try{
         db.exec("CREATE TABLE sources (id TEXT PRIMARY KEY,account TEXT NOT NULL,kind TEXT NOT NULL,scope TEXT NOT NULL,region TEXT NOT NULL,source_ref TEXT NOT NULL,digest TEXT NOT NULL,observed_at TEXT,imported_at TEXT NOT NULL,row_count INTEGER NOT NULL,UNIQUE(account,kind,source_ref,digest)) STRICT;"+
-          "CREATE TABLE observations (source_id TEXT NOT NULL REFERENCES sources(id),ordinal INTEGER NOT NULL,inn TEXT NOT NULL,kpp TEXT NOT NULL,name TEXT NOT NULL,ogrn TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(source_id,ordinal)) STRICT;"+
-          "CREATE INDEX observation_inn ON observations(inn,source_id);"+
-          "CREATE TABLE phone_claims (source_id TEXT NOT NULL,ordinal INTEGER NOT NULL,phone TEXT NOT NULL,inn TEXT NOT NULL,PRIMARY KEY(source_id,ordinal,phone),FOREIGN KEY(source_id,ordinal) REFERENCES observations(source_id,ordinal)) STRICT;"+
-          "CREATE INDEX claims_phone ON phone_claims(phone,inn,source_id);"+
+          // Identical per-owner projections across old regional snapshots
+          // share one body. Detailed historical vehicle arrays are never
+          // loaded by the normal indexed route/field lookup.
+          "CREATE TABLE payloads (hash TEXT PRIMARY KEY,body TEXT NOT NULL,projection TEXT NOT NULL) STRICT;"+
+          "CREATE TABLE observations (source_id TEXT NOT NULL REFERENCES sources(id),ordinal INTEGER NOT NULL,inn TEXT NOT NULL,kpp TEXT NOT NULL,payload_hash TEXT NOT NULL REFERENCES payloads(hash),PRIMARY KEY(source_id,ordinal)) STRICT;"+
+          "CREATE INDEX observation_inn ON observations(inn,source_id,payload_hash);"+
+          "CREATE TABLE phone_claims (account TEXT NOT NULL,inn TEXT NOT NULL,phone TEXT NOT NULL,PRIMARY KEY(account,phone,inn)) STRICT;"+
           "PRAGMA application_id=1381126983; PRAGMA user_version=1;");
         db.exec("COMMIT");
       }catch(e){db.exec("ROLLBACK");throw e;}
@@ -158,17 +161,31 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         }
         db.prepare("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?)").run(
           id,account,kind,scope,region,ref,digest,at,new Date().toISOString(),rows.length);
-        const insert=db.prepare("INSERT INTO observations VALUES (?,?,?,?,?,?,?)");
-        const claim=db.prepare("INSERT INTO phone_claims VALUES (?,?,?,?)");
+        const body=db.prepare("INSERT INTO payloads VALUES (?,?,?) ON CONFLICT(hash) DO NOTHING");
+        const insert=db.prepare("INSERT INTO observations VALUES (?,?,?,?,?)");
+        const claim=db.prepare("INSERT INTO phone_claims VALUES (?,?,?) ON CONFLICT DO NOTHING");
         for(let i=0;i<rows.length;i++){
-          const r=rows[i];insert.run(id,i,r.inn,r.kpp,r.name,r.ogrn,encoded[i]);
-          for(const p of r.phones)claim.run(id,i,p,r.inn);
+          const r=rows[i],hash=sabyRegistryDigest(encoded[i]),{raw,...projection}=r;
+          body.run(hash,encoded[i],JSON.stringify(projection));insert.run(id,i,r.inn,r.kpp,hash);
+          for(const p of r.phones)claim.run(account,r.inn,p);
         }
         db.exec("COMMIT");return {id,inserted:rows.length,already_imported:false};
       }catch(e){db.exec("ROLLBACK");throw e;}
     };
-    const lookup=db.prepare("SELECT o.body,s.id,s.kind,s.scope,s.region,s.observed_at,s.imported_at FROM observations o JOIN sources s ON s.id=o.source_id WHERE o.inn=? AND s.account=? ORDER BY s.observed_at DESC,s.imported_at DESC,s.id LIMIT 501");
-    const phoneOwners=db.prepare("SELECT DISTINCT p.inn FROM phone_claims p JOIN sources s ON s.id=p.source_id WHERE p.phone=? AND s.account=? LIMIT 2");
+    const lookup=db.prepare("WITH selected AS (SELECT o.payload_hash,s.id,s.kind,s.scope,s.region,s.observed_at,s.imported_at,"+
+      "row_number() OVER (PARTITION BY o.payload_hash ORDER BY s.observed_at DESC,s.imported_at DESC,s.id) AS rn "+
+      "FROM observations o JOIN sources s ON s.id=o.source_id WHERE o.inn=? AND s.account=?) "+
+      "SELECT s.*,p.projection AS body FROM selected s JOIN payloads p ON p.hash=s.payload_hash WHERE s.rn=1 "+
+      "ORDER BY s.observed_at DESC,s.imported_at DESC,s.id LIMIT 501");
+    const phoneOwners=db.prepare("SELECT inn FROM phone_claims WHERE phone=? AND account=? LIMIT 2");
+    const getObservation=db.prepare("SELECT p.body FROM observations o JOIN sources s ON s.id=o.source_id JOIN payloads p ON p.hash=o.payload_hash WHERE s.account=? AND s.id=? AND o.payload_hash=?");
+    const observation=({sourceId,payloadHash})=>{
+      need(hex(sourceId)&&hex(payloadHash),"OBSERVATION_ID");
+      const x=getObservation.get(account,sourceId,payloadHash);
+      if(!x)return null;
+      need(sabyRegistryDigest(x.body)===payloadHash,"OBSERVATION_HASH");
+      return JSON.parse(x.body);
+    };
     const resolve=row=>{
       const inn=sabyInn(row?.["ИНН"]),name=label(row?.["Организация"]);
       if(!verifiedInnChecksum(inn)||!name)return {status:"unmatched"};
@@ -178,7 +195,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       const old=row.__evidence?.saby,h=row.__evidence?.saby_navigation_hint;
       const kp=unique([label(row["КПП"]),old?.inn===inn?label(old.kpp):"",h?.inn===inn?label(h.kpp):""].filter(Boolean));
       if(kp.length>1)return {status:"review",reason:"target_kpp_conflict"};
-      const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,kind:x.kind,scope:x.scope,region:x.region,observed_at:x.observed_at}}));
+      const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,payload_hash:x.payload_hash,kind:x.kind,scope:x.scope,region:x.region,observed_at:x.observed_at}}));
       const candidates=kp.length?all.filter(x=>x.kpp===kp[0]):all;
       if(!candidates.length||unique(candidates.map(x=>x.kpp)).length!==1||
         candidates.some(x=>!sameRegisteredName(name,x.name)))
@@ -212,7 +229,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         observations:db.prepare("SELECT count(*) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n,
         companies:db.prepare("SELECT count(DISTINCT o.inn) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n};
     }
-    return {importSource,resolve,summary,close:()=>db.close()};
+    return {importSource,resolve,observation,summary,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 
