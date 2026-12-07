@@ -137,6 +137,39 @@ export function sabyOnlyConfigReady(env=process.env) {
     sabyFleetTreeProductionEnabled(env);
 }
 
+// This selector is used only by the explicit Saby-only continuation.
+// No other full research or unrelated source receives the experimental
+// scheduler. The original source/sweep binding survives memory resumes.
+export function sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume=false}={}){
+  const id=String(env.SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID||"").trim();
+  const sweep=String(env.SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID||"").trim();
+  const pass=String(env.SABY_STAGE12_OWNER_ACCEPTANCE_PHASE||"full").trim();
+  const uuid=x=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
+  const original=memoryResume?source.saby_continuation_source_job_id:sourceJobId;
+  // Always discard the internal flag supplied by external configuration.
+  const effective={...env,SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"false",
+    SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:""};
+  const s=source.saby_pass_state;
+  if(!id&&!sweep)return effective;
+  if(!uuid(id)||!uuid(sweep)||!["full","retry"].includes(pass))throw Error("SABY_OWNER_ACCEPTANCE_CONFIG");
+  if(original!==id)return effective;
+  const expectedPhase=pass==="full"?0:1;
+  if(s?.xlsx_pipeline_id!==sweep||s.strategy!=="full_card_v3"||
+    !(s.phase_index===expectedPhase||memoryResume&&s.phase_index===expectedPhase+1)||
+    String(env.SABY_STAGE12_XLSX_PIPELINE_ENABLED).toLowerCase()!=="true"||
+    String(env.SABY_STAGE12_LOOKUP_OVERLAP||"poll").toLowerCase()!=="poll")
+    throw Error("SABY_OWNER_ACCEPTANCE_SOURCE_CHANGED");
+  return {...effective,SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_STAGE12_EXPORT_MAX_PENDING:"1",SABY_STAGE12_XLSX_PROFILE_MODE:"isolated",
+    // 2026-12-07 live acceptance: all three ordinary-link probes failed
+    // and reopened the same verified card. The next scoped pass must
+    // not repeat that experiment at every normal browser rotation.
+    SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED:pass==="full"?"true":"false",
+    SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:pass==="full"?"true":"false",
+    SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:pass,
+    GIRBO_STAGE_ENABLED:"false",STAGE13_AI_SABY_ONLY_ENABLED:"false"};
+}
+
 export async function runSabyOnlyContinuation({
   checkpoint:input,
   checkpointWritesSynchronous=false,
@@ -163,6 +196,16 @@ export async function runSabyOnlyContinuation({
   // Never change the source checkpoint. Distinct child job IDs are assigned
   // by the HTTP queue; our copied snapshot uses source_mode=saby.
   const source=checked.checkpoint;
+  env=sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume});
+  if(env.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE){
+    if(!contactFirst)throw Error("SABY_OWNER_ACCEPTANCE_REQUIRES_SECTION_SWEEP");
+    console.info("[SABY_OWNER_ACCEPTANCE_START] "+JSON.stringify({
+      source_job_id:sourceJobId,sweep_id:source.saby_pass_state.xlsx_pipeline_id,
+      planned:source.saby_pass_state.planned_inns.length,
+      prior_full:source.saby_pass_state.attempted.filter(k=>k.startsWith("full:")).length,
+      mode:"owner",acceptance_phase:env.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE,
+      catalog_probe:env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED==="true",new_paid_requests:false}));
+  }
   const result=structuredClone(source.final_result);
   // Reset a finished cursor for an explicitly requested NEW sweep before
   // the first durable safe point. A memory pause there must not accidentally
@@ -221,6 +264,10 @@ export async function runSabyOnlyContinuation({
       sabyStats:stats,
       sabyRecoveryText:paused?(stats?.xlsxBlocked?
         "Выгрузки Excel заблокированы: требуется восстановить предыдущий заказ. ":
+        stats?.xlsxAcceptanceLimited?
+        "Контрольный первый проход нового алгоритма завершён; повторный проход сохранён для продолжения. ":
+        stats?.xlsxOwnerDeferred?
+        "Остались задачи после ограниченных системных восстановлений; попытки компаний сохранены. ":
         stats?.circuitOpen||stats?.browserError?
         "Saby недоступен после ограниченных переподключений. ":
         stats?.deadlineReached?"Достигнут лимит времени Saby. ":
@@ -333,7 +380,7 @@ export async function runSabyOnlyContinuation({
   }
   const priorityStats=applyPriorityStage13(result,{aiStats:priorityAIStats});
   priorityStats.commercial_postprocess=finalizeStage13CommercialOutput(result);
-  const paused=Boolean(outcome.stats.circuitOpen || outcome.stats.browserError ||
+  const paused=Boolean(outcome.stats.xlsxAcceptanceLimited || outcome.stats.circuitOpen || outcome.stats.browserError ||
     outcome.stats.deadlineReached ||
     (!outcome.stats.fullSweepCompleted && outcome.deferredInns.length>0));
   const finalPhoneCoverage=contactPhoneCoverage(result);

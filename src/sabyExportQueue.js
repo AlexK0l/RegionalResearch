@@ -6,6 +6,7 @@
 import {randomUUID} from "node:crypto";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
+import {validateSabyDurableReceiptProof} from "./sabySerialReceiptProof.js";
 import {validateRyazanLegacyProof} from "./sabyLegacyReceiptRecovery.js";
 
 import {SABY_EXPORT_REQUEST,matchesSabyExportRequest,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
@@ -118,6 +119,14 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
       const item=lookup(s,id);
       need(item.state==="reserved"&&hex(receiptKey)&&!s.items.some(x=>x.receipt_key===receiptKey),"SUBMISSION");
       return changed(item,"submitted",{receipt_key:receiptKey});
+    });},
+    // A complete, independently revalidated durable correlation proof
+    // can restore an acknowledged key lost before its ledger commit.
+    // Unknown-key intent alone, operator guess and duplicate key cannot.
+    reconcileUnacknowledgedReceipt(id,intent,proof){return transact(s=>{
+      const item=lookup(s,id),key=validateSabyDurableReceiptProof(item,intent,proof);
+      need(key&&!s.items.some(x=>x.receipt_key===key),"UNKNOWN_RECEIPT_PROOF");
+      return changed(item,"submitted",{receipt_key:key});
     });},
     // Isolated operator recovery of the one pinned legacy incident.
     // The usual unknown-key guard is not changed for other tickets.

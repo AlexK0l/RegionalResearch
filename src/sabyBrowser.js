@@ -17,7 +17,8 @@ import {observeSabySearchTransport,shouldRecoverSilentSabySearch,
   from "./sabySearchTransport.js";
 import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
   forgetSabyCatalogOrigin,rememberSabyEmptyCatalog,rememberSabySettledCatalog,
-  noteSabyCatalogColdFallback} from "./sabyCatalogNavigation.js";
+  rememberSabyResolvedCatalog,noteSabyCatalogColdFallback} from "./sabyCatalogNavigation.js";
+import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
@@ -769,6 +770,44 @@ async function openCompany(page, row, settings, timing=null) {
     throw new SabyReview("Saby: однозначная организация по ИНН не найдена",
       {scope:"company",code:"search_no_unique_result"});
   }
+  // Rebuild-only: extract a real, visible ordinary anchor from the
+  // already selected exact result. Do not infer a UUID from INN or
+  // click a second candidate. Keep the existing guarded click as the
+  // fallback when the live page provides no such safe anchor.
+  if(settings.exportResolveObservedLink===true&&publicFallback&&!nameRecovered&&
+    ["exact_name","strict_name","unique_primary_excluding_branches","unique_primary_after_exclusions"].includes(selection)){
+    const began=performance.now();
+    let proof=null;
+    try{
+      const first=await page.evaluate(scanSabySelectedResultAnchor,rows[0]);
+      if(first){
+        const firstState=await readSabySearchState(page,inn);
+        const selected=await candidates();
+        const last=selected.row?await page.evaluate(scanSabySelectedResultAnchor,selected.row):null;
+        const lastState=await readSabySearchState(page,inn);
+        const settled=()=>isListRoute()&&transport?.hasIdleCompletedExactInnQuery()===true;
+        if(selected.reason===selection){
+          const observed=selectSabyStableObservedLink({inn,name,selection,original:rows[0],fresh:selected.row,
+            first,last,firstState,lastState,settled:settled()});
+          if(observed&&await rememberSabyResolvedCatalog(page,{inn,proof:observed,
+            beforeSearch,first:firstState,last:lastState,isSettled:settled}))proof=observed;
+        }
+      }
+    }catch{/* No safe new route; original card selection and verification remain. */}
+    console.info("[SABY_CATALOG_LINK] "+JSON.stringify({status:proof?"stable_observed_link":"no_stable_link",
+      elapsed_ms:Math.round(performance.now()-began)}));
+    if(proof){
+      components.catalog_mounted_remembered=1;
+      return {observedCandidateRoute:proof.route};
+    }
+    // A read-only probe may have taken time while the grid was remounted.
+    // Re-select the current unique candidate before the ordinary click.
+    const current=await candidates();
+    if(!current.row||current.reason!==selection||current.row.text!==rows[0].text||
+       !isListRoute()||!await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))
+      throw new SabyReview("Saby: selected result changed",{code:"search_scan_error"});
+    rows=[current.row];lastSelected=current;
+  }
   transport?.stop();
   if(publicFallback){
     const final=lastSelected||{};
@@ -972,7 +1011,7 @@ export async function resetSabyExportCardUi(page,settings=sabyBrowserSettings())
   }while(Date.now()<until);
   return false;
 }
-export async function openSabyExportCard(page,row,settings=sabyBrowserSettings(),{sourceRow=null,onEvent=()=>{}}={}){
+export async function openSabyExportCard(page,row,settings=sabyBrowserSettings(),{sourceRow=null,onEvent=()=>{},catalogResolver=null}={}){
   const inn=sabyInn(row?.inn),name=String(row?.name||"").trim();
   if(inn.length!==10||!name)throw Error("SABY_EXPORT_OWNER_INPUT");
   const sourceMatches=sourceRow&&sabyInn(sourceRow["ИНН"])===inn&&sabyNameMatches(name,sourceRow["Организация"]);
@@ -983,6 +1022,16 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     opened=await openSavedSabyFinanceCard(page,source,settings);
     usedHint=Boolean(opened);
     onEvent({stage:"export_saved_card",hit:usedHint,elapsed_ms:Math.round(performance.now()-start)});
+  }
+  if(!opened&&catalogResolver&&settings.publicIdentityFallback===true){
+    const catalog=await catalogResolver.getPage();
+    if(catalog){
+      opened=await resolveSabyDetailFromCatalog({catalog,detail:page,inn,name,
+        resolveCatalog:p=>openCompany(p,source,{...settings,exportResolveObservedLink:true,reuseCatalogHistory:true}),
+        openDetail:url=>openSavedSabyFinanceCard(page,source,settings,url),
+        retire:catalogResolver.retire,onEvent});
+      if(opened)usedHint=true;
+    }
   }
   if(!opened){
     const start=performance.now();
@@ -996,6 +1045,7 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
   const bound=await bindSabyExportCard(page,opened,{inn,name,priorKpps,onEvent});
   if(bound)return bound;
   if(usedHint){
+    await catalogResolver?.retire("destination_owner_binding_failed");
     // A cold search can resolve stale navigation, but must never erase
     // a known same-INN branch/KPP conflict from the original source row.
     const start=performance.now();
