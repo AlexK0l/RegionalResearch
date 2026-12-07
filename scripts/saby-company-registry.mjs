@@ -12,7 +12,9 @@ const [cmd,...args]=process.argv.slice(2);
 const opts={};
 need(args.length%2===0,"ARGUMENTS");
 for(let i=0;i<args.length;i+=2){
-  need(/^--[a-z-]+$/.test(args[i])&&!Object.hasOwn(opts,args[i]),"ARGUMENT");
+  // SHA256 options contain digits; the command-specific allowlist below
+  // still rejects unknown flags and the shared parser rejects duplicates.
+  need(/^--[a-z][a-z0-9-]*$/.test(args[i])&&!Object.hasOwn(opts,args[i]),"ARGUMENT");
   opts[args[i]]=args[i+1];
 }
 const allow=keys=>need(Object.keys(opts).every(k=>keys.includes(k)),"UNKNOWN_ARGUMENT");
