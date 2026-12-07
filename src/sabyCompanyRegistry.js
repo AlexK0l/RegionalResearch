@@ -33,7 +33,7 @@ function validRoute(row,inn,kpp){
   if(inn.length===10?!/^\d{9}$/.test(kpp):inn.length!==12||kpp!=="")return null;
   const old=row.__evidence?.saby,hint=row.__evidence?.saby_navigation_hint;
   const candidates=[];
-  if(sabyStoredSectionCoverage(row).trusted&&old.kpp===kpp&&date(old.verified_at)){
+  if(sabyStoredSectionCoverage(row).trusted&&label(old.kpp)===kpp&&date(old.verified_at)){
     const u=safeSabyNavigationUrl(old.source_url);
     if(u)candidates.push({route:u,verified_at:canonicalDate(old.verified_at)});
   }
@@ -55,7 +55,7 @@ export function projectSabyRegistryCheckpointRow(row){
   // Only previously accepted Saby-scoped sections, never guessed
   // research fields, become Saby observations. Missing-section reviews
   // may still contribute a positively verified route.
-  const trusted=Boolean(route&&sabyStoredSectionCoverage(row).trusted&&old.kpp===kpp&&
+  const trusted=Boolean(route&&sabyStoredSectionCoverage(row).trusted&&label(old.kpp)===kpp&&
     safeSabyNavigationUrl(old.source_url)&&cardId(route.route)===cardId(safeSabyNavigationUrl(old.source_url)));
   if(!route)return null;
   const contacts=trusted&&sabyStoredSectionCoverage(row).contacts;
@@ -186,7 +186,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       need(sabyRegistryDigest(x.body)===payloadHash,"OBSERVATION_HASH");
       return JSON.parse(x.body);
     };
-    const resolve=row=>{
+    const resolve=(row,{navigationOnly=false}={})=>{
       const inn=sabyInn(row?.["ИНН"]),name=label(row?.["Организация"]);
       if(!verifiedInnChecksum(inn)||!name)return {status:"unmatched"};
       const records=lookup.all(inn,account);
@@ -210,12 +210,14 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       const positives=candidates.filter(x=>["filter_positive","verified_positive","reported_positive","partial_positive"].includes(x.fleet_status));
       const zero=candidates.some(x=>x.fleet_status==="verified_zero");
       const fleet=positives.length?zero?"conflict":"positive":zero?"historical_zero":"unknown";
+      const hint=best?{inn,name,kpp:best.kpp,source_url:best.route,verified_at:best.verified_at}:null;
+      if(navigationOnly)return {status:"matched",inn,kpp:candidates[0].kpp,hint,fleet};
       const allPhones=unique(candidates.flatMap(x=>x.phones));
       const phones=allPhones.filter(p=>{
         const owners=phoneOwners.all(p,account);return owners.length===1&&owners[0].inn===inn;
       });
       return {status:"matched",inn,kpp:candidates[0].kpp,
-        hint:best?{inn,name,kpp:best.kpp,source_url:best.route,verified_at:best.verified_at}:null,
+        hint,
         fleet,phones,blocked_phones:allPhones.length-phones.length,
         emails:unique(candidates.flatMap(x=>x.emails)),
         employees:unique(candidates.map(x=>x.employees).filter(nonnegative)),
@@ -271,7 +273,7 @@ export function auditSabyRegistryCoverage(registry,result,{plannedInns=null}={})
 export function applySabyRegistryNavigation(registry,entries){
   const summary={checked:entries.length,applied:0,conflicts:0};
   for(const {row} of entries){
-    const r=registry.resolve(row);
+    const r=registry.resolve(row,{navigationOnly:true});
     if(r.status==="review"){summary.conflicts++;continue;}
     if(!r.hint||storedSabyNavigationHint(row)||safeSabyNavigationUrl(row.__evidence?.saby?.source_url))continue;
     const h=r.hint;

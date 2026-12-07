@@ -92,3 +92,20 @@ test("repeated historic source references share the immutable detailed payload",
   assert.equal(a.observations[0].raw,undefined);
   assert.deepEqual(registry.observation({sourceId:a.observations[0].source.id,payloadHash:a.observations[0].source.payload_hash}),p);
 });
+
+test("opt-in permanent navigation does not touch the live cursor or merge historical contacts",async t=>{
+  const {lookupSabyRegistryNavigation,saveSabyRegistryRow}=await import("../src/sabyCompanyRegistryRuntime.js");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"saby-registry-runtime-"));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const env={SABY_COMPANY_REGISTRY_PATH:path.join(dir,"registry.sqlite"),SABY_LOGIN:"fixture"};
+  const row=target();row.__evidence={saby_navigation_hint:{inn,name,kpp,source_url:route,verified_at:at}};
+  assert.equal(saveSabyRegistryRow(env,row,{sweepId:"sweep"}),null);
+  assert.equal(fs.existsSync(env.SABY_COMPANY_REGISTRY_PATH),false);
+  env.SABY_COMPANY_REGISTRY_ENABLED="true";
+  assert.equal(saveSabyRegistryRow(env,row,{sweepId:"sweep"}).inserted,1);
+  assert.equal(saveSabyRegistryRow(env,row,{sweepId:"sweep"}).inserted,0);
+  const next=target();
+  assert.equal(lookupSabyRegistryNavigation(env,[{row:next}]).applied,1);
+  assert.equal(next.__evidence.saby_navigation_hint.source_url,route);
+  assert.equal(next["Телефон"],undefined);
+  assert.equal(next.__evidence.saby,undefined);
+});

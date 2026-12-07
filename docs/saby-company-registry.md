@@ -58,3 +58,28 @@ claims (including later live claims), and use bulk data only where the
 source/identity/field freshness policy is satisfied. No mass-only fleet
 completion. The current tariff cap and UI bulk export automation remain
 unverified.
+
+## Receipt and live navigation integration
+
+Additional command: node --env-file=.env scripts/saby-company-registry.mjs bootstrap-receipts.
+This reads only the existing account's immutable native receipt snapshots,
+verifies parsed observation hashes via the current production store, and
+projects the already accepted workbook-first record. Nonparsed tickets
+can supply an existing verified navigation hint, never a successful report.
+Run only while the account is idle. No receipt or checkpoint is modified.
+
+Identical detailed payloads are content-addressed, including fleet arrays;
+ordinary indexed resolution reads compact field projections rather than
+deserializing historical inventories. Full provenance remains addressable
+by source ID and payload hash. Checkpoint source update time never becomes
+the underlying Saby verification timestamp.
+
+After offline acceptance, SABY_COMPANY_REGISTRY_ENABLED=true enables
+navigation hints and durable per-company registry observations. It is
+false by default. Existing Saby guard still freshly verifies the owner.
+The regular regional checkpoint is saved before the optional registry
+write. No mass contacts or finance are injected into CRM, and no fleet
+or contact tasks are skipped by the registry in this version. Optional
+--expected-count and --expected-sha256 bind imports to an independently
+known actual source. The old owner retry can continue without any of
+these changes.

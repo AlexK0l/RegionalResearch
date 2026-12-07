@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {parseSabyBulkCompanyWorkbook} from "../src/sabyBulkCompanyWorkbook.js";
+import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount,sabyRegistryDigest,sabyRegistryPath,
   projectSabyRegistryCheckpointRow,auditSabyRegistryCoverage} from "../src/sabyCompanyRegistry.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_REGISTRY_CLI_"+c);};
@@ -22,14 +23,23 @@ const out=x=>console.log(JSON.stringify(x));
 let registry,source;
 try{
   if(cmd==="import-bulk"){
-    allow(["--file","--region","--scope","--observed-at"]);
+    allow(["--file","--region","--scope","--observed-at","--expected-count","--expected-sha256"]);
     need(opts["--file"]&&opts["--region"]&&["all","fleet_any"].includes(opts["--scope"]),"BULK_ARGS");
     const file=path.resolve(opts["--file"]),stat=fs.statSync(file);
     need(stat.isFile()&&stat.size>0&&stat.size<=32*1024*1024,"FILE");
     const parsed=parseSabyBulkCompanyWorkbook(fs.readFileSync(file),{fleetFiltered:opts["--scope"]==="fleet_any"});
+    if(opts["--expected-count"]!==undefined)need(/^\d+$/.test(opts["--expected-count"])&&
+      Number(opts["--expected-count"])===parsed.rows.length,"EXPECTED_COUNT");
+    if(opts["--expected-sha256"]!==undefined)need(opts["--expected-sha256"]===parsed.digest,"EXPECTED_HASH");
     registry=openSabyCompanyRegistry({filename,account});
     out({action:"import_bulk",...registry.importSource({kind:"bulk",scope:opts["--scope"],region:opts["--region"],
       sourceRef:path.basename(file),digest:parsed.digest,observedAt:opts["--observed-at"]??null,rows:parsed.rows}),...registry.summary()});
+  }else if(cmd==="bootstrap-receipts"){
+    allow([]);
+    registry=openSabyCompanyRegistry({filename,account});
+    const result=await bootstrapSabyRegistryReceipts({registry,login:process.env.SABY_LOGIN,
+      directory:path.resolve(process.env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports")});
+    out({action:"bootstrap_receipts",...result,registry:registry.summary(),receipt_writes:0});
   }else if(cmd==="bootstrap-checkpoints"){
     allow([]);
     registry=openSabyCompanyRegistry({filename,account});
@@ -51,7 +61,9 @@ try{
       if(!unique.length){report.skipped_empty++;continue;}
       const digest=sabyRegistryDigest(JSON.stringify(unique));
       const inserted=registry.importSource({kind:"checkpoint",scope:"verified_saby",region:m.region,sourceRef:m.id,digest,
-        observedAt:m.updated_at,rows:unique});
+        // A checkpoint update time is NOT a fresh Saby observation.
+        // Each stored owner carries its original verified_at.
+        rows:unique});
       report.imported+=inserted.inserted;report.projected+=unique.length;report.duplicate_sources+=Number(inserted.already_imported);
     }
     out({action:"bootstrap_checkpoints",...report,registry:registry.summary(),checkpoint_writes:0});

@@ -12,6 +12,7 @@ import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
 import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
+import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -236,6 +237,17 @@ export async function runSabyContactFirst({
         if(!attempted.has(key))state.xlsx_owner_deferrals[key]={count:value.count,operation:value.operation};
       }
     }
+  }
+  // The permanent registry is opt-in. Read only indexed verified-route
+  // hints; no historical facts are promoted and the plan/gaps remain
+  // unchanged. Failure of this optional accelerator is not a Saby visit.
+  const registryEnabled=useExcel&&String(env.SABY_COMPANY_REGISTRY_ENABLED??"false").toLowerCase()==="true";
+  if(registryEnabled&&planned.length&&state.phase_index<PHASES.length){
+    const began=performance.now();
+    try{
+      const nav=lookupSabyRegistryNavigation(env,planned);
+      console.info("[SABY_COMPANY_REGISTRY_NAVIGATION] "+JSON.stringify({...nav,elapsed_ms:Math.round(performance.now()-began)}));
+    }catch{console.info("[SABY_COMPANY_REGISTRY_NAVIGATION] "+JSON.stringify({status:"unavailable",applied:0}));}
   }
   // Use only bounded route hints, never old contacts or fleet facts.
   // Rebuild: derive exact route hints from the account's compact native
@@ -615,6 +627,12 @@ export async function runSabyContactFirst({
         if(attempted.size%gcEvery===0)reclaim();
         const checkpointStart=performance.now();
         const saved=await save();
+        // The regional checkpoint is durable FIRST. Registry failure
+        // never spends an extra attempt or rolls back accepted evidence.
+        if(registryEnabled){
+          try{saveSabyRegistryRow(env,row,{sweepId:state.xlsx_pipeline_id,region:navigationRegion});}
+          catch{log("SABY_COMPANY_REGISTRY_WRITE",{status:"unavailable",inn});}
+        }
         log("SABY_SECTION_TIMING",{inn,phase,quick:sections.quickDetails===true,
           combined_details:sections.combinedDetails===true,full_card:sections.fullCard===true,
           contacts:sections.contacts,financials:sections.financials,trucks:sections.trucks,
