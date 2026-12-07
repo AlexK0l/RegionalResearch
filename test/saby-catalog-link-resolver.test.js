@@ -9,6 +9,10 @@ const state={inputExact:true,explicitEmpty:false,serviceError:false,spinnerVisib
 const args={inn,name,selection:"exact_name",original:row,fresh:row,first:sample,last:sample,firstState:state,lastState:state,settled:true};
 test("explicit observed canonical result link requires fresh stable exact-name/query proof",()=>{
   assert.deepEqual(selectSabyStableObservedLink(args),{route,stamp:sample.stamp});
+  const actual="https://profile.saby.ru/page/contractor-info?anchor=about&tab=all&page=public&local=false&id=11111111-1111-4111-8111-111111111111";
+  assert.equal(safeSabyObservedAnchorUrl(actual),actual);
+  assert.equal(safeSabyObservedAnchorUrl(actual.replace("anchor=about","anchor=fleet")),null);
+  assert.equal(safeSabyObservedAnchorUrl(actual.replace("local=false","local=true")),null);
   for(const x of [{settled:false},{selection:"ambiguous"},{last:{...sample,stamp:234}},
     {last:{...sample,href:route+"&v=1"}},{first:{...sample,label:"ООО Бета"}},
     {lastState:{...state,inputExact:false}},{lastState:{...state,spinnerVisible:true}},

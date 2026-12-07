@@ -11,7 +11,12 @@ export function safeSabyObservedAnchorUrl(raw){
   const u=safeSabyNavigationUrl(raw);
   if(!u||u!==raw)return null;
   const parsed=new URL(u);
-  return !parsed.hash&&[...parsed.searchParams.keys()].every(k=>["id","source","local"].includes(k))?u:null;
+  // Accept the ordinary authenticated detail route already verified in
+  // the real export journal (anchor=about&tab=all&page=public&local=false).
+  // Do not allow arbitrary widget/deep-link parameters or versioned routes.
+  const allowed={source:"internal",local:"false",anchor:"about",tab:"all",page:"public"};
+  return !parsed.hash&&[...parsed.searchParams].every(([k,v])=>k==="id"||
+    Object.hasOwn(allowed,k)&&allowed[k]===v)?u:null;
 }
 // Serialized into page.evaluate. Require the actual currently hit
 // ordinary anchor and the same visible result rectangle/text used by
