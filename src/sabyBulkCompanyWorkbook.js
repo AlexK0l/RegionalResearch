@@ -16,6 +16,11 @@ export const SABY_BULK_COLUMNS=Object.freeze([
 const need=(ok,c)=>{if(!ok)throw Error("SABY_BULK_"+c);};
 const label=x=>String(x??"").trim();
 const unique=x=>[...new Set(x)];
+export function validSabyBulkOgrn(ogrn,inn){
+  if(ogrn==="")return true;
+  if(!(inn.length===10?/^\d{13}$/:/^\d{15}$/).test(ogrn)||/^0+$/.test(ogrn))return false;
+  return Number(BigInt(ogrn.slice(0,-1))%(inn.length===10?11n:13n)%10n)===Number(ogrn.slice(-1));
+}
 const nonnegative=x=>/^\d+$/.test(label(x))&&Number.isSafeInteger(Number(x))?Number(x):null;
 export function bulkContacts(raw){
   // The actual 4,107-row export uses commas, including a cell longer
@@ -31,7 +36,7 @@ export function normalizeSabyBulkRow(raw,{fleetFiltered=false}={}){
   const inn=label(raw["ИНН"]),kpp=label(raw["КПП"]),name=label(raw["Название"]),ogrn=label(raw["ОГРН"]);
   need(verifiedInnChecksum(inn)&&name&&name.length<=1000&&
     (inn.length===10?/^\d{9}$/.test(kpp):kpp==="")&&
-    (ogrn===""||(inn.length===10?/^\d{13}$/:/^\d{15}$/).test(ogrn)),"IDENTITY");
+    validSabyBulkOgrn(ogrn,inn),"IDENTITY");
   return {inn,kpp,name,ogrn,raw,
     ...bulkContacts(raw),employees:nonnegative(raw["Количество сотрудников"]),
     revenue_rub:nonnegative(raw["Выручка"]),revenue_year:null,

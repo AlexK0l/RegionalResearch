@@ -627,16 +627,20 @@ export async function runSabyContactFirst({
         if(attempted.size%gcEvery===0)reclaim();
         const checkpointStart=performance.now();
         const saved=await save();
+        const checkpointMs=Math.round(performance.now()-checkpointStart);
         // The regional checkpoint is durable FIRST. Registry failure
         // never spends an extra attempt or rolls back accepted evidence.
         if(registryEnabled){
-          try{saveSabyRegistryRow(env,row,{sweepId:state.xlsx_pipeline_id,region:navigationRegion});}
-          catch{log("SABY_COMPANY_REGISTRY_WRITE",{status:"unavailable",inn});}
+          const began=performance.now();
+          try{
+            const r=saveSabyRegistryRow(env,row,{sweepId:state.xlsx_pipeline_id,region:navigationRegion});
+            if(r)log("SABY_COMPANY_REGISTRY_WRITE",{status:r.already_imported?"already_imported":"stored",inn,elapsed_ms:Math.round(performance.now()-began)});
+          }catch{log("SABY_COMPANY_REGISTRY_WRITE",{status:"unavailable",inn});}
         }
         log("SABY_SECTION_TIMING",{inn,phase,quick:sections.quickDetails===true,
           combined_details:sections.combinedDetails===true,full_card:sections.fullCard===true,
           contacts:sections.contacts,financials:sections.financials,trucks:sections.trucks,
-          ...safeTimings,checkpoint_ms:Math.round(performance.now()-checkpointStart)});
+          ...safeTimings,checkpoint_ms:checkpointMs});
         await onProgress({...saved.stats,company:row["Организация"]});
         return appliedOk;
       };

@@ -10,6 +10,8 @@ import {parseSabyExportPilot} from "../src/sabyExportPilot.js";
 import {SABY_EXPORT_REQUEST} from "../src/sabyExportPolicy.js";
 import {runSabyContactFirst} from "../src/sabyContactFirst.js";
 import {applySabyEnrichment} from "../src/sabyEnrichment.js";
+import {openSabyCompanyRegistry,sabyRegistryAccount} from "../src/sabyCompanyRegistry.js";
+import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
 import {planSabyLocalReceiptImport,sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "../src/sabyStage12LocalReplay.js";
 const owner=(i=0)=>({inn:i?"7702070139":"7707083893",name:i?"ООО Бета":"ООО Альфа",kpp:i?"770201001":"770101001",
   source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-00000000000"+(i+1),
@@ -97,4 +99,35 @@ test("tampered parsed observation is not silently imported",async()=>withStore(a
   x.observation.contacts.phones.push("74959999999");await fs.writeFile(f,JSON.stringify(x));
   const local=await readSabyStage12LocalReceipts({directory,account:"test",sweepId});
   await assert.rejects(local.cached(ticket.owner.inn),/OBSERVATION_HASH/);
+}));
+
+test("permanent registry seeds exact parsed receipts without a browser or receipt mutation",async()=>withStore(async({s,directory,sweepId})=>{
+  const c=await parsed(s),pending=owner(1);
+  await s.queue.reserve(pending,SABY_EXPORT_REQUEST);
+  const registry=openSabyCompanyRegistry({filename:path.join(directory,"registry.sqlite"),account:sabyRegistryAccount("test")});
+  try{
+    await assert.rejects(bootstrapSabyRegistryReceipts({registry,directory,login:"test"}),/ACCOUNT_BUSY/);
+    const ledgerFile=path.join(directory,sabyRegistryAccount("test"),"sweep-"+sweepId,"ledger.json");
+    const before=await fs.readFile(ledgerFile,"utf8");
+    await s.close();
+    const first=await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});
+    assert.equal(first.parsed,1);assert.equal(first.navigation_only,1);assert.equal(first.imported,2);
+    const resolved=registry.resolve(row(c.ticket.owner));
+    assert.equal(resolved.status,"matched");assert.equal(resolved.fleet,"positive");
+    assert.equal(resolved.hint.source_url,c.ticket.owner.source_url);
+    assert.equal(resolved.phones.length,1);
+    const detail=resolved.observations[0].source;
+    const saved=registry.observation({sourceId:detail.id,payloadHash:detail.payload_hash});
+    assert.equal(saved.raw.workbook_fleet.count,2);assert.equal(saved.raw.workbook_fleet.model_rows,1);
+    assert.equal(saved.raw.receipt.file_sha256,c.ticket.file_sha256);
+    assert.equal(registry.resolve(row(pending)).fleet,"unknown");
+    const again=await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});
+    assert.equal(again.imported,0);assert.equal(again.duplicate_sources,1);
+    assert.equal(await fs.readFile(ledgerFile,"utf8"),before);
+    const file=path.join(path.dirname(ledgerFile),"observation-"+c.ticket.id+".json");
+    const x=JSON.parse(await fs.readFile(file,"utf8"));x.observation.contacts.phones.push("74959999999");
+    await fs.writeFile(file,JSON.stringify(x));
+    await assert.rejects(bootstrapSabyRegistryReceipts({registry,directory,login:"test"}),/OBSERVATION_HASH/);
+    assert.equal(registry.summary().companies,2);
+  }finally{registry.close();}
 }));

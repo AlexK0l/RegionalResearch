@@ -72,7 +72,7 @@ export function projectSabyRegistryCheckpointRow(row){
   return {inn,kpp,name,ogrn:(inn.length===10?/^\d{13}$/:/^\d{15}$/).test(ogrn)?ogrn:"",
     phones,emails,employees:f?.employees??null,revenue_rub:f?.revenue_rub??null,revenue_year:f?.revenue_year??null,
     fleet_status,fleet_count,...route,
-    raw:{collection:trusted?old.collection:null,
+    raw:{collection:trusted?old.collection:null,data_verified_at:trusted?canonicalDate(old.verified_at):null,
       // Preserve source models, years, categories and report hash as
       // previously accepted. These remain historical observations.
       ...(whole?{vehicle_fleet:whole}:{}),...(wb?{workbook_fleet:wb}:{}),

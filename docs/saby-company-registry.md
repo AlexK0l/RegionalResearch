@@ -83,3 +83,10 @@ or contact tasks are skipped by the registry in this version. Optional
 --expected-count and --expected-sha256 bind imports to an independently
 known actual source. The old owner retry can continue without any of
 these changes.
+
+The source files were independently inspected: 3 and 4,107 rows, one
+visible sheet, all 21 columns, no formulas, valid INN/OGRN checksums.
+The actual file hashes are not included here; pin them on the operator's
+import command. Raw source bytes stay outside Git. The production parser
+is exercised by offline XLSX fixtures, but the live VPS checkpoint and
+actual user workbook import still require the local operator dry-run.
