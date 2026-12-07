@@ -184,6 +184,8 @@ export async function runSabyContactFirst({
   const useExcel=settings.enabled&&requestedExcel&&fullCard&&allVehicleCategories;
   const ownerRebuild=useExcel&&String(env.SABY_STAGE12_LOOKUP_OVERLAP??"").toLowerCase()==="owner";
   const localReplay=ownerRebuild&&typeof env.SABY_LOGIN==="string"&&Boolean(env.SABY_LOGIN.trim());
+  const acceptanceFirstPass=ownerRebuild&&env.SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS==="true";
+  let acceptanceLimited=false;
   if(useExcel||passState?.xlsx_pipeline_id){
     const id=passState?.xlsx_pipeline_id??randomUUID();
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))throw Error("SABY_STAGE12_XLSX_CURSOR");
@@ -332,7 +334,7 @@ export async function runSabyContactFirst({
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
           xlsxLocalImports:state.xlsx_local_imports,xlsxNativeNavigation:state.xlsx_native_navigation??null,
-          xlsxOwnerDeferred:ownerDeferredPause,
+          xlsxOwnerDeferred:ownerDeferredPause,xlsxAcceptanceLimited:acceptanceLimited,
           xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
@@ -448,6 +450,12 @@ export async function runSabyContactFirst({
       return "xlsx_blocked";
     }
     for(;state.phase_index<PHASES.length;){
+      if(acceptanceFirstPass&&state.phase_index>0){
+        acceptanceLimited=true;
+        log("SABY_OWNER_ACCEPTANCE_BOUNDARY",{phase_index:state.phase_index,attempted:attempted.size,
+          planned:state.planned_inns.length,new_retry_visits:false});
+        return "acceptance_limit";
+      }
       const phase=PHASES[state.phase_index];
       const visitedBefore=new Set([...attempted].map(key=>key.split(":")[1]));
       const taskKey=e=>phase+":"+sabyInn(e.row["ИНН"]);

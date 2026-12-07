@@ -341,3 +341,29 @@ test("owner queue holds exhausted transient recovery separately from attempts an
   assert.equal(out.passState.phase_index,0);assert.deepEqual(out.passState.attempted,[]);
   assert.equal(out.passState.xlsx_owner_deferrals["full:"+ids[0]].count,2);
 });
+
+test("owner acceptance stops at the actual first-pass boundary without scheduling retry visits",async()=>{
+  const result={direct_buyers:ids.map((_,i)=>row(i)),intermediaries:[],leasing:[],statistics:[]},visited=[];
+  const out=await runCheckpointedSabyStage12({result,env:{SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"true",SABY_STAGE12_XLSX_PROFILE_MODE:"existing",GIRBO_STAGE_ENABLED:"false"},
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:true,close:async()=>{},
+      collectWindow:async(tasks,{onOutcome,refreshTask})=>{
+        const outcomes=[],skipped=[];
+        for(const initial of tasks){const t=refreshTask(initial);if(!t){skipped.push(initial.key);continue;}
+          visited.push(t.key);
+          const x={key:t.key,error:Object.assign(new Error("review"),{scope:"company"}),elapsed_ms:5};
+          // Emit genuine company-level review through existing typed class.
+          const {SabyReview}=await import("../src/sabyBrowser.js");
+          x.error=new SabyReview("review",{scope:"company",code:"card_changed"});
+          await onOutcome(x,t);outcomes.push({key:t.key,delivered:true,elapsed_ms:5});
+        }
+        return {outcomes,skipped,unprocessed:[],rotate:false,deferredTasks:[]};
+      }}),persistCheckpoint:async()=>{}});
+  assert.equal(out.stats.xlsxAcceptanceLimited,true);
+  assert.equal(out.stats.fullSweepCompleted,false);
+  assert.equal(out.passState.phase_index,1);
+  assert.deepEqual(visited.map(k=>k.split(":")[0]),ids.map(()=>"full"));
+  assert.equal(out.passState.attempted.length,ids.length);
+});

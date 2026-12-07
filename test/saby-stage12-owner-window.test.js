@@ -69,3 +69,11 @@ test("durable cursor write failure is fatal, not converted to browser retry",asy
   await assert.rejects(runSabyStage12OwnerWindow(h.opts),/checkpoint write failed/);
   assert.ok(!h.calls.includes("prepare:2"));
 });
+
+test("missing repair result leaves a terminal receipt's owner pending, not completed",async()=>{
+  const h=fixture();h.opts.finish=async x=>({record:null,plan:null,terminal:{state:"fallback"}});
+  h.opts.repair=async()=>null;
+  const r=await runSabyStage12OwnerWindow(h.opts);
+  assert.deepEqual(r.outcomes,[]);assert.deepEqual(r.deferredTasks,[{key:"full:1",operation:"repair"}]);
+  assert.deepEqual(r.unprocessed,tasks.map(t=>t.key));assert.equal(r.rotate,true);
+});

@@ -100,7 +100,10 @@ export async function runSabyStage12OwnerWindow({
       if(x.record)await deliver(x,{record:x.record});
       await deferred(x,e,"repair");break;
     }
-    need(record,"REPAIR_RECORD");await deliver(x,{record});
+    if(!record){
+      await deferred(x,Error("SABY_STAGE12_OWNER_REPAIR_RECORD"),"repair");break;
+    }
+    await deliver(x,{record});
   }
   return {outcomes:tasks.flatMap(t=>results.has(t.key)?[results.get(t.key)]:[]),
     skipped,rotate,stoppedByPolicy,recoveryRotation,deferredTasks,

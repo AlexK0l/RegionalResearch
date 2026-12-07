@@ -9,6 +9,7 @@ import {SABY_EXPORT_UI as UI,openSabyExportDialog,configureSabyExportDialog,
   readSabyExportDialog,attestSabyExportDialog,safeSabyExportError} from "./sabyExportVisibleUi.js";
 import {matchesSabyExportRequest,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {stableSabyConcurrentWindow,selectSabyConcurrentReceipt} from "./sabyConcurrentReceipt.js";
+import {collectRyazanLegacyReady,validRyazanLegacyIntent} from "./sabyLegacyReceiptRecovery.js";
 import {selectSabySerialPending,stableSabySerialReadyWindow,selectSabySerialFastReady,validReadyWindow,
   validSabyUnknownIntent,validSabyReceiptNotice,validateSabyDurableReceiptProof,collectSabyUnknownReady} from "./sabySerialReceiptProof.js";
 export {selectSabySerialPending,stableSabySerialReadyWindow,selectSabySerialFastReady} from "./sabySerialReceiptProof.js";
@@ -610,6 +611,42 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       // download can be authorized by a READY ledger ticket.
       return {status:"ready",receipt_key:key,proof};
     },
+    // Explicit, one-incident history recovery. The journal's unclassified
+    // notification is not converted into a fresh-notice attestation.
+    // No menu, export dialog, or Save is reachable here.
+    async recoverRyazanLegacyReady(ticket,{intent,journal}={}){
+      need(!active&&!prepared&&!poisoned&&!otherKeys().length&&validRyazanLegacyIntent(ticket,intent),"LEGACY_RECOVERY_SCOPE");
+      const started=performance.now(),diag=(stage,fields={})=>onEvent({stage,elapsed_ms:Math.round(performance.now()-started),...fields});
+      card=await openVerifiedCard({inn:ticket.owner.inn,name:ticket.owner.name},{recoveryTicket:ticket,page});
+      need(card?.owner?.verified===true&&sameOwner(card.owner,ticket.owner),"RECOVERY_OWNER");
+      await guard();
+      let opened=false;
+      const proof=await collectRyazanLegacyReady({ticket,intent,journal,timeout:Math.min(receiptTimeout,90000),
+        verifyOwner:async()=>{await guard();return true;},onEvent,
+        read:async()=>{
+          origin();const count=await histories().count();
+          need(count<=1,"RECOVERY_HISTORY_AMBIGUOUS");
+          if(!count){
+            need(!opened,"RECOVERY_HISTORY_CLOSED");
+            const notices=await noticeEvidence();
+            need(notices.length<=1,"RECOVERY_NOTIFICATION_AMBIGUOUS");
+            if(!notices.length)return [];
+            need(classifySabyExportNotice(notices[0])!=="unknown","RECOVERY_NOTIFICATION_STATE");
+            const toast=await one(toasts(),"RECOVERY_NOTIFICATION",uiTimeout);
+            const header=await one(toast.locator(HEADER),"RECOVERY_HEADER",uiTimeout);
+            origin();await header.click({timeout:uiTimeout});opened=true;
+            diag("legacy_recovery_history_open_requested");
+            await one(histories(),"RECOVERY_HISTORY",uiTimeout);
+          }
+          opened=true;origin();return (await readHistory(page,ticket.owner,uiTimeout)).entries;
+        }});
+      const key=proof.receipt_key;
+      need(!excludedKeys.includes(key),"LEGACY_RECOVERY_DUPLICATE");
+      active={id:ticket.id,key,owner:structuredClone(ticket.owner)};
+      lastHistory=mergeSabySerialBaseline(intent.known,proof.confirmed);first=false;
+      excludedKeys.push(key);diag("legacy_recovery_exact_ready");
+      return {status:"ready",receipt_key:key,proof};
+    },
     async prepareExport(owner,request){
       need(!active&&!poisoned&&card&&sameOwner(owner,card.owner)&&matchesSabyExportRequest(request),"PREPARE");
       await guard();
@@ -933,7 +970,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   // Preserve the pipeline's existing stop/replay rules. Diagnostic events
   // distinguish failures without copying browser errors, selectors, URLs,
   // raw keys or company/contact text into the operator log.
-  for(const name of ["resetPreSubmit","openVerified","takeUnsubmittedCard","recoverReady","recoverUnacknowledgedReady","prepareExport","submit","poll","download","takeCompletedCard"]){
+  for(const name of ["resetPreSubmit","openVerified","takeUnsubmittedCard","recoverReady","recoverUnacknowledgedReady","recoverRyazanLegacyReady","prepareExport","submit","poll","download","takeCompletedCard"]){
     const operation=adapter[name];
     adapter[name]=async(...args)=>{
       const started=performance.now();
