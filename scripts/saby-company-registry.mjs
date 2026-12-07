@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {parseSabyBulkCompanyWorkbook} from "../src/sabyBulkCompanyWorkbook.js";
+import {readSabyBulkJsonEnvelope} from "../src/sabyBulkCompanyJson.js";
 import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount,sabyRegistryDigest,sabyRegistryPath,
   projectSabyRegistryCheckpointRow,auditSabyRegistryCoverage} from "../src/sabyCompanyRegistry.js";
@@ -34,6 +35,21 @@ try{
     registry=openSabyCompanyRegistry({filename,account});
     out({action:"import_bulk",...registry.importSource({kind:"bulk",scope:opts["--scope"],region:opts["--region"],
       sourceRef:path.basename(file),digest:parsed.digest,observedAt:opts["--observed-at"]??null,rows:parsed.rows}),...registry.summary()});
+  }else if(cmd==="import-json"){
+    allow(["--file","--expected-sha256","--expected-plaintext-sha256","--expected-manifest"]);
+    need(opts["--file"]&&opts["--expected-sha256"]&&opts["--expected-plaintext-sha256"]&&opts["--expected-manifest"],"JSON_ARGS");
+    const file=path.resolve(opts["--file"]),stat=fs.statSync(file);
+    need(stat.isFile()&&stat.size>0&&stat.size<=24*1024*1024,"FILE");
+    const key=fs.readFileSync(0,"utf8").trim();
+    const manifest=JSON.parse(opts["--expected-manifest"]);
+    const imports=readSabyBulkJsonEnvelope(fs.readFileSync(file),key,{expectedSha256:opts["--expected-sha256"],
+      expectedPlaintextSha256:opts["--expected-plaintext-sha256"],expectedSources:manifest});
+    // Validate every row in both sources before creating/writing SQLite.
+    registry=openSabyCompanyRegistry({filename,account});
+    for(const source of imports){
+      const r=registry.importSource(source);
+      out({action:"import_json",scope:source.scope,expected_rows:source.rows.length,...r,...registry.summary()});
+    }
   }else if(cmd==="bootstrap-receipts"){
     allow([]);
     registry=openSabyCompanyRegistry({filename,account});
