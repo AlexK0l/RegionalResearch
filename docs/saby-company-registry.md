@@ -1,0 +1,60 @@
+# Persistent Saby company registry — offline foundation
+
+Base: 53745b4, keep the current owner retry and its receipt ledger unchanged.
+Separate local SQLite file data/saby_companies.sqlite. Account key is a hash
+of the configured Saby login. No Saby credentials, workbooks, contact lists,
+or SQLite data are committed to Git. Existing .gitignore excludes the database.
+
+## Source boundaries
+
+The supplied standard exports have a single sheet "Таблица" and 21 columns.
+The 4,107-company file is the operator's five-category positive filter;
+the three-company example is a general list. Neither contains a verified
+private detail URL, fleet counts, or an accounting year. Some reported
+headcounts/revenues are negative; retain raw values but don't use them as
+confirmed nonnegative fields. Contacts are comma-separated; preserve the
+full source cell even beyond CRM display limits.
+
+Every import is append-only, atomic, scoped by account, deduplicated by the
+actual workbook hash (checkpoint projections by source ID and hash). A
+different scope cannot silently relabel the same workbook. No inference
+of no fleet from missing list membership, missing rows, disabled widgets
+or an empty file. Positive filter membership is not verified inventory.
+Historical zero is not a permanent skip rule. Exact name, INN, KPP and
+available OGRN conflicts block reuse; different private card IDs block
+navigation. Registry-level competing phone claims and regional visible
+phone claims are excluded from the dry-run candidate counts.
+
+## Offline commands (Node 22, existing dependencies)
+
+Use from the application directory, under its normal service user and
+local env configuration. No browser or OpenAI calls are made.
+
+    node --env-file=.env scripts/saby-company-registry.mjs import-bulk --file /path/to/companies.xlsx --region "Рязанская область" --scope fleet_any
+    node --env-file=.env scripts/saby-company-registry.mjs bootstrap-checkpoints
+    node --env-file=.env scripts/saby-company-registry.mjs audit-checkpoint --id 1a561994-dcd0-40d8-b3fa-4e64f688b3ff
+    node --env-file=.env scripts/saby-company-registry.mjs status
+
+For a general regional selection use scope all, not fleet_any. Optional
+--observed-at is the actual export time, not the import time. Unknown
+date remains unknown. Do not infer export freshness from upload time.
+
+Bootstrap accepts only historically trusted Saby-scoped evidence with
+a validated existing route, not every unverified CRM contact or guessed
+INN. It reports skipped oversized/changed checkpoints and ambiguous
+duplicate owners. Existing full and resumable snapshots stay untouched.
+
+## Promotion gate
+
+The first release is intentionally an offline foundation: import real
+bulk lists and old verified checkpoints, inspect candidate gap coverage
+and exact navigation reuse. It does NOT write mass contacts/finance into
+CRM automatically or reduce existing fleet work. Test with actual VPS
+checkpoint and both user workbooks before enabling live writes. Keep
+the currently running retry version isolated. Future integration must
+persist verified route observations at company boundaries, import exact
+parsed receipts using existing hash/owner checks, reconcile all phone
+claims (including later live claims), and use bulk data only where the
+source/identity/field freshness policy is satisfied. No mass-only fleet
+completion. The current tariff cap and UI bulk export automation remain
+unverified.
