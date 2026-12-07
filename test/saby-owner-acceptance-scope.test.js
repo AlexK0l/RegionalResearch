@@ -18,4 +18,6 @@ test("acceptance only changes the pinned source/sweep, not other research",()=>{
   assert.throws(()=>sabyOwnerAcceptanceEnv(env,{saby_pass_state:{...source.saby_pass_state,phase_index:1}},id),/SOURCE_CHANGED/);
   assert.throws(()=>sabyOwnerAcceptanceEnv(env,{saby_pass_state:{...source.saby_pass_state,xlsx_pipeline_id:"other"}},id),/SOURCE_CHANGED/);
   assert.equal(sabyOwnerAcceptanceEnv(env,{...source,saby_continuation_source_job_id:id},"child",{memoryResume:true}).SABY_STAGE12_LOOKUP_OVERLAP,"owner");
+  const atBoundary={...source,saby_continuation_source_job_id:id,saby_pass_state:{...source.saby_pass_state,phase_index:1}};
+  assert.equal(sabyOwnerAcceptanceEnv(env,atBoundary,"child",{memoryResume:true}).SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS,"true");
 });

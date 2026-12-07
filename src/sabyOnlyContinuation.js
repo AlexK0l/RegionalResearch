@@ -151,7 +151,8 @@ export function sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume=fals
   if(!id&&!sweep)return effective;
   if(!uuid(id)||!uuid(sweep))throw Error("SABY_OWNER_ACCEPTANCE_CONFIG");
   if(original!==id)return effective;
-  if(s?.xlsx_pipeline_id!==sweep||s.strategy!=="full_card_v3"||s.phase_index!==0||
+  if(s?.xlsx_pipeline_id!==sweep||s.strategy!=="full_card_v3"||
+    !(s.phase_index===0||memoryResume&&s.phase_index===1)||
     String(env.SABY_STAGE12_XLSX_PIPELINE_ENABLED).toLowerCase()!=="true"||
     String(env.SABY_STAGE12_LOOKUP_OVERLAP||"poll").toLowerCase()!=="poll")
     throw Error("SABY_OWNER_ACCEPTANCE_SOURCE_CHANGED");

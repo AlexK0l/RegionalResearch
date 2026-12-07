@@ -415,6 +415,16 @@ export async function runSabyContactFirst({
   // Save before waiting for RAM so a competing Saby job can yield safely.
   await save();
   await replayLocalReceipts();
+  // A cooperative memory pause can occur while persisting the exact
+  // first-pass boundary. The resumed acceptance must return that
+  // already-completed boundary, not open another browser or start retry.
+  if(acceptanceFirstPass&&state.phase_index===1){
+    acceptanceLimited=true;
+    console.info("[SABY_OWNER_ACCEPTANCE_BOUNDARY] "+JSON.stringify({
+      phase_index:state.phase_index,attempted:attempted.size,
+      planned:state.planned_inns.length,new_retry_visits:false}));
+    await save();return snapshot(true);
+  }
   // Skip entirely completed/empty plans without opening Chromium.
   if(!planned.length||state.phase_index===PHASES.length){
     state.phase_index=PHASES.length;
