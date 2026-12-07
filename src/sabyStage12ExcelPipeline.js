@@ -199,7 +199,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // A globally poisoned export session cannot consume ordinary-card
     // attempts, even if it became unsafe AFTER the initial session check.
     if(unsafe||!store?.canSave())throw new SabyBrowserSessionLost("export_ui_unresolved");
-    const l=await getLane(lane),mask=prepared?.mask??task.sections;
+    const l=await getLane(lane),mask=prepared?.mask??(
+      ownerEngine&&task.key==="retry:"+task.inn?
+        remainingSabyLocalReceiptSections(task.row,task.sections):task.sections);
     await l.page.bringToFront();
     // A conclusive company-level review remains a review. A SYSTEMIC
     // hydration failure is different: the complete Ryazan trace showed
@@ -207,7 +209,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // Preserve that fallback if the optional in-place route recovery
     // is disabled or fails; never silently lose those recovered rows.
     if(error instanceof SabyReview&&error.scope==="company")throw error;
-    emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
+    // A verified cached file followed by a targeted gap supplement is
+    // not a failure of Excel. Keep those counts distinct in the trace.
+    if(!prepared?.appliedOwner)
+      emit("stage12_card_fallback",{inn:task.inn,reason:prepared?.cached?"cached_fields_missing":error?"pre_save_unavailable":"ordinary_card"});
     if(prepared?.appliedOwner){
       const started=performance.now();
       // The exact receipt was already imported by the local data plane.
