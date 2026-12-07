@@ -90,3 +90,9 @@ The actual file hashes are not included here; pin them on the operator's
 import command. Raw source bytes stay outside Git. The production parser
 is exercised by offline XLSX fixtures, but the live VPS checkpoint and
 actual user workbook import still require the local operator dry-run.
+
+Each source transaction checks free disk space before new payloads are
+allocated, reserving 512 MiB plus a conservative estimate for this
+transaction. Previously imported sources stay valid on a later failure.
+The coverage audit checks regional visible phones AND trusted Saby
+phone claims, in addition to account-wide registry claims.

@@ -159,6 +159,12 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
           need(prior.scope===scope&&prior.region===region&&prior.observed_at===at&&prior.row_count===rows.length,"SOURCE_METADATA_CONFLICT");
           db.exec("COMMIT");return {id,inserted:0,already_imported:true};
         }
+        // Keep disk headroom for the existing regional DB and its
+        // WAL/journal. Reject a new source atomically before allocating
+        // its payloads; a completed import remains available for retry.
+        const stat=fs.statfsSync(path.dirname(filename));
+        const estimated=encoded.reduce((n,x)=>n+Buffer.byteLength(x),0)*4+16*1024*1024;
+        need(Number.isFinite(stat.bavail*stat.bsize)&&stat.bavail*stat.bsize>512*1024*1024+estimated,"DISK_RESERVE");
         db.prepare("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?)").run(
           id,account,kind,scope,region,ref,digest,at,new Date().toISOString(),rows.length);
         const body=db.prepare("INSERT INTO payloads VALUES (?,?,?) ON CONFLICT(hash) DO NOTHING");
@@ -244,7 +250,9 @@ export function auditSabyRegistryCoverage(registry,result,{plannedInns=null}={})
   const claims=new Map(),counts=new Map();
   for(const row of rows){
     const inn=sabyInn(row["ИНН"]);if(inn)counts.set(inn,(counts.get(inn)||0)+1);
-    for(const {phone} of parsePhoneEntries(row["Телефон"])){
+    const sourcePhones=[...parsePhoneEntries(row["Телефон"]),
+      ...(sabyStoredSectionCoverage(row).contacts?(row.__evidence.saby.phones||[]).flatMap(parsePhoneEntries):[])];
+    for(const {phone} of sourcePhones){
       if(!claims.has(phone))claims.set(phone,new Set());claims.get(phone).add(row);
     }
   }
