@@ -160,7 +160,10 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     // The durable file is still authoritative if a separate registry
     // restore predates this import. Re-import the original provenance
     // only when the exact source is absent, never re-order the export.
-    if(typeof registry.sourceInfo==="function"&&!registry.sourceInfo(state.sourceId)){
+    const source=typeof registry.sourceInfo==="function"?registry.sourceInfo(state.sourceId):undefined;
+    if(source)need(source.kind==="bulk"&&source.scope===batch.scope&&source.region===batch.region&&
+      source.digest===state.digest&&source.observed_at===state.observedAt&&source.row_count===batch.count,"SOURCE_RESTORE_MISMATCH");
+    if(typeof registry.sourceInfo==="function"&&!source){
       const repaired=registry.importSource({kind:"bulk",scope:batch.scope,region:batch.region,
         sourceRef:state.digest,digest:state.digest,observedAt:state.observedAt,rows:parsed.rows});
       need(repaired.id===state.sourceId,"SOURCE_RESTORE_MISMATCH");
@@ -223,4 +226,34 @@ export function listCatalogAcquisitions(root,account){
 export function catalogAccountPending(root,account){
   need(hex(account),"ACCOUNT");
   return fs.existsSync(path.join(root,"pending-"+account+".json"));
+}
+
+// The catalog remembers ordinary search filters at account level. This
+// write-ahead restore guard is independent of the export reservation:
+// a killed process may have changed filters even before ordering a file.
+function restoreFile(root,account){
+  need(hex(account)&&path.isAbsolute(root)&&fs.lstatSync(root).isDirectory()&&fs.realpathSync(root)===root,"RESTORE_ROOT");
+  return path.join(root,"restore-"+account+".json");
+}
+function validBaseline(b){
+  return b&&typeof b.region==="string"&&Array.isArray(b.chips)&&
+    (b.region?label(b.region)&&b.chips.length===1&&b.chips[0]===b.region:b.chips.length===0);
+}
+export function readCatalogRestore(root,account){
+  const file=restoreFile(root,account);
+  if(!fs.existsSync(file))return null;
+  const r=JSON.parse(readLocal(file,4096).toString("utf8"));
+  need(r.version===1&&r.account===account&&validBaseline(r.baseline),"RESTORE_RECORD");
+  return r.baseline;
+}
+export function reserveCatalogRestore(root,account,baseline){
+  need(validBaseline(baseline),"RESTORE_BASELINE");
+  const file=restoreFile(root,account);
+  exclusiveFile(file,JSON.stringify({version:1,account,baseline})+"\n");
+}
+export function clearCatalogRestore(root,account,baseline){
+  const saved=readCatalogRestore(root,account);
+  need(saved&&saved.region===baseline.region&&JSON.stringify(saved.chips)===JSON.stringify(baseline.chips),"RESTORE_CHANGED");
+  fs.unlinkSync(restoreFile(root,account));
+  syncDirectory(root);
 }

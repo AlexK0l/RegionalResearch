@@ -6,7 +6,9 @@ import path from "node:path";
 import XLSX from "xlsx";
 import {SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
 import {openSabyCompanyRegistry} from "../src/sabyCompanyRegistry.js";
-import {runCatalogAcquisitionCycle,sabyCatalogAutoPolicy,catalogTargetPlan} from "../src/sabyBulkCatalogRuntime.js";
+import {runCatalogAcquisitionCycle,sabyCatalogAutoPolicy,catalogTargetPlan,catalogRestorePending,acquireSabyRegionalCatalog} from "../src/sabyBulkCatalogRuntime.js";
+import {reserveCatalogRestore,readCatalogRestore,clearCatalogRestore} from "../src/sabyBulkCatalogAcquisition.js";
+import {sabyRegistryAccount} from "../src/sabyCompanyRegistry.js";
 const region="Рязанская область",account="b".repeat(64),cycleId="12345678-1234-1234-1234-123456789abc";
 const rows=[
  {"Организация":"ООО Тест","ИНН":"0275009544","КПП":"027501001","Основание":"Грузоперевозки"},
@@ -15,10 +17,10 @@ const rows=[
 const entries=rows.map(row=>({row}));
 function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-cycle-"));
- t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const root=path.join(fs.realpathSync(dir),"ledger");fs.mkdirSync(root);
  const registry=openSabyCompanyRegistry({filename:path.join(fs.realpathSync(dir),"registry.sqlite"),account});
- t.after(()=>registry.close());
+ // Windows does not permit unlinking an open SQLite handle.
+ t.after(()=>{registry.close();fs.rmSync(dir,{recursive:true,force:true});});
  const calls={observe:0,select:0,export:0,reset:0};
  const data=rows.map(r=>({"Название":r["Организация"],"ИНН":r["ИНН"],"КПП":r["КПП"],"Количество сотрудников":20}));
  const ws=XLSX.utils.aoa_to_sheet([SABY_BULK_COLUMNS,...data.map(r=>SABY_BULK_COLUMNS.map(k=>r[k]??null))]);
@@ -76,4 +78,20 @@ test("ambiguous request survives across different research cycles",async t=>{
  await assert.rejects(runCatalogAcquisitionCycle(opts),/unknown outcome/);
  const next=await runCatalogAcquisitionCycle({...opts,cycleId:"32345678-1234-1234-1234-123456789abc"});
  assert.equal(next.status,"pending_reconciliation");assert.equal(calls.export,1);
+});
+
+test("write-ahead restore guard survives interruption independently of the export ledger",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-restore-"));
+  const root=fs.realpathSync(dir),env={SABY_LOGIN:"fixture",SABY_CATALOG_AUTO_STATE_DIR:root},account=sabyRegistryAccount(env.SABY_LOGIN);
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const baseline={region:"Рязанская обл",chips:["Рязанская обл"]};
+  reserveCatalogRestore(root,account,baseline);
+  assert.equal(catalogRestorePending(env),true);
+  assert.deepEqual(readCatalogRestore(root,account),baseline);
+  assert.throws(()=>reserveCatalogRestore(root,account,{region:"Тульская обл",chips:["Тульская обл"]}));
+  assert.throws(()=>clearCatalogRestore(root,account,{region:"Тульская обл",chips:["Тульская обл"]}));
+  await assert.rejects(acquireSabyRegionalCatalog({context:{newPage:async()=>{throw Error("offline")}},env,restoreOnly:true}),/SABY_CATALOG_RESTORE_REQUIRED/);
+  assert.equal(catalogRestorePending(env),true);
+  clearCatalogRestore(root,account,baseline);
+  assert.equal(catalogRestorePending(env),false);
 });

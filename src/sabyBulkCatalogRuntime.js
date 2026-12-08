@@ -2,11 +2,12 @@
 // visits. All scheduling hints are separate from accepted evidence.
 import fs from "node:fs";
 import path from "node:path";
-import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,planCatalogBatches} from "./sabyBulkCatalogAcquisition.js";
+import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,planCatalogBatches,
+  readCatalogRestore,reserveCatalogRestore,clearCatalogRestore} from "./sabyBulkCatalogAcquisition.js";
 import {observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,captureCatalogBaseline,restoreCatalogBaseline,CATALOG} from "./sabyBulkCatalogUi.js";
 import {sabyRegistryRuntimeConfig} from "./sabyCompanyRegistryRuntime.js";
 import {sabyRegistryBulkPolicy} from "./sabyCompanyRegistryBulk.js";
-import {openSabyCompanyRegistry} from "./sabyCompanyRegistry.js";
+import {openSabyCompanyRegistry,sabyRegistryAccount} from "./sabyCompanyRegistry.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {companyEmailCell} from "./emailContact.js";
 import {parsePhoneEntries} from "./phoneExport.js";
@@ -26,7 +27,8 @@ export function sabyCatalogAutoPolicy(env={}){
   const maxBatches=integer(env.SABY_CATALOG_AUTO_MAX_BATCHES,3,1,5);
   const minTargets=integer(env.SABY_CATALOG_AUTO_MIN_TARGETS,12,1,1000);
   const freshness=integer(env.SABY_COMPANY_REGISTRY_BULK_MAX_AGE_DAYS,30,1,90);
-  return {maxRows,rowBudget,maxBatches,minTargets,freshness};
+  const maxElapsedMs=integer(env.SABY_CATALOG_AUTO_BUDGET_MS,180000,30000,300000);
+  return {maxRows,rowBudget,maxBatches,minTargets,freshness,maxElapsedMs};
 }
 // These patterns suggest which ordinary catalog filters are worth
 // inspecting. They are NOT qualification, membership or owner proof.
@@ -82,7 +84,7 @@ export function catalogTargetPlan(entries,registry,{minTargets=12}={}){
     .slice(0,5).map(g=>({category:g.category,targetInns:[...g.targetInns]}))};
 }
 export async function runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit=()=>{},now=Date.now()}){
-  const started=performance.now();
+  const started=performance.now(),expired=()=>performance.now()-started>=(policy.maxElapsedMs??180000);
   const summary={status:"completed",observed:0,ordered:0,rows:0,restored:0,matchedTargets:0,
     freshSkipped:0,oversize:0,uncoveredEstimate:0};
   const finish=status=>({...summary,status,elapsed_ms:Math.round(performance.now()-started)});
@@ -120,9 +122,11 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     if(fresh(o)){summary.freshSkipped++;return true;}
     candidates.push({...o,category,targetInns});return true;
   };
+  if(expired())return finish("time_budget_used");
   if(!await observe(null,targets.pendingInns)){
     for(const g of targets.groups){
       abort();
+      if(expired())break;
       try{await observe(g.category,g.targetInns);}
       catch(e){
         if(signal?.aborted||isMemoryPause(e))throw e;
@@ -136,7 +140,8 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
   const plan=planCatalogBatches({pendingInns:targets.pendingInns,candidates,maxRows:policy.maxRows,rowBudget:budget,maxBatches:slots});
   summary.uncoveredEstimate=plan.uncoveredEstimate;
   for(const b of plan.batches){
-    abort();if(catalogAccountPending(root,account))return finish("pending_reconciliation");
+    abort();if(expired())return finish("time_budget_used");
+    if(catalogAccountPending(root,account))return finish("pending_reconciliation");
     const prior=candidates.find(c=>c.filterDigest===b.filterDigest&&c.count===b.count);
     if(!prior)throw Error("SABY_CATALOG_AUTO_PLAN");
     // The selected count and actual chips must still match the earlier
@@ -144,6 +149,8 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     const live=await provider.observe({region,category:prior.category});
     if(live.count!==b.count||live.filterDigest!==b.filterDigest){emit({stage:"partition_changed"});continue;}
     const prepared=await provider.prepare({observed:live,maxRows:policy.maxRows});
+    abort();
+    if(expired()){await provider.reset();return finish("time_budget_used");}
     const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,maxRows:policy.maxRows,allowNewExport:true});
     if(result.status==="pending_reconciliation")return finish(result.status);
     if(result.status==="imported"){summary.ordered++;summary.rows+=result.rows;budget-=result.rows;}
@@ -157,39 +164,76 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     const r=registry.resolve(e.row,{navigationOnly:true});
     if(r.status==="matched")summary.matchedTargets++;
   }
-  return finish("completed");
+  return finish(expired()?"time_budget_used":"completed");
 }
-export async function acquireSabyRegionalCatalog({context,env,region,cycleId,entries,signal,emit=()=>{}}={}){
-  const policy=sabyCatalogAutoPolicy(env),cfg=sabyRegistryRuntimeConfig(env);
-  if(!policy||!cfg||!sabyRegistryBulkPolicy(env)||!region||entries.length<policy.minTargets)return {status:"not_needed"};
-  const root=path.resolve(env.SABY_CATALOG_AUTO_STATE_DIR||"data/saby-catalog-acquisition");
+function stateDir(env){return path.resolve(env.SABY_CATALOG_AUTO_STATE_DIR||"data/saby-catalog-acquisition");}
+function accountOf(env){return typeof env.SABY_LOGIN==="string"&&env.SABY_LOGIN.trim()?sabyRegistryAccount(env.SABY_LOGIN):null;}
+export function catalogRestorePending(env={}){
+  const account=accountOf(env),root=stateDir(env);
+  return Boolean(account&&fs.existsSync(path.join(root,"restore-"+account+".json")));
+}
+export async function acquireSabyRegionalCatalog({context,env,region,cycleId,entries=[],signal,emit=()=>{},restoreOnly=false}={}){
+  const account=accountOf(env),root=stateDir(env);
+  const policy=restoreOnly?null:sabyCatalogAutoPolicy(env),cfg=sabyRegistryRuntimeConfig(env);
+  const wants=Boolean(policy&&cfg&&sabyRegistryBulkPolicy(env)&&region&&entries.length>=policy.minTargets);
+  if(!catalogRestorePending(env)&&!wants)return {status:"not_needed"};
   fs.mkdirSync(root,{recursive:true,mode:0o700});
-  const registry=openSabyCompanyRegistry(cfg);
-  let p,baseline,result,modified=false;
+  let p,baseline,result,registry,modified=false;
+  async function open(){
+    if(!p){
+      p=await context.newPage();
+      await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
+    }
+    return p;
+  }
+  // Recover a killed previous sweep before starting the individual card
+  // engine, even if the automatic acquisition flag has since been off.
   try{
-    // Do not open a second browser session/lease. This tab is temporary
-    // inside the already admitted account context, before the card engine.
-    p=await context.newPage();
-    await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
-    baseline=await captureCatalogBaseline(p);
+    if(catalogRestorePending(env)){
+      try{
+        const saved=readCatalogRestore(root,account);
+        if(!saved)throw Error("SABY_CATALOG_RESTORE_RECORD");
+        await open();await restoreCatalogBaseline(p,saved);
+        clearCatalogRestore(root,account,saved);
+        emit({stage:"restored_previous_catalog"});
+      }catch{throw Error("SABY_CATALOG_RESTORE_REQUIRED");}
+    }
+    if(!wants)return {status:"restored_only"};
+    registry=openSabyCompanyRegistry(cfg);
     const provider={
-      observe:async spec=>{modified=true;return observeRegionalCatalogFilter(p,{...spec});},
+      observe:async spec=>{
+        await open();
+        if(!baseline){
+          baseline=await captureCatalogBaseline(p);
+          // No applied search mutation before the durable restore guard.
+          reserveCatalogRestore(root,account,baseline);
+          modified=true;
+        }
+        return observeRegionalCatalogFilter(p,{...spec});
+      },
       prepare:opts=>prepareVerifiedCatalogBatch(p,opts),
       reset:()=>restoreCatalogBaseline(p,baseline)
     };
-    result=await runCatalogAcquisitionCycle({region,cycleId,account:cfg.account,root,registry,entries,policy,provider,signal,emit});
+    result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit});
   }catch(e){
-    if(signal?.aborted||isMemoryPause(e))throw e;
+    if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;
     result={status:"unavailable",code:/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"CATALOG_FAILED"};
   }finally{
     try{
       if(p&&baseline&&modified){
-        try{await restoreCatalogBaseline(p,baseline);}
-        catch{throw Error("SABY_CATALOG_RESTORE_REQUIRED");}
+        try{
+          await restoreCatalogBaseline(p,baseline);
+          clearCatalogRestore(root,account,baseline);
+        }catch{
+          // Keep the guard. On cancellation preserve JOB_CANCELLED,
+          // then recover before any later normal individual card visit.
+          emit({stage:"catalog_restore_pending"});
+          if(!signal?.aborted)throw Error("SABY_CATALOG_RESTORE_REQUIRED");
+        }
       }
     }finally{
       if(p)await p.close().catch(()=>{});
-      registry.close();
+      registry?.close();
     }
   }
   return result;

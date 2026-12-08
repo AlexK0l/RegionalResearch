@@ -367,3 +367,58 @@ test("owner acceptance stops at the actual first-pass boundary without schedulin
   assert.deepEqual(visited.map(k=>k.split(":")[0]),ids.map(()=>"full"));
   assert.equal(out.passState.attempted.length,ids.length);
 });
+
+test("automatic regional preflight is before the first individual lane, applies real registry data, and preserves fleet work and cursor",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-stage12-catalog-")));
+  const {openSabyCompanyRegistry,sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
+  const {normalizeSabyBulkRow,SABY_BULK_COLUMNS}=await import("../src/sabyBulkCompanyWorkbook.js");
+  const env={SABY_STAGE12_ENABLED:"true",SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",
+    SABY_STAGE12_XLSX_PROFILE_MODE:"existing",GIRBO_STAGE_ENABLED:"false",
+    SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
+    SABY_COMPANY_REGISTRY_PATH:path.join(directory,"registry.sqlite"),SABY_CATALOG_AUTO_ENABLED:"true",
+    SABY_CATALOG_AUTO_STATE_DIR:path.join(directory,"catalog"),SABY_CATALOG_AUTO_MIN_TARGETS:"1",
+    SABY_STAGE12_EXPORT_STATE_DIR:path.join(directory,"receipts")};
+  const result={direct_buyers:ids.map((_,i)=>({...row(i),"КПП":owner(i).kpp})),intermediaries:[],leasing:[],statistics:[]},events=[],saved=[];
+  try{
+    const out=await runCheckpointedSabyStage12({result,env,region:"Тульская область",
+      sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+      acquireRegionalCatalog:async({entries,region,cycleId})=>{
+        assert.equal(region,"Тульская область");assert.equal(entries.length,2);
+        assert.equal(saved.at(-1).saby_pass_state.attempted.length,0);
+        events.push("catalog");
+        const registry=openSabyCompanyRegistry({filename:env.SABY_COMPANY_REGISTRY_PATH,account:sabyRegistryAccount(env.SABY_LOGIN)});
+        try{
+          const sourceRows=entries.map((e,i)=>{
+            const data={"Название":e.row["Организация"],"ИНН":e.row["ИНН"],"КПП":e.row["КПП"],
+              "Телефоны":i?"74951234568":"74951234567","email":i?"b@example.com":"a@example.com","Количество сотрудников":20};
+            return normalizeSabyBulkRow(Object.fromEntries(SABY_BULK_COLUMNS.map(k=>[k,data[k]??null])));
+          });
+          registry.importSource({kind:"bulk",scope:"all",region,sourceRef:"f".repeat(64),digest:"f".repeat(64),
+            observedAt:new Date().toISOString(),rows:sourceRows});
+        }finally{registry.close();}
+        return {status:"completed",ordered:1,rows:2};
+      },
+      createExcelSession:async()=>{
+        events.push("card_engine");
+        assert.ok(result.direct_buyers.every(r=>r.__evidence.saby_registry_bulk?.source==="SABY_BULK"));
+        return {authenticated:true,exportsEnabled:true,close:async()=>{},
+          collectWindow:async(tasks,{onOutcome,refreshTask})=>{
+            const outcomes=[],skipped=[];
+            for(const initial of tasks){const t=refreshTask(initial);if(!t){skipped.push(initial.key);continue;}
+              if(t.key.startsWith("full:")){assert.equal(t.sections.contacts,false);assert.equal(t.sections.trucks,true);}
+              const x={key:t.key,record:record(ids.indexOf(t.inn),t.sections),elapsed_ms:5};
+              await onOutcome(x,t);outcomes.push({key:t.key,delivered:true,elapsed_ms:5});
+            }
+            return {outcomes,skipped,unprocessed:[],rotate:false};
+          }};
+      },
+      persistCheckpoint:async(phase,p)=>saved.push(structuredClone(p))
+    });
+    assert.deepEqual(events,["catalog","card_engine"]);
+    assert.equal(out.stats.xlsxCatalogAcquisition.ordered,1);
+    assert.equal(out.stats.xlsxRegistryBulkImports,2);
+    assert.ok(out.passState.attempted.every(x=>/^(full|retry):/.test(x)));
+    assert.equal(out.stats.fullSweepCompleted,true);
+  }finally{await fs.rm(directory,{recursive:true,force:true});}
+});

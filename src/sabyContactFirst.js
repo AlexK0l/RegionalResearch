@@ -15,7 +15,7 @@ import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
-import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy} from "./sabyBulkCatalogRuntime.js";
+import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending} from "./sabyBulkCatalogRuntime.js";
 import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
@@ -572,20 +572,25 @@ export async function runSabyContactFirst({
     // The automatic preflight is independently gated, and runs before
     // the individual receipt engine acquires any card/owner lane.
     // No additional account login, company attempt or paid request.
-    if(registryEnabled&&nativeEnabled&&ctx.context&&!state.xlsx_catalog_acquisition&&sabyCatalogAutoPolicy(env)){
+    const restorePending=catalogRestorePending(env);
+    const shouldAcquire=registryEnabled&&nativeEnabled&&!state.xlsx_catalog_acquisition&&Boolean(sabyCatalogAutoPolicy(env));
+    if(restorePending||shouldAcquire){
+      if(!ctx.context)throw Error("SABY_CATALOG_RESTORE_REQUIRED");
       abort();
       const phase=PHASES[state.phase_index];
       const targets=planned.filter(e=>!attempted.has(phase+":"+sabyInn(e.row["ИНН"]))&&!ceased.has(e)&&(needs(e,phase).contacts||needs(e,phase).financials));
       const began=performance.now();
       const catalog=await acquireRegionalCatalog({context:ctx.context,env,region:navigationRegion,
-        cycleId:state.xlsx_pipeline_id,entries:targets,signal,
+        cycleId:state.xlsx_pipeline_id,entries:targets,signal,restoreOnly:!shouldAcquire,
         emit:x=>log("SABY_CATALOG_AUTO_BATCH",x)});
       abort();
       // Reconcile fresh sources and competing phone claims using the
       // same accepted provenance path as the original offline replay.
       await replayRegistryBulk();
-      state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
-      log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);
+      if(shouldAcquire){
+        state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
+        log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);
+      }else log("SABY_CATALOG_AUTO_RESTORED",catalog);
       await save();
     }
     const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,

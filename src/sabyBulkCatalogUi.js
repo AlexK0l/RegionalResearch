@@ -22,7 +22,9 @@ const excelLabels=["Excel","XLS","XLSX"];
 export const isCatalogCategory=x=>categoryRE.test(norm(x));
 function trusted(s){try{const u=new URL(s.url());return u.origin==="https://profile.saby.ru"&&!u.username&&!u.password;}catch{return false;}}
 function requireRoute(p){need(trusted(p)&&new URL(p.url()).pathname==="/page/company-list-prof","ROUTE");}
-const surfaces=p=>p.context().pages().flatMap(x=>x.frames()).filter(trusted);
+// Never select controls from another research tab in the same context.
+// Popups observed in the real catalog log were within the owning page.
+const surfaces=p=>p.frames().filter(trusted);
 async function poll(fn,timeout=12000){
   const end=Date.now()+timeout;
   do{const result=await fn();if(result)return result;if(Date.now()>=end)return null;await sleep(400);}while(true);
@@ -278,21 +280,19 @@ export async function captureCatalogBaseline(p){
 export async function restoreCatalogBaseline(p,baseline){
   requireRoute(p);
   const same=s=>JSON.stringify(s.chips)===JSON.stringify(baseline.chips)&&!(s.selectedCount>0);
-  let current=await state(p);
-  // A failed filter operation can leave its popup open even though the
-  // applied list is unchanged. Close only the actual filter popup.
-  const open=await panel(p);if(open)await closePanel(open);
-  if(current?.selectedCount>0){
-    // Selection mode is ephemeral to this tab. The normal route reload
-    // must clear it; never click a generic bulk operation to reset it.
+  // A fresh ordinary catalog document clears ephemeral marks/popups.
+  // Verify the account-restored filter, not just the old mounted DOM.
+  await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
+  const current=await stable(p,s=>Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0);
+  need(current,"RESTORE_CATALOG_NOT_READY");
+  if(!same(current)){
+    const f=await resetPanel(p);
+    if(baseline.region)await selectRegion(f,[baseline.region]);
+    await f.find.click({timeout:5000});
+    need(await stable(p,same),"RESTORE_UNCONFIRMED");
     await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
-    current=await state(p);
   }
-  if(await stable(p,same))return true;
-  const f=await resetPanel(p);
-  if(baseline.region)await selectRegion(f,[baseline.region]);
-  await f.find.click({timeout:5000});
-  need(await stable(p,same),"RESTORE_UNCONFIRMED");
+  need(await stable(p,same),"RESTORE_UNCONFIRMED_AFTER_RELOAD");
   return true;
 }
 export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=()=>{}}={}){

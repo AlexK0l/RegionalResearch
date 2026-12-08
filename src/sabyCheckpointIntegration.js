@@ -29,7 +29,7 @@ export async function runCheckpointedSabyStage12({
   sessionRunner,
   collectCompany,
   acquireSabyBrowser,
-  contactFirst=false,passState=null,collectSections,createExcelSession,onGirboProgress=async()=>{},
+  contactFirst=false,passState=null,collectSections,createExcelSession,acquireRegionalCatalog,onGirboProgress=async()=>{},
   // Normal full/late resumes reconnect transient browser failures. Saby-only
   // already has an outer recovery and must not multiply retry sessions.
   recoverBrowserSession = false,
@@ -73,6 +73,7 @@ export async function runCheckpointedSabyStage12({
     ...(sessionRunner?{sessionRunner}:{}),
     ...(collectSections?{collectSections}:{}),
     ...(createExcelSession?{createExcelSession}:{}),
+    ...(acquireRegionalCatalog?{acquireRegionalCatalog}:{}),
     ...(recoveryWait?{recoveryWait}:{})
   });
   const options = {

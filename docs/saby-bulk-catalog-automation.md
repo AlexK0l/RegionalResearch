@@ -129,3 +129,30 @@ General region picker suggestions, category labels, selection and
 download controls still require real UI acceptance. Browser fixtures
 reconstruct known markup and synthetic downstream actions. They cannot
 certify provider behavior, field coverage, or the 5–10x runtime goal.
+
+## Full-scenario verification and crash-safe account restoration
+The integrated revision passed all four real-browser fixture tests
+and the ordinary Linux suite. Windows exposed a test cleanup bug:
+the fixture tried deleting an open SQLite file. The consolidated
+revision closes the registry handle before cleanup.
+
+Catalog acquisition uses only frames belonging to its temporary tab;
+it does not search for an export action in another card tab. A durable
+account restore record is written before any applied filter changes.
+After completion or error, the original baseline is restored and
+confirmed after a new catalog navigation before clearing the guard.
+If a process is killed, the next individual Stage12 session first
+restores the saved original filter, including when acquisition is
+subsequently disabled. No card visits start on unconfirmed restoration.
+
+The preflight is lazy: no catalog tab for fully reused or pending
+orders that can be handled locally. A soft 180-second default budget
+prevents starting more batches after that budget (one acknowledged
+download and verified restoration may still finish after it). Actual
+whole-region elapsed time includes this work. The native receipt and
+fallback card code remains unchanged when auto acquisition is disabled.
+
+The regression suite also exercises the actual checkpoint integration:
+a real temporary registry receives source rows before the first
+individual lane, accepted contacts and staff are replayed, and vehicle
+work and existing cursor semantics remain independent.
