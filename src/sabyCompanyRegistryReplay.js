@@ -10,6 +10,7 @@ import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
 import {planSabyLocalReceiptImport,sabyLocalReceiptDisposition} from "./sabyStage12LocalReplay.js";
 import {normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
 import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
+import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {parsePhoneEntries} from "./phoneExport.js";
@@ -83,7 +84,9 @@ export function createSabyRegistryReceiptReplay({env=process.env,sweepId,now=Dat
         if(!sameSabyExportVerifiedOwner(owner,owner)||!fresh(owner.verified_at)||!fresh(ticket.updated_at)||
           Date.parse(ticket.updated_at)<Date.parse(owner.verified_at)||
           ticket.file_sha256!==wb.file_sha256||owner.verified_at!==wb.owner_verified_at||
-          owner.kpp!==resolved.kpp||
+          owner.kpp!==resolved.kpp||detail.inn!==owner.inn||detail.kpp!==owner.kpp||
+          !compareSabyVerifiedFleetDetail(detail.route,owner.source_url).ok||
+          !compareSabyVerifiedFleetDetail(resolved.hint.source_url,owner.source_url).ok||
           (source.kind==="receipt"&&ticket.id!==receipt.ticket_id)||
           sabyLocalReceiptDisposition(row,ticket)!=="local_import")
           return skip("receipt_conflict");
@@ -98,6 +101,19 @@ export function createSabyRegistryReceiptReplay({env=process.env,sweepId,now=Dat
       if(new Set(accepted.map(x=>x.ticket.file_sha256)).size!==1)return skip("history_conflict");
       accepted.sort((a,b)=>Date.parse(b.ticket.updated_at)-Date.parse(a.ticket.updated_at));
       const {origin,source,ticket,record}=accepted[0];
+      // A newer independent inventory or partial observation must not be
+      // displaced by this older workbook, even when total counts agree.
+      // Later navigation or contact-only updates are not fleet evidence.
+      // A later reference to the identical workbook remains compatible.
+      const newer=resolved.observations.filter(x=>x.source.kind!=="bulk"&&
+        Date.parse(x.verified_at)>Date.parse(ticket.updated_at)&&
+        ["verified_positive","partial_positive","reported_positive"].includes(x.fleet_status));
+      if(newer.length>8||newer.some(x=>x.fleet_status!=="reported_positive"))return skip("history_conflict");
+      for(const x of newer){
+        const body=registry.observation({sourceId:x.source.id,payloadHash:x.source.payload_hash});
+        const later=normalizeSabyWorkbookFleet(body?.raw?.workbook_fleet);
+        if(!later||later.file_sha256!==ticket.file_sha256)return skip("history_conflict");
+      }
       // The registry can contain competing claims outside this region.
       // Retain every claim in the original immutable observation and
       // register its regional claims, but never promote a globally

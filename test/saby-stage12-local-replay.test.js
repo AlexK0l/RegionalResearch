@@ -14,7 +14,7 @@ import {openSabyCompanyRegistry,sabyRegistryAccount} from "../src/sabyCompanyReg
 import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "../src/sabyCompanyRegistryReplay.js";
 import {normalizeSabyBulkRow,SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
-import {sabyRegistryDigest} from "../src/sabyCompanyRegistry.js";
+import {sabyRegistryDigest,projectSabyRegistryCheckpointRow} from "../src/sabyCompanyRegistry.js";
 import {planSabyLocalReceiptImport,sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "../src/sabyStage12LocalReplay.js";
 const owner=(i=0)=>({inn:i?"7702070139":"7707083893",name:i?"ООО Бета":"ООО Альфа",kpp:i?"770201001":"770101001",
   source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-00000000000"+(i+1),
@@ -202,4 +202,32 @@ test("historical receipt requires bounded age, exact native source, owner and gl
   await fs.writeFile(filename,JSON.stringify(x));
   const corrupt=createSabyRegistryReceiptReplay({env,sweepId:nextId});
   try{assert.equal((await corrupt.plan(entry,{trucks:true})).disposition,"historical_unavailable");}finally{corrupt.close();}
+}));
+
+
+test("newer independently accepted fleet evidence blocks older workbook replay",async()=>withStore(async({s,directory,sweepId})=>{
+  const c=await parsed(s);await s.close();
+  const file=path.join(directory,"registry.sqlite"),account=sabyRegistryAccount("test");
+  const registry=openSabyCompanyRegistry({filename:file,account});
+  const now=Date.parse(c.ticket.updated_at)+2000;
+  try{
+    await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});
+    const latest=row(c.ticket.owner);
+    latest.__evidence.saby={
+      inn:c.ticket.owner.inn,kpp:c.ticket.owner.kpp,source_url:c.ticket.owner.source_url,
+      verified_at:new Date(now-1000).toISOString(),
+      collection:{vehicle_fleet:"verified"},
+      vehicle_fleet:{status:"verified",source:"SABY",count:1,
+        groups:[{category:"Автобусы",count:1,vehicles:[{model:"ПАЗ 3205",year:2020}]}]}
+    };
+    const detail=projectSabyRegistryCheckpointRow(latest);
+    assert.equal(detail.fleet_status,"verified_positive");
+    registry.importSource({kind:"checkpoint",scope:"verified_saby",sourceRef:randomUUID(),
+      digest:sabyRegistryDigest(JSON.stringify(detail)),rows:[detail]});
+  }finally{registry.close();}
+  const env={SABY_LOGIN:"test",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_PATH:file,
+    SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS:"30"};
+  const reader=createSabyRegistryReceiptReplay({env,sweepId:randomUUID(),now});
+  try{assert.equal((await reader.plan({row:row(c.ticket.owner),transport:true},{trucks:true})).disposition,"history_conflict");}
+  finally{reader.close();}
 }));

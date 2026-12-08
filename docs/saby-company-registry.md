@@ -117,3 +117,8 @@ Same-sweep replay remains first; pinned owner acceptance passes exclude
 this new behavior. The caller still uses the normal account recovery guard
 before starting any new exports. This optimization requires explicit
 runtime enablement and has not been measured on the production VPS.
+
+An independent newer accepted whole/partial fleet observation also prevents
+historical workbook replay. A newer reference to the same workbook is
+compatible only after verifying its original hash; the native owner route
+must match both the registry source and the selected current navigation hint.
