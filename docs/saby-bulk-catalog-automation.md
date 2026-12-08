@@ -182,3 +182,15 @@ The observed avoided visits/sections, not just imported row counts,
 determine its actual value. The separate 5–10x elapsed-time goal
 requires a later full workload measurement; do not infer it from
 this preflight or synthetic tests.
+
+The final acceptance instrumentation emits sanitized UI diagnostics
+only when SABY_CATALOG_AUTO_DIAGNOSTICS=true (the standalone real
+acceptance enables it). Normal production skips these full DOM scans.
+The real-data planner uses the same in-memory phone reconciliation as
+the read-only audit; it verifies the exact outstanding visit count.
+
+A separate real-Chromium fixture now models a remembered account
+filter across reloads: it switches regions, downloads/imports a real
+standard workbook into temporary SQLite, verifies the original region
+after restoration, then recovers an interrupted filter mutation even
+with the automatic feature disabled. Provider actions remain synthetic.

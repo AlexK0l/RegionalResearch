@@ -97,3 +97,82 @@ test("browser: ambiguous independent select-all controls never start an export",
   await assert.rejects(prepareRegionalCatalogPilot(page,{region,regionLabel,maxRows:2000}),/SELECT_ALL_CONTROL/);
   assert.deepEqual(await page.evaluate(()=>actions),{find:0,select:0,export:0,excel:0});
 });
+
+
+// A distinct fixture with account-side remembered filters across full
+// page reloads. Region change and crash recovery must not be masked by a
+// static HTML fixture that resets itself on every navigation.
+function persistentCatalog(bytes){
+  const base64=bytes.toString("base64");
+  return '<!doctype html><meta charset="utf-8"><style>button,span,div,input{margin:2px;padding:2px;}[hidden]{display:none!important}</style>'+
+    '<div data-qa="ContractorCommon-filterCompany__view"><div id="chips"></div><button data-qa="FilterView__icon" title="Фильтр">Фильтр</button></div>'+
+    '<div id="found"></div><div id="selected"></div><div data-qa="contractorMain-listBrowser__list">Fixture rows only</div>'+
+    '<button data-qa="toggleOperationsPanel" title="Отметить">Отметить</button>'+
+    '<div id="filter" data-name="controls-FilterPanelPopup" class="contractor-FilterCompany__PanelExt" hidden>'+
+    '<div class="contractor-FilterAllPanel__Region-margin"><div id="regionChip"></div><input id="regionInput" type="text"></div>'+
+    '<div class="contractor-ActivitiesChooseLookup"><input type="text"></div><div role="option" id="regionOption" hidden></div>'+
+    '<span data-qa="FilterPanel__filterButton" title="Найти"><span>Найти</span></span>'+
+    '<span data-qa="FilterPanel__resetButton" title="Сбросить">Сбросить</span>'+
+    '<button data-qa="controls-stack-Button__close" title="Закрыть">Закрыть</button></div>'+
+    '<div id="operations" hidden><span title="Отметить все" id="all"><span>Отметить все</span></span><span title="Выгрузить" id="export" hidden>Выгрузить</span></div>'+
+    '<div id="menu" hidden><span title="Excel" id="excel">Excel</span></div>'+
+    '<script>'+
+    'const $=id=>document.getElementById(id);const ry="Рязанская обл",tu="Тульская обл";'+
+    'const saved=()=>localStorage.getItem("region")||ry;let chosen=saved();'+
+    'const chip=(label,qa)=>{const e=document.createElement("div");e.setAttribute("data-qa",qa);e.textContent=label;return e;};'+
+    'const render=()=>{$("chips").replaceChildren(chip(saved(),"FilterView__block"));$("found").textContent=saved()===tu?"Найдено 2":"Найдено 77 160";};render();'+
+    'const panel=()=>{$("regionChip").replaceChildren();if(chosen)$("regionChip").appendChild(chip(chosen,"SelectedCollection__item"));$("regionInput").value="";$("regionOption").hidden=true;};'+
+    'document.querySelector(\'[data-qa="FilterView__icon"]\').onclick=()=>{chosen=saved();panel();$("filter").hidden=false;};'+
+    'document.querySelector(\'[data-qa="controls-stack-Button__close"]\').onclick=()=>$("filter").hidden=true;'+
+    'document.querySelector(\'[data-qa="FilterPanel__resetButton"]\').onclick=()=>{chosen="";panel();};'+
+    '$("regionInput").oninput=()=>{const v=$("regionInput").value;$("regionOption").textContent=v.startsWith("Тульская")?tu:ry;$("regionOption").hidden=!v;};'+
+    '$("regionOption").onclick=()=>{chosen=$("regionOption").textContent;panel();};'+
+    'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{localStorage.setItem("region",chosen);localStorage.setItem("finds",String(Number(localStorage.getItem("finds")||0)+1));$("filter").hidden=true;render();};'+
+    'document.querySelector(\'[data-qa="toggleOperationsPanel"]\').onclick=()=>$("operations").hidden=false;'+
+    '$("all").onclick=()=>{$("selected").textContent="Отмечено 2";$("export").hidden=false;};'+
+    '$("export").onclick=()=>$("menu").hidden=false;'+
+    '$("excel").onclick=()=>{localStorage.setItem("exports",String(Number(localStorage.getItem("exports")||0)+1));const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
+    '</script>';
+}
+test("browser: integrated cross-region acquisition imports actual SQLite and restores account filters after reload and crash",{skip:!enabled,timeout:120000},async t=>{
+  const {acquireSabyRegionalCatalog,catalogRestorePending}=await import("../src/sabyBulkCatalogRuntime.js");
+  const {openSabyCompanyRegistry,sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
+  const {reserveCatalogRestore}=await import("../src/sabyBulkCatalogAcquisition.js");
+  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-cross-region-")),root=fs.realpathSync(dir);
+  t.after(async()=>{try{await browser.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
+  const context=await browser.newContext({acceptDownloads:true});
+  const bytes=workbook();
+  await context.route("**/*",route=>route.request().url()===CATALOG?
+    route.fulfill({contentType:"text/html; charset=utf-8",body:persistentCatalog(bytes)}):route.abort());
+  const page=await context.newPage();
+  await page.goto(CATALOG);
+  const env={SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
+    SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MIN_TARGETS:"1",
+    SABY_COMPANY_REGISTRY_PATH:path.join(root,"registry.sqlite"),SABY_CATALOG_AUTO_STATE_DIR:path.join(root,"ledger"),
+    SABY_STAGE12_EXPORT_STATE_DIR:path.join(root,"receipts")};
+  const entries=[
+    {row:{"Организация":"Fixture A","ИНН":"0275009544","КПП":"027501001"}},
+    {row:{"Организация":"Fixture B","ИНН":"1000002634","КПП":"100001001"}}
+  ];
+  const result=await acquireSabyRegionalCatalog({context,env,region:"Тульская область",cycleId,entries,
+    emit:x=>console.log("CROSS_REGION_STAGE "+x.stage)});
+  assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(result.ordered,1);assert.equal(result.rows,2);
+  assert.equal(catalogRestorePending(env),false);
+  await page.reload();
+  assert.equal(await page.locator('[data-qa="FilterView__block"]').innerText(),regionLabel);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
+  const registry=openSabyCompanyRegistry({filename:env.SABY_COMPANY_REGISTRY_PATH,account:sabyRegistryAccount(env.SABY_LOGIN),readOnly:true});
+  try{assert.equal(registry.summary().companies,2);}finally{registry.close();}
+  // Emulate termination after the durable baseline was saved and the
+  // account's normal search filter changed. Recovery needs no export
+  // and works even after the auto feature has been disabled.
+  reserveCatalogRestore(env.SABY_CATALOG_AUTO_STATE_DIR,sabyRegistryAccount(env.SABY_LOGIN),{region:regionLabel,chips:[regionLabel]});
+  await page.evaluate(()=>localStorage.setItem("region","Тульская обл"));await page.reload();
+  const restored=await acquireSabyRegionalCatalog({context,env:{...env,SABY_CATALOG_AUTO_ENABLED:"false"},restoreOnly:true});
+  assert.equal(restored.status,"restored_only");
+  assert.equal(catalogRestorePending(env),false);
+  await page.reload();
+  assert.equal(await page.locator('[data-qa="FilterView__block"]').innerText(),regionLabel);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
+});

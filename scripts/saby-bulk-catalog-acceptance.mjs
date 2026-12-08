@@ -14,7 +14,9 @@ import {sabyRegistryRuntimeConfig} from "../src/sabyCompanyRegistryRuntime.js";
 import {sabyRegistryBulkPolicy} from "../src/sabyCompanyRegistryBulk.js";
 import {auditSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimizationAudit.js";
 import {acquireSabyRegionalCatalog,catalogRestorePending,catalogTargetPlan,sabyCatalogAutoPolicy} from "../src/sabyBulkCatalogRuntime.js";
-import {sabyEligibleRows,sabyInn,sabyWorkGaps,sabyHasWork} from "../src/sabyEnrichment.js";
+import {sabyEligibleRows,sabyInn,sabyWorkGaps,sabyHasWork,reconcileStoredSabyPhones} from "../src/sabyEnrichment.js";
+import {createSabyStage12PhoneClaims} from "../src/sabyStage12PhoneClaims.js";
+import {parsePhoneEntries} from "../src/phoneExport.js";
 import {sabyFleetScope,sabyVehicleCategoryScope,SABY_ALL_FLEETS_SCOPE,SABY_ALL_VEHICLE_CATEGORIES,validSabyPassCursor} from "../src/sabyVisitPolicy.js";
 import {fullCardLedger,fullCardNeeds} from "../src/sabyFullCardPolicy.js";
 import {SABY_FULL_CARD_STRATEGY} from "../src/sabyPassCursor.js";
@@ -25,7 +27,7 @@ const env={...process.env,SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MAX
   SABY_CATALOG_AUTO_MIN_TARGETS:"12",SABY_CATALOG_AUTO_BUDGET_MS:"180000",
   SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"false",SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"",
   SABY_CATALOG_AUTO_STATE_DIR:"/opt/regionalresearch/data/saby-catalog-acquisition",
-  SABY_REUSE_CATALOG_HISTORY_ENABLED:"false"};
+  SABY_REUSE_CATALOG_HISTORY_ENABLED:"false",SABY_CATALOG_AUTO_DIAGNOSTICS:"true"};
 const need=(ok,c)=>{if(!ok)throw Error("SABY_CATALOG_ACCEPTANCE_"+c);};
 const out=(kind,value)=>console.log(kind+" "+JSON.stringify(value));
 function load(){
@@ -43,9 +45,15 @@ function load(){
   }finally{db.close();}
 }
 function pending(cp){
-  const state=cp.saby_pass_state,planned=new Set(state.planned_inns),attempted=new Set(state.attempted);
+  const state=structuredClone(cp.saby_pass_state),result=structuredClone(cp.final_result),planned=new Set(state.planned_inns),attempted=new Set(state.attempted);
+  // Identical in-memory phone reconciliation to the read-only audit;
+  // never edit the durable checkpoint or infer new company attempts.
+  const restoredFrom=new Map(["direct_buyers","intermediaries","leasing"].flatMap(k=>result[k]||[])
+    .map(row=>[row,new Set(parsePhoneEntries(row["Телефон"]).map(x=>x.phone))]));
+  reconcileStoredSabyPhones(result);
+  createSabyStage12PhoneClaims({result,tracked:state.xlsx_phone_additions,restoredFrom}).initialReconciliation();
   const counts=fullCardLedger(state),allVehicleCategories=sabyVehicleCategoryScope({},state)===SABY_ALL_VEHICLE_CATEGORIES;
-  return sabyEligibleRows(cp.final_result,{includeAll:true,includeFinanceGaps:true,
+  return sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,
     allCompanyFleets:sabyFleetScope({},state)===SABY_ALL_FLEETS_SCOPE}).eligible.filter(e=>{
       const inn=sabyInn(e.row["ИНН"]),proof=state.scoped_empty_searches?.[inn];
       if(!planned.has(inn)||attempted.has("retry:"+inn)||acceptedLegalStatusProof(e.row))return false;

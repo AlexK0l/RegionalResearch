@@ -81,7 +81,8 @@ export const catalogFilterDigest=chips=>createHash("sha256").update(JSON.stringi
 
 // Small semantic diagnostics, including popup frames and nodes lacking
 // title/data-qa. Never log list rows, INNs, URLs, input values or raw text.
-export async function inspectCatalogSurfaces(page,stage,emit=()=>{}){
+export async function inspectCatalogSurfaces(page,stage,emit=null){
+  if(typeof emit!=="function")return;
   const labels=["ФИЛЬТР","Фильтр","Регион","Категория","Найти","Сохранить","Сбросить","Рязанская обл","Рязанская область",
     "Введите область или город",fieldLabel,"Автопарк компаний","Легковые","Грузовые","Коммерческие","Автобусы","Спецтехника",
     "Все контрагенты","Статус компании","Дата регистрации","Телефон / E-mail / Сайт","Отметить",...allLabels,...exportLabels,...excelLabels,
@@ -295,7 +296,7 @@ export async function restoreCatalogBaseline(p,baseline){
   need(await stable(p,same),"RESTORE_UNCONFIRMED_AFTER_RELOAD");
   return true;
 }
-export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=()=>{}}={}){
+export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=null}={}){
   requireRoute(p);await p.bringToFront();
   const labels=[...new Set([...(regionLabel?[regionLabel]:[]),...catalogRegionLabels(region)])];
   need(labels.length>0&&(!category||/^\d{2}(?:\.\d{1,2}){0,2}$/.test(category.code)),"FILTER_SPEC");
@@ -328,14 +329,14 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
   return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
     chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true};
 }
-export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit=()=>{}}={}){
+export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit=null}={}){
   need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"LIMIT");
   requireRoute(p);
   need(observed?.observed===true&&observed.count>=1&&observed.count<=maxRows,"BOUNDED_FILTER");
   const region=observed.region,scope=observed.scope;
   const bounded=await stable(p,s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===observed.count);
   need(bounded,"FILTER_CHANGED");
-  emit({stage:"bounded_filter_verified",count:bounded.matchedCount});
+  emit?.({stage:"bounded_filter_verified",count:bounded.matchedCount});
   await clickObserved(p,S.selection);
   const all=await control(p,allLabels);
   await inspectCatalogSurfaces(p,"selection_panel",emit);

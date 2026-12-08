@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,planCatalogBatches,
   readCatalogRestore,reserveCatalogRestore,clearCatalogRestore} from "./sabyBulkCatalogAcquisition.js";
-import {observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,captureCatalogBaseline,restoreCatalogBaseline,CATALOG} from "./sabyBulkCatalogUi.js";
+import {observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,captureCatalogBaseline,restoreCatalogBaseline,inspectCatalogSurfaces,CATALOG} from "./sabyBulkCatalogUi.js";
 import {sabyRegistryRuntimeConfig} from "./sabyCompanyRegistryRuntime.js";
 import {sabyRegistryBulkPolicy} from "./sabyCompanyRegistryBulk.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount} from "./sabyCompanyRegistry.js";
@@ -180,6 +180,11 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
   if(!catalogRestorePending(env)&&!wants)return {status:"not_needed"};
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   let p,baseline,result,registry,nativeStore,modified=false;
+  // Detailed sanitized DOM shapes are for the one acceptance run, not
+  // thousands of routine regional searches. Ordinary production avoids
+  // these full diagnostic scans altogether.
+  const uiEmit=yes(env.SABY_CATALOG_AUTO_DIAGNOSTICS)?emit:null;
+  const diagnostic=async stage=>{if(p&&uiEmit)await inspectCatalogSurfaces(p,stage,uiEmit).catch(()=>{});};
   async function open(){
     if(!p){
       p=await context.newPage();
@@ -220,13 +225,18 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
           reserveCatalogRestore(root,account,baseline);
           modified=true;
         }
-        return observeRegionalCatalogFilter(p,{...spec});
+        try{return await observeRegionalCatalogFilter(p,{...spec,emit:uiEmit});}
+        catch(e){await diagnostic("filter_not_admitted");throw e;}
       },
-      prepare:opts=>prepareVerifiedCatalogBatch(p,opts),
+      prepare:async opts=>{
+        try{return await prepareVerifiedCatalogBatch(p,{...opts,emit:uiEmit});}
+        catch(e){await diagnostic("selection_not_admitted");throw e;}
+      },
       reset:()=>restoreCatalogBaseline(p,baseline)
     };
     result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit});
   }catch(e){
+    await diagnostic("catalog_cycle_not_admitted");
     if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;
     result={status:"unavailable",code:/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"CATALOG_FAILED"};
   }finally{
