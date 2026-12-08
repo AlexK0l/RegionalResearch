@@ -97,12 +97,17 @@ test("write-ahead restore guard survives interruption independently of the expor
 });
 
 test("automatic bulk orders honor the existing account-wide individual receipt lock",async t=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-native-lock-")),base=fs.realpathSync(dir);
+  // Match the native receipt store's asynchronous realpath semantics,
+  // including Windows short-name/case canonicalization.
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-native-lock-")),base=await fs.promises.realpath(dir);
+  const receipts=path.join(base,"receipts");
+  await fs.promises.mkdir(receipts);
+  const receiptRoot=await fs.promises.realpath(receipts);
   const env={SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
     SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MIN_TARGETS:"1",
     SABY_COMPANY_REGISTRY_PATH:path.join(base,"registry.sqlite"),
     SABY_CATALOG_AUTO_STATE_DIR:path.join(base,"catalog"),
-    SABY_STAGE12_EXPORT_STATE_DIR:path.join(base,"receipts")};
+    SABY_STAGE12_EXPORT_STATE_DIR:receiptRoot};
   const {openSabyStage12ExportStore}=await import("../src/sabyStage12ExportStore.js");
   const s=await openSabyStage12ExportStore({directory:env.SABY_STAGE12_EXPORT_STATE_DIR,account:env.SABY_LOGIN,sweepId:cycleId});
   t.after(async()=>{try{await s.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
