@@ -75,3 +75,21 @@ after gap projection and does not change it, production HEAD or
 service configuration. Pending/uncertain orders block further bulk
 orders, and rerunning a completed pilot does not issue another order.
 No production Stage12 integration or acceleration claim yet.
+
+## Consolidated browser regression gate
+The second live pilot passed all ten existing unit tests but exited at
+FILTER_PANEL before export. The actual log contains the precise
+FilterPanelPopup, FilterPanel__filterButton, region lookup and
+ActivitiesChooseLookup selectors. The former union of text and title
+matches treated nested Wasaby button markup as distinct controls.
+Use the exact observed popup selectors and a single logical clickable
+ancestor. Independent siblings still fail closed.
+
+The browser fixture job uses Chromium with all requests intercepted
+locally. It reproduces nested controls, selection proof, download,
+strict XLSX parsing, durable import and no duplicate on resume,
+including the restored filter case. Selection and download UI in the
+fixture are synthetic, not an assertion of live Saby behavior. No
+provider credentials or quota are used. This job is a separate gate
+from the ordinary unit tests. Do not deploy Stage12 or ask for another
+one-control VPS probe on the basis of a unit-test pass.

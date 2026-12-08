@@ -51,3 +51,18 @@ jobs:
             tail -n 80 test-output.log
           fi
           exit "$code"
+
+  catalog-browser-fixtures:
+    name: Catalog UI end-to-end fixtures (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - name: Browser fixture regression (no provider credentials)
+        run: node --test test/saby-bulk-catalog-browser.test.js
+        env:
+          SABY_CATALOG_BROWSER_FIXTURES: '1'

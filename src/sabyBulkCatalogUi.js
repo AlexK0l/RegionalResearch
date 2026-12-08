@@ -28,6 +28,14 @@ async function poll(fn,timeout=12000){
   do{const result=await fn();if(result)return result;if(Date.now()>=end)return null;await sleep(400);}while(true);
 }
 async function unique(locator){return await locator.count()===1?locator:null;}
+// Saby implements buttons as nested spans. A text match and its
+// clickable ancestor are one logical control, not two. Separate
+// siblings remain ambiguous; never select the first arbitrary match.
+export async function uniqueCatalogControl(locator){
+  const indices=await locator.evaluateAll(elements=>elements.map((e,i)=>
+    elements.some(other=>other!==e&&other.contains(e))?-1:i).filter(i=>i>=0));
+  return indices.length===1?locator.nth(indices[0]):null;
+}
 function controls(surface,names,{text=true}={}){
   let out=null;
   for(const name of names){
@@ -41,7 +49,10 @@ async function across(page,make){
   const matches=[];
   for(const s of surfaces(page)){
     const l=make(s),n=await l.count();
-    if(n>1)return null;if(n===1)matches.push(l);
+    if(!n)continue;
+    const target=await uniqueCatalogControl(l);
+    if(!target)return null;
+    matches.push(target);
   }
   return matches.length===1?matches[0]:null;
 }
@@ -144,8 +155,14 @@ async function fieldFor(s){
 async function panel(p){
   const matches=[];
   for(const s of surfaces(p)){
-    const find=controls(s,["Найти"]),field=await fieldFor(s);
-    if(await find.count()===1&&field)matches.push({s,field,find});
+    // Exact selectors from the authenticated catalog log, not guesses
+    // based on screenshot captions or nested text occurrences.
+    const popup=await unique(vis(s.locator('[data-name="controls-FilterPanelPopup"].contractor-FilterCompany__PanelExt')));
+    if(!popup)continue;
+    const find=await unique(vis(popup.locator('[data-qa="FilterPanel__filterButton"]')));
+    const region=await unique(vis(popup.locator('.contractor-FilterAllPanel__Region-margin')));
+    const field=await unique(vis(popup.locator('.contractor-ActivitiesChooseLookup input[type="text"]')));
+    if(find&&region&&field&&norm(await find.innerText())==="Найти")matches.push({s,popup,region,field,find});
   }
   return matches.length===1?matches[0]:null;
 }
@@ -154,26 +171,44 @@ async function panel(p){
 export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=2000,emit=()=>{}}={}){
   need(Number.isSafeInteger(maxRows)&&maxRows>=2&&maxRows<=10000,"LIMIT");
   requireRoute(p);await p.bringToFront();
-  const initial=await stable(p,s=>catalogFilterProof(s.chips,regionLabel)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>0);
+  const initial=await stable(p,s=>(catalogFilterProof(s.chips,regionLabel)||catalogFilterProof(s.chips,regionLabel,true))&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>0);
   await inspectCatalogSurfaces(p,"initial",emit);
   need(initial,"REGION_FILTER");
   emit({stage:"initial_verified",matched:initial.matchedCount});
-  let f=await panel(p);
-  if(!f){await clickObserved(p,S.filter);f=await poll(()=>panel(p),15000);}
-  await inspectCatalogSurfaces(p,"filter_panel",emit);
-  need(f,"FILTER_PANEL");
-  await f.field.fill("49.41");
-  const option=await poll(async()=>{
-    if(!trusted(f.s))return null;
-    const l=vis(f.s.getByRole("option").filter({hasText:categoryRE}));
-    if(await l.count()===1)return l;
-    return unique(vis(f.s.getByText(categoryRE)));
-  },10000);
-  await inspectCatalogSurfaces(p,"category_options",emit);
-  need(option&&isCatalogCategory(await option.innerText()),"CATEGORY_OPTION");
-  await option.click({timeout:5000});
-  const find=await control(p,["Найти"]);need(find,"FIND_ACTION");await find.click({timeout:5000});
-  const bounded=await stable(p,s=>catalogFilterProof(s.chips,regionLabel,true)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=2&&s.matchedCount<=maxRows&&s.matchedCount<initial.matchedCount);
+  let bounded;
+  if(catalogFilterProof(initial.chips,regionLabel,true)){
+    // Account-side search preferences may survive a clean profile.
+    // Reuse only the exact already-applied filter, not an arbitrary history.
+    need(initial.matchedCount>=2&&initial.matchedCount<=maxRows,"BOUNDED_FILTER");
+    bounded=initial;
+  }else{
+    let f=await panel(p);
+    if(!f){await clickObserved(p,S.filter);f=await poll(()=>panel(p),15000);}
+    await inspectCatalogSurfaces(p,"filter_panel",emit);
+    need(f,"FILTER_PANEL");
+    const chosen=vis(f.region.locator('[data-qa="SelectedCollection__item"]'));
+    need(await chosen.count()===1&&norm(await chosen.innerText())===regionLabel,"PANEL_REGION");
+    need(await f.popup.locator('.contractor-ActivitiesChooseLookup [data-qa="SelectedCollection__item"]').count()===0,"CATEGORY_ALREADY_SELECTED");
+    await f.field.fill("49.41");
+    const option=await poll(async()=>{
+      if(!trusted(f.s))return null;
+      const l=vis(f.s.getByRole("option").filter({hasText:categoryRE}));
+      if(await l.count())return uniqueCatalogControl(l);
+      return uniqueCatalogControl(vis(f.s.getByText(categoryRE)));
+    },10000);
+    await inspectCatalogSurfaces(p,"category_options",emit);
+    need(option&&isCatalogCategory(await option.innerText()),"CATEGORY_OPTION");
+    await option.click({timeout:5000});
+    const selectedCategory=await poll(async()=>{
+      const l=vis(f.popup.locator('.contractor-ActivitiesChooseLookup [data-qa="SelectedCollection__item"]'));
+      return await l.count()===1&&isCatalogCategory(await l.innerText())?l:null;
+    });
+    need(selectedCategory,"CATEGORY_NOT_APPLIED");
+    // Only the actual verified filter action, scoped to the current panel.
+    need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
+    await f.find.click({timeout:5000});
+    bounded=await stable(p,s=>catalogFilterProof(s.chips,regionLabel,true)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=2&&s.matchedCount<=maxRows&&s.matchedCount<initial.matchedCount);
+  }
   await inspectCatalogSurfaces(p,"filtered_results",emit);
   need(bounded,"BOUNDED_FILTER");
   emit({stage:"bounded_filter_verified",count:bounded.matchedCount});
