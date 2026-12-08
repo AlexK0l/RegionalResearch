@@ -66,7 +66,10 @@ export async function uniqueCatalogControl(locator){
 function controls(surface,names,{text=true}={}){
   let out=null;
   for(const name of names){
-    let l=surface.getByRole("button",{name,exact:true}).or(surface.locator("[title="+JSON.stringify(name)+"],[aria-label="+JSON.stringify(name)+"]"));
+    let l=surface.getByRole("button",{name,exact:true})
+      .or(surface.getByRole("menuitem",{name,exact:true}))
+      .or(surface.getByRole("checkbox",{name,exact:true}))
+      .or(surface.locator("[title="+JSON.stringify(name)+"],[aria-label="+JSON.stringify(name)+"]"));
     if(text)l=l.or(surface.getByText(name,{exact:true}));
     l=vis(l);out=out?out.or(l):l;
   }
@@ -248,16 +251,75 @@ export function catalogRegionLabels(region){
   if(/^город /iu.test(n))variants.push(n.slice(6),"г "+n.slice(6));
   return [...new Set(variants)];
 }
-function categoryMatches(text,category){
-  if(category===null)return false;
-  const n=norm(text),code=String(category.code??"");
-  if(!/^\d{2}(?:\.\d{1,2}){0,2}$/.test(code))return false;
-  if(n===code)return true;
-  if(n.startsWith(code+" ")||n.startsWith(code+":")||n.startsWith(code+" —")){
-    const tail=n.slice(code.length).trim().replace(/^[:–—-]\s*/u,"");
-    return /^\p{L}/u.test(tail)&&(!category.label||tail===category.label);
-  }
-  return Boolean(category.label&&n===category.label);
+// An OKVED query is a scheduling hint. Saby also returns its own
+// commercial activity taxonomy, whose displayed labels need not be the
+// official OKVED descriptions. The exact provider label actually chosen
+// is carried forward, never represented as proof of a company's OKVED.
+const taxonomyHints=Object.freeze({
+  "49.41":{queries:["Деятельность автомобильного грузового транспорта","Грузовые перевозки"],match:/груз.{0,45}(?:перевоз|транспорт)|(?:перевоз|транспорт).{0,45}груз/iu},
+  "01":{queries:["Сельское хозяйство","Растениеводство"],match:/сельск.{0,15}хозяйств|сельхоз|растениевод|животновод|аграр|фермер/iu},
+  "02":{queries:["Лесоводство","Лесозаготовки"],match:/лесозаготов|лесовод|лесн.{0,15}хозяйств/iu},
+  "08":{queries:["Добыча прочих полезных ископаемых","Добыча"],match:/добыч|карьер/iu},
+  "16":{queries:["Обработка древесины","Деревообработка"],match:/деревообработ|обработ.{0,15}древесин|лесопил/iu},
+  "41":{queries:["Строительство зданий"],match:/строительств.{0,20}(?:здан|жил|объект)/iu},
+  "42":{queries:["Строительство инженерных сооружений","Строительство дорог"],match:/строительств.{0,30}(?:сооружен|дорог)|дорожн.{0,20}строитель/iu},
+  "46":{queries:["Оптовая торговля"],match:/оптов.{0,20}торгов/iu},
+  "52":{queries:["Складское хозяйство","Логистика"],match:/склад|логист|экспедиц|вспомогательн.{0,40}транспорт/iu},
+  "64.91":{queries:["Финансовая аренда","Лизинг"],match:/лизинг|финансов.{0,15}аренд/iu},
+  "77.12":{queries:["Аренда грузового транспорта","Аренда грузовых автомобилей"],match:/аренд.{0,40}груз|прокат.{0,40}груз/iu}
+});
+const taxonomyCode=/^\d{2}(?:\.\d{1,2}){0,2}$/u;
+function taxonomyText(x){
+  const n=norm(x);
+  // Only short taxonomy captions from the activity lookup, not company
+  // rows, addresses, arbitrary page content or credential-like strings.
+  return n.length>0&&n.length<=220&&/^[\p{L}\p{N}\s.,:;()«»'"\/&+–—-]+$/u.test(n)&&
+    !/\d{6,}|https?:|@/iu.test(n)?n:"";
+}
+function taxonomyParts(x){
+  const text=taxonomyText(x);
+  if(!text)return {text:"",codes:[],description:""};
+  const found=[...text.matchAll(/(?<![\d.])\d{2}(?:\.\d{1,2}){0,2}(?![\d.])/gu)];
+  const codes=[...new Set(found.map(m=>m[0]))];
+  const description=codes.length===1?norm(text.replace(/(?<![\d.])\d{2}(?:\.\d{1,2}){0,2}(?![\d.])/gu," ")
+    .replace(/^[\s:;(),.–—-]+|[\s:;(),.–—-]+$/gu,"").replace(/\(\s*\)/gu,"")):text;
+  return {text,codes,description};
+}
+const sameTaxonomy=(a,b)=>norm(a).toLocaleLowerCase("ru")===norm(b).toLocaleLowerCase("ru");
+function provenLabels(category){
+  return Array.isArray(category?.providerLabels)?[...new Set(category.providerLabels.map(taxonomyText).filter(Boolean))].slice(0,8):[];
+}
+export function catalogTaxonomyMatch(text,category){
+  if(!category||!taxonomyCode.test(String(category.code??"")))return false;
+  const item=taxonomyParts(text),code=String(category.code),known=provenLabels(category);
+  if(!item.text||item.codes.some(c=>c!==code))return false;
+  if(known.length)return known.some(k=>sameTaxonomy(k,item.text)||sameTaxonomy(k,item.description));
+  return item.codes.length===1&&item.codes[0]===code||
+    Boolean(category.label&&sameTaxonomy(category.label,item.text));
+}
+const categoryMatches=catalogTaxonomyMatch;
+export function catalogTaxonomyOptions(labels,category){
+  if(!category||!taxonomyCode.test(String(category.code??""))||!Array.isArray(labels))return [];
+  const known=provenLabels(category),code=String(category.code),hint=taxonomyHints[code];
+  const items=labels.map((label,index)=>({...taxonomyParts(label),index})).filter(x=>x.text);
+  // Independent rows with the same caption cannot be resolved by index.
+  return items.filter(x=>items.filter(y=>sameTaxonomy(x.text,y.text)).length===1).map(x=>{
+    if(x.codes.some(c=>c!==code))return null;
+    const exactCode=x.codes.length===1&&x.codes[0]===code;
+    const exactName=Boolean(category.label&&sameTaxonomy(category.label,x.description));
+    let score=0,mode="";
+    if(known.length){
+      if(!catalogTaxonomyMatch(x.text,category))return null;
+      score=200;mode="same_provider_category";
+    }else if(exactCode){score=100+(exactName?10:0);mode="explicit_code";}
+    else if(exactName){score=90;mode="exact_description";}
+    else if(hint?.match.test(x.text)){score=70;mode="provider_category";}
+    // Relevant provider taxonomy is sufficient for a sampling filter.
+    // It is not sufficient for company identity, negative fleet evidence,
+    // a verified economic code or inferred target coverage.
+    if(!score)return null;
+    return {index:x.index,label:x.text,description:x.description,score,mode};
+  }).filter(Boolean).sort((a,b)=>b.score-a.score||a.label.localeCompare(b.label,"ru")||a.index-b.index);
 }
 const filterMatches=(s,labels,category)=>{
   const chips=s?.chips?.map(norm)||[];
@@ -314,19 +376,80 @@ async function selectRegion(f,labels){
   const chip=await poll(async()=>{const v=await selectedLabel(f.region);return labels.includes(v)?v:null;},10000);
   need(chip,"REGION_NOT_APPLIED");return chip;
 }
-async function selectCategory(f,category){
+// The authenticated 8 Dec log shows this exact floating Wasaby
+// suggestion box. It is mounted outside the filter panel. Read its
+// logical rows, not their decorative children or unrelated page text.
+async function activityRows(f){
+  const boxes=vis(f.s.locator('[data-qa="controls-suggestPopup"] .contractor-ActivitiesChooseLookup__suggestBox'));
+  const n=await boxes.count();
+  if(n>1)return null;
+  if(n===1)return vis(boxes.locator('[data-qa="item"]'));
+  // Accessible options for other supported layouts, scoped to this
+  // popup rather than to company rows in the surrounding catalog.
+  return vis(f.popup.getByRole("option"));
+}
+async function activitySnapshot(f,query){
+  if(norm(await f.field.inputValue())!==query)return null;
+  const rows=await activityRows(f);
+  if(!rows)return null;
+  const n=await rows.count();
+  if(n===0||n>40)return null;
+  const raw=await rows.evaluateAll(nodes=>nodes.map(e=>{
+    const text=String(e.innerText||"").replace(/\s+/gu," ").trim();
+    if(text)return text;
+    const titles=[e,...e.querySelectorAll("[title]")].map(x=>x.getAttribute("title")).filter(Boolean);
+    return [...new Set(titles)].join(" ");
+  }));
+  return {rows,labels:raw.map(taxonomyText)};
+}
+async function stableActivity(f,query,category,timeout){
+  let last=[];
+  const selected=await poll(async()=>{
+    const a=await activitySnapshot(f,query);
+    if(!a)return null;
+    last=a.labels;
+    const options=catalogTaxonomyOptions(a.labels,category);
+    if(!options.length)return null;
+    await sleep(350);
+    const b=await activitySnapshot(f,query);
+    if(!b||JSON.stringify(a.labels)!==JSON.stringify(b.labels))return null;
+    return {rows:b.rows,labels:b.labels,option:options[0]};
+  },timeout);
+  return {selected,labels:last};
+}
+async function selectCategory(f,category,emit=null){
   const container=f.popup.locator(".contractor-ActivitiesChooseLookup");
   need(await selectedLabel(container)==="","CATEGORY_ALREADY_SELECTED");
-  await f.field.fill(category.code);
-  const option=await poll(()=>findOption(f.s,x=>categoryMatches(x,category)),10000);
-  // Known text-only fallback is scoped to the filter popup; duplicates
-  // are not resolved by selecting an arbitrary occurrence.
-  const exact=option||await uniqueCatalogControl(vis(f.popup.getByText(category.label||category.code,{exact:true})));
-  need(exact&&categoryMatches(await exact.innerText(),category),"CATEGORY_OPTION");
-  await exact.click({timeout:5000});
-  const selected=await poll(async()=>{const v=await selectedLabel(container);return categoryMatches(v,category)?v:null;});
-  need(selected,"CATEGORY_NOT_APPLIED");
-  return selected;
+  const queries=[String(category.code),...provenLabels(category),category.label,...(taxonomyHints[category.code]?.queries||[])]
+    .map(taxonomyText).filter(Boolean);
+  for(const [index,query] of [...new Set(queries)].slice(0,3).entries()){
+    // The short two-digit OKVED classes may not open a suggestions
+    // list at all. Search the relevant human-readable terms as well.
+    await f.field.fill(query);
+    const {selected,labels}=await stableActivity(f,query,category,index===0&&query.length===2?2600:4500);
+    emit?.({stage:"category_lookup",code:category.code,query,options:labels.slice(0,15),
+      chosen:selected?.option.label??null,mode:selected?.option.mode??null});
+    if(!selected)continue;
+    const {option}=selected;
+    const target=selected.rows.nth(option.index);
+    const latest=await activitySnapshot(f,query);
+    need(latest&&JSON.stringify(latest.labels)===JSON.stringify(selected.labels)&&
+      latest.labels[option.index]===option.label,"CATEGORY_CHANGED");
+    // All following proofs use the actual observed provider caption.
+    // A code-looking caption with a conflicting code was excluded above.
+    const exactLabels=[...new Set([option.label,option.description].map(taxonomyText).filter(Boolean))];
+    const proof={...category,providerLabels:exactLabels,providerMode:option.mode};
+    await action("CATEGORY_CHOICE",()=>target.click({timeout:5000}));
+    const applied=await poll(async()=>{
+      const v=await selectedLabel(container);
+      return v&&catalogTaxonomyMatch(v,proof)?v:null;
+    },8000);
+    need(applied,"CATEGORY_NOT_APPLIED");
+    const result={...proof,providerLabels:[...new Set([...exactLabels,applied])]};
+    emit?.({stage:"category_selected",code:category.code,label:applied,mode:option.mode});
+    return result;
+  }
+  throw Error("SABY_CATALOG_UI_CATEGORY_OPTION");
 }
 async function resetPanel(p){
   let f=await openPanel(p);
@@ -386,11 +509,7 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
     if(!regionOnly)f=await resetPanel(p);
     await action("SELECT_REGION",()=>selectRegion(f,labels));
     if(category){
-      const label=await action("SELECT_CATEGORY",()=>selectCategory(f,category));
-      // The exact label seen in the selected control may be used for
-      // the filter chip, if the UI omits the numerical code there.
-      const display=label===category.code?"":label.startsWith(category.code)?label.slice(category.code.length).trim().replace(/^[:–—-]\s*/u,""):label;
-      provenCategory={...category,...(display?{label:display}:{})};
+      provenCategory=await action("SELECT_CATEGORY",()=>selectCategory(f,category,emit));
     }
     need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
     await action("APPLY_FILTER",()=>f.find.click({timeout:5000}));
@@ -403,6 +522,48 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
   return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
     chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true};
 }
+// Selection mode in live Wasaby can expose the all action only through
+// a selected-count dropdown, or only after one ordinary row has been
+// marked. Marking is ephemeral and covered by the durable restore guard.
+// No export action occurs until the exact complete count is attested.
+async function selectionCounter(p){
+  const re=/^(?:Отмечено|Выбрано)(?:\s*:?\s*[0-9]+(?:[ \u00a0\u202f][0-9]{3})*)?$/u;
+  return across(p,s=>{
+    const structured=vis(s.locator('[data-qa="controls-Dropdown__content"],[role="button"],button').filter({hasText:re}));
+    return structured.or(vis(s.getByRole("button",{name:re})));
+  });
+}
+async function selectAllCatalog(p,bounded,exact,emit){
+  await clickObserved(p,S.selection);
+  let all=await poll(()=>across(p,s=>controls(s,allLabels)),3000);
+  if(!all){
+    let counter=await poll(()=>selectionCounter(p),2000);
+    if(!counter){
+      const initial=await stable(p,s=>s.matchedCount===bounded.matchedCount&&!(s.selectedCount>0));
+      need(initial,"SELECTION_INITIAL_STATE");
+      // This exact checkbox cell was observed in the real catalog log.
+      // Select one intentionally, not an arbitrary unlabelled action.
+      const cells=vis(p.locator(S.list+' [data-qa="cell"].controls-Grid__row-cell-checkbox-default'));
+      need(await cells.count()>0,"SELECT_ALL_CONTROL");
+      const cell=cells.first();
+      await action("FIRST_MARK_HOVER",()=>cell.hover({timeout:4000}));
+      const box=await unique(vis(cell.getByRole("checkbox").or(cell.locator('[data-qa="checkbox"]'))));
+      await action("FIRST_MARK",()=> (box||cell).click({timeout:4000}));
+      need(await stable(p,s=>s.matchedCount===bounded.matchedCount&&s.selectedCount===1),"FIRST_MARK_COUNT");
+      if(bounded.matchedCount===1)return stable(p,exact);
+      all=await poll(()=>across(p,s=>controls(s,allLabels)),2000);
+      if(!all)counter=await poll(()=>selectionCounter(p),3000);
+    }
+    if(!all&&counter){
+      await action("OPEN_SELECTION_COUNTER",()=>counter.click({timeout:5000}));
+      all=await control(p,allLabels);
+    }
+  }
+  await inspectCatalogSurfaces(p,"selection_panel",emit);
+  need(all,"SELECT_ALL_CONTROL");
+  await action("SELECT_ALL",()=>all.click({timeout:5000}));
+  return stable(p,exact);
+}
 export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit=null}={}){
   need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"LIMIT");
   requireRoute(p);
@@ -411,12 +572,8 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
   const bounded=await stable(p,s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===observed.count);
   need(bounded,"FILTER_CHANGED");
   emit?.({stage:"bounded_filter_verified",count:bounded.matchedCount});
-  await clickObserved(p,S.selection);
-  const all=await control(p,allLabels);
-  await inspectCatalogSurfaces(p,"selection_panel",emit);
-  need(all,"SELECT_ALL_CONTROL");await action("SELECT_ALL",()=>all.click({timeout:5000}));
   const exact=s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
-  const selected=await stable(p,exact);
+  const selected=await selectAllCatalog(p,bounded,exact,emit);
   await inspectCatalogSurfaces(p,"selected_all",emit);
   need(selected,"SELECTION_COUNT");
   const batch={region,scope,count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips)};

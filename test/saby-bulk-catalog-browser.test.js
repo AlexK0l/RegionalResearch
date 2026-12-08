@@ -9,7 +9,7 @@ import path from "node:path";
 import os from "node:os";
 import {chromium} from "playwright";
 import XLSX from "xlsx";
-import {prepareRegionalCatalogPilot,uniqueCatalogControl,openCatalogDocument,CATALOG} from "../src/sabyBulkCatalogUi.js";
+import {prepareRegionalCatalogPilot,uniqueCatalogControl,openCatalogDocument,observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,CATALOG} from "../src/sabyBulkCatalogUi.js";
 import {acquireCatalogBatch} from "../src/sabyBulkCatalogAcquisition.js";
 import {SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
 
@@ -23,7 +23,11 @@ function workbook(){
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Таблица");
   return XLSX.write(wb,{type:"buffer",bookType:"xlsx"});
 }
-function fixture({initialFiltered=false,ambiguousAll=false,base64=""}={}){
+function fixture({initialFiltered=false,ambiguousAll=false,base64="",liveTaxonomy=false,counterMenu=false,shortQuery=false}={}){
+  const chosen=shortQuery?"Сельское хозяйство":liveTaxonomy?"Перевозки грузовые":category;
+  const suggestions=liveTaxonomy?
+    '<div id="opt" data-qa="controls-suggestPopup" hidden><div class="contractor-ActivitiesChooseLookup__suggestBox"><div data-qa="item" id="choice">'+chosen+'</div><div data-qa="item" id="decoy">49.41.1 Перевозки грузовые</div></div></div>':
+    '<div role="option" id="opt" hidden>'+category+'</div>';
   return '<!doctype html><meta charset="utf-8"><style>button,span,div,input{margin:2px; padding:2px;} [hidden]{display:none!important}</style>'+
     '<div data-qa="ContractorCommon-filterCompany__view"><div id="chips"><div data-qa="FilterView__block">'+regionLabel+'</div>'+
     (initialFiltered?'<div data-qa="FilterView__block">'+category+'</div>':'')+
@@ -34,20 +38,25 @@ function fixture({initialFiltered=false,ambiguousAll=false,base64=""}={}){
     '<div id="filter" data-name="controls-FilterPanelPopup" class="contractor-FilterCompany__PanelExt" hidden>'+
     '<div class="contractor-FilterAllPanel__Region-margin"><div data-qa="SelectedCollection__item">'+regionLabel+'</div></div>'+
     '<div class="contractor-ActivitiesChooseLookup"><div id="categoryChip"></div><input type="text" id="query"></div>'+
-    '<div role="option" id="opt" hidden>'+category+'</div>'+
+    (!liveTaxonomy?suggestions:"")+
     '<span data-qa="FilterPanel__filterButton" title="Найти" class="controls-Button_clickable"><span class="controls-BaseButton__wrapper"><span class="controls-BaseButton__text">Найти</span></span></span></div>'+
-    '<div id="operations" hidden><span title="Отметить все" class="controls-Button_clickable" id="all"><span>Отметить все</span></span>'+
+    (liveTaxonomy?suggestions:"")+
+    '<div id="operations" hidden>'+
+    (counterMenu?'<button data-qa="controls-Dropdown__content" id="counter">Отмечено 0</button>':"")+
+    '<span '+(counterMenu?"hidden ":"")+'title="Отметить все" class="controls-Button_clickable" id="all"><span>Отметить все</span></span>'+
     (ambiguousAll?'<button title="Отметить все">Отметить все</button>':'')+
     '<span title="Выгрузить" id="export" hidden class="controls-Button_clickable"><span>Выгрузить</span></span></div>'+
     '<div id="menu" hidden><span title="Excel" id="excel" class="controls-Button_clickable"><span>Excel</span></span></div>'+
     '<script>'+
     'window.actions={find:0,select:0,export:0,excel:0};const $=id=>document.getElementById(id);'+
     'document.querySelector(\'[data-qa="FilterView__icon"]\').onclick=()=>$("filter").hidden=false;'+
-    '$("query").oninput=()=>$("opt").hidden=$("query").value!=="49.41";'+
-    '$("opt").onclick=()=>{$("categoryChip").innerHTML=\'<div data-qa="SelectedCollection__item">'+category+'</div>\';$("opt").hidden=true;};'+
-    'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{actions.find++;$("chips").innerHTML=\'<div data-qa="FilterView__block">'+regionLabel+'</div><div data-qa="FilterView__block">'+category+'</div>\';$("found").textContent="Найдено 2";$("filter").hidden=true;};'+
+    '$("query").oninput=()=>$("opt").hidden=$("query").value!=='+JSON.stringify(shortQuery?"Сельское хозяйство":"49.41")+';'+
+    '$("'+(liveTaxonomy?"choice":"opt")+'").onclick=()=>{$("categoryChip").innerHTML=\'<div data-qa="SelectedCollection__item">'+chosen+'</div>\';$("opt").hidden=true;};'+
+    (liveTaxonomy?'$("decoy").onclick=()=>{throw Error("wrong taxonomy selected");};':"")+
+    'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{actions.find++;$("chips").innerHTML=\'<div data-qa="FilterView__block">'+regionLabel+'</div><div data-qa="FilterView__block">'+chosen+'</div>\';$("found").textContent="Найдено 2";$("filter").hidden=true;};'+
     'document.querySelector(\'[data-qa="toggleOperationsPanel"]\').onclick=()=>$("operations").hidden=false;'+
-    '$("all").onclick=()=>{actions.select++;$("selected").textContent="Отмечено 2";$("export").hidden=false;};'+
+    (counterMenu?'$("counter").onclick=()=>$("all").hidden=false;':"")+
+    '$("all").onclick=()=>{actions.select++;$("selected").textContent="Отмечено 2";if($("counter"))$("counter").hidden=true;$("export").hidden=false;};'+
     '$("export").onclick=()=>{actions.export++;$("menu").hidden=false;};'+
     '$("excel").onclick=()=>{actions.excel++;const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
     '</script>';
@@ -185,4 +194,27 @@ for(const borrowed of [false,true])test("browser: cross-region acquisition, slow
   await openCatalogDocument(page,{reload:true});
   assert.equal(await page.locator('[data-qa="FilterView__block"]').innerText(),regionLabel);
   assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
+});
+
+
+for(const shortQuery of [false,true])test("browser: real-shaped floating activity taxonomy and selected-count menu, full Excel import; short query="+shortQuery,{skip:!enabled,timeout:90000},async t=>{
+  const page=await browserFixture(t,{liveTaxonomy:true,counterMenu:true,shortQuery});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-activity-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const category=shortQuery?{code:"01"}:{code:"49.41",label:"Деятельность автомобильного грузового транспорта"};
+  const o=await observeRegionalCatalogFilter(page,{region,regionLabel,category});
+  assert.equal(o.count,2);
+  assert.equal(o.category.providerMode,"provider_category");
+  assert.ok(o.category.providerLabels.includes(shortQuery?"Сельское хозяйство":"Перевозки грузовые"));
+  // The actual provider category survives the planner and is accepted
+  // on a re-observation without a second filter mutation.
+  const second=await observeRegionalCatalogFilter(page,{region,regionLabel,category:o.category});
+  assert.equal(second.filterDigest,o.filterDigest);
+  const prepared=await prepareVerifiedCatalogBatch(page,{observed:second,maxRows:10000});
+  let imports=0;
+  const registry={importSource(x){imports++;assert.equal(x.rows.length,2);return {id:"fixture",inserted:2};}};
+  const result=await acquireCatalogBatch({...prepared,account,cycleId,ledgerRoot:fs.realpathSync(dir),registry,allowNewExport:true});
+  assert.equal(result.status,"imported");
+  assert.equal(imports,1);
+  assert.deepEqual(await page.evaluate(()=>actions),{find:1,select:1,export:1,excel:1});
 });

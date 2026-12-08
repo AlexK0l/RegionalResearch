@@ -223,3 +223,41 @@ filter recovery, exact selected count, and no second order.
 This is a simulated failure mechanism, not proof that the original
 provider exception was a navigation timeout. No live Saby success
 or performance result is claimed until native import is observed.
+
+## Live 8 December: taxonomy, not catalog navigation
+The ad2d1a1 VPS run passed 17 local tests, reused the authenticated
+catalog (77,167 matches), verified/restored the baseline, but rejected
+all five category lookups. No workbook was ordered and no registry or
+checkpoint was modified. In the first and fourth rejected lookups the
+actual floating .contractor-ActivitiesChooseLookup__suggestBox held
+two data-qa=item rows. The previous predicate incorrectly required
+an official OKVED description or code-first layout. The sanitized log
+did not record their captions, so the precise real captions remain
+unconfirmed.
+
+The new adapter reads the actual logical rows from that activity
+suggestion popup, handles an explicit code before/after the name,
+and admits relevant commercial taxonomy names as *sampling hints*.
+It records the exact selected provider caption, refuses conflicting
+codes and duplicate captions, and requires the actual selected chip
+and matched/selected count to remain exact before export. Short
+two-digit queries fall back to relevant name queries. The planner
+carries the proven provider label into re-observation, reserves time
+for a useful batch, and does not report five rejected partitions as a
+successful completed acquisition. Diagnostics report only bounded
+taxonomy captions, query codes and failure stages.
+
+Selection supports a directly displayed select-all command, the
+selected-count dropdown, and an initial ephemeral mark in the real
+observed checkbox column if needed. No export starts until the exact
+matched count is selected. Native export reservations, workbook
+validation, identity checks and filter restoration remain mandatory.
+These UI variants are tested with synthetic Chromium fixtures; real
+Saby success still requires the live integrated acceptance.
+
+The provider's public manual distinguishes categories from OKVED
+and documents filtered list export and remembered export templates.
+The provider's actual account-wide quota is not established by that
+manual. The conservative 10,000-row cap is kept for memory and
+scope safety; this is not a claim that the account cannot export
+the entire region.

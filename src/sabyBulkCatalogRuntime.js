@@ -88,7 +88,7 @@ export function catalogTargetPlan(entries,registry,{minTargets=12}={}){
 export async function runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit=()=>{},now=Date.now()}){
   const started=performance.now(),expired=()=>performance.now()-started>=(policy.maxElapsedMs??180000);
   const summary={status:"completed",observed:0,ordered:0,rows:0,restored:0,matchedTargets:0,
-    freshSkipped:0,oversize:0,uncoveredEstimate:0};
+    freshSkipped:0,oversize:0,partitionFailures:0,uncoveredEstimate:0};
   const finish=status=>({...summary,status,elapsed_ms:Math.round(performance.now()-started)});
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const records=listCatalogAcquisitions(root,account);
@@ -122,17 +122,26 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     if(o.count>policy.maxRows||o.count>budget){summary.oversize++;return false;}
     if(o.count<=0)return true;
     if(fresh(o)){summary.freshSkipped++;return true;}
-    candidates.push({...o,category,targetInns});return true;
+    // Keep the exact provider category proved by the real UI. The
+    // original query is only a hint, not a replayable filter identity.
+    candidates.push({...o,category:o.category??category,targetInns});
+    emit({stage:"partition_admitted",code:category?.code??null,count:o.count,targets:targetInns.length});
+    return true;
   };
   if(expired())return finish("time_budget_used");
   if(!await observe(null,targets.pendingInns)){
     for(const g of targets.groups){
       abort();
-      if(expired())break;
+      // Reserve time for preparing and actually ordering a batch once
+      // an admissible candidate exists. Do not spend the entire budget
+      // ranking optional categories.
+      if(expired()||candidates.length&&performance.now()-started>=(policy.maxElapsedMs??180000)-45000)break;
       try{await observe(g.category,g.targetInns);}
       catch(e){
         if(signal?.aborted||isMemoryPause(e))throw e;
-        emit({stage:"partition_unavailable",code:String(e?.message||"").startsWith("SABY_")?e.message:"PARTITION_FAILED"});
+        summary.partitionFailures++;
+        emit({stage:"partition_unavailable",query_code:g.category.code,
+          code:String(e?.message||"").startsWith("SABY_")?e.message:"PARTITION_FAILED"});
         // An ambiguous filter cannot seed the next one until the provider
         // has independently restored the original baseline.
         await provider.reset();
@@ -166,7 +175,8 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     const r=registry.resolve(e.row,{navigationOnly:true});
     if(r.status==="matched")summary.matchedTargets++;
   }
-  return finish(expired()?"time_budget_used":"completed");
+  return finish(expired()?"time_budget_used":!summary.ordered&&!summary.restored&&summary.partitionFailures>0&&!summary.freshSkipped?
+    "no_admissible_partition":"completed");
 }
 function stateDir(env){return path.resolve(env.SABY_CATALOG_AUTO_STATE_DIR||"data/saby-catalog-acquisition");}
 function accountOf(env){return typeof env.SABY_LOGIN==="string"&&env.SABY_LOGIN.trim()?sabyRegistryAccount(env.SABY_LOGIN):null;}
