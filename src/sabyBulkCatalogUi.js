@@ -108,7 +108,7 @@ export async function inspectCatalogSurfaces(page,stage,emit=()=>{}){
 async function state(p){
   requireRoute(p);
   if(!await unique(vis(p.locator(S.list)))||!await unique(vis(p.locator(S.view))))return null;
-  const chips=(await vis(p.locator(S.chips)).allTextContents()).map(norm);
+  const chips=(await vis(p.locator(S.chips)).allInnerTexts()).map(norm);
   const body=await p.locator("body").innerText({timeout:3000});
   const busy=await p.evaluate(()=>{
     const root=document.querySelector('[data-qa="contractorMain-listBrowser__list"]');
@@ -196,7 +196,7 @@ export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=
     exportSelected:async b=>{
       need(b===batch&&await stable(p,exact),"PRE_EXPORT_SELECTION");
       const button=await across(p,s=>controls(s,exportLabels,{text:false}));need(button,"EXPORT_CONTROL_CHANGED");
-      need(!await across(p,s=>controls(s,excelLabels)),"EXCEL_ALREADY_VISIBLE");
+      for(const s of surfaces(p))need(await controls(s,excelLabels).count()===0,"EXCEL_ALREADY_VISIBLE");
       // The acquisition ledger has reserved the account before this
       // click, including if this account directly initiates a download.
       let download=null,extra=0;

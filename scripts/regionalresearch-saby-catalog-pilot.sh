@@ -63,7 +63,8 @@ cleanup(){
 trap cleanup EXIT
 sudo -u regionalresearch git archive "$REV" src scripts/saby-bulk-catalog-pilot.mjs package.json test/saby-bulk-catalog-acquisition.test.js test/saby-bulk-catalog-ui.test.js | tar -xf - -C "$STAGE"
 ln -s "$APP/node_modules" "$STAGE/node_modules"
-chown regionalresearch:regionalresearch "$STAGE"
+mkdir -m 700 "$STAGE/runtime"
+chown regionalresearch:regionalresearch "$STAGE" "$STAGE/runtime"
 find "$STAGE/src" "$STAGE/scripts" "$STAGE/test" -type d -exec chmod 755 {} +
 find "$STAGE/src" "$STAGE/scripts" "$STAGE/test" -type f -exec chmod 644 {} +
 chmod 644 "$STAGE/package.json"
@@ -73,13 +74,13 @@ sudo -u regionalresearch "$NODE" --test "$STAGE/test/saby-bulk-catalog-acquisiti
 check_queue
 
 echo "=== RUN BOUNDED CATALOG PILOT ==="
-unit="regionalresearch-saby-catalog-pilot-$(date +%s)-$"
+unit="regionalresearch-saby-catalog-pilot-$(date +%s)-$$"
 set +e
 systemd-run --unit="$unit" --wait --pipe --collect \
   --uid=regionalresearch --gid=regionalresearch \
   --working-directory="$APP" --property=RuntimeMaxSec=360 \
   --property=KillMode=control-group \
-  "${BENV[@]}" \
+  "${BENV[@]}" --setenv=TMPDIR="$STAGE/runtime" \
   "$NODE" --expose-gc --max-old-space-size=384 --env-file="$APP/.env" \
   "$STAGE/scripts/saby-bulk-catalog-pilot.mjs" --one-export
 rc=$?
