@@ -194,3 +194,32 @@ filter across reloads: it switches regions, downloads/imports a real
 standard workbook into temporary SQLite, verifies the original region
 after restoration, then recovers an interrupted filter mutation even
 with the automatic feature disabled. Provider actions remain synthetic.
+
+## Live acceptance 8 December, second failure and catalog lifecycle correction
+
+The a9c7019 live acceptance passed 16 local tests but did not order a
+workbook. The catalog was visible (77,167 matches), registry counts
+and the Ryazan payload were unchanged, and there was no pending
+filter restore. Its generic CATALOG_FAILED catch discarded the
+underlying exception, so the exact failure cannot be established
+from that log alone. The code needlessly opened a new cold page
+after authentication and waited for DOMContentLoaded.
+
+The catalog now uses commit plus atomic semantic readiness, like
+the existing card search. A ready authorized catalog page is reused
+in the exclusive Stage12 session before the individual engine;
+otherwise a dedicated foreground page is opened. Restore requires
+a different document timestamp on reload and stable verified filter
+state. It never clicks through a known nonempty search query. All
+provider operations now emit bounded timing and typed, sanitized
+failure codes instead of an opaque catch-all. The filter panel,
+header and selection diagnostics are retained for real acceptance.
+
+The cross-region Chromium test now deliberately holds a deferred
+script open across navigation, reproducing a useful mounted catalog
+whose DOMContentLoaded never fires. Both borrowed and dedicated
+page flows exercise the full workbook import, durable original
+filter recovery, exact selected count, and no second order.
+This is a simulated failure mechanism, not proof that the original
+provider exception was a navigation timeout. No live Saby success
+or performance result is claimed until native import is observed.

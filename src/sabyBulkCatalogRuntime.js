@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,planCatalogBatches,
   readCatalogRestore,reserveCatalogRestore,clearCatalogRestore} from "./sabyBulkCatalogAcquisition.js";
-import {observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,captureCatalogBaseline,restoreCatalogBaseline,inspectCatalogSurfaces,CATALOG} from "./sabyBulkCatalogUi.js";
+import {observeRegionalCatalogFilter,prepareVerifiedCatalogBatch,captureCatalogBaseline,restoreCatalogBaseline,inspectCatalogSurfaces,
+  isCatalogRoute,openCatalogDocument,catalogErrorCode} from "./sabyBulkCatalogUi.js";
 import {sabyRegistryRuntimeConfig} from "./sabyCompanyRegistryRuntime.js";
 import {sabyRegistryBulkPolicy} from "./sabyCompanyRegistryBulk.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount} from "./sabyCompanyRegistry.js";
@@ -173,13 +174,27 @@ export function catalogRestorePending(env={}){
   const account=accountOf(env),root=stateDir(env);
   return Boolean(account&&fs.existsSync(path.join(root,"restore-"+account+".json")));
 }
-export async function acquireSabyRegionalCatalog({context,env,region,cycleId,entries=[],signal,emit=()=>{},restoreOnly=false}={}){
+export async function acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries=[],signal,emit=()=>{},restoreOnly=false}={}){
   const account=accountOf(env),root=stateDir(env);
   const policy=restoreOnly?null:sabyCatalogAutoPolicy(env),cfg=sabyRegistryRuntimeConfig(env);
   const wants=Boolean(policy&&cfg&&sabyRegistryBulkPolicy(env)&&region&&entries.length>=policy.minTargets);
   if(!catalogRestorePending(env)&&!wants)return {status:"not_needed"};
   fs.mkdirSync(root,{recursive:true,mode:0o700});
-  let p,baseline,result,registry,nativeStore,modified=false;
+  let p,baseline,result,registry,nativeStore,modified=false,borrowed=false,operation="ADMISSION";
+  async function step(name,fn){
+    operation=name;const started=performance.now();
+    emit({stage:"catalog_operation",operation:name,status:"start"});
+    try{
+      const value=await fn();
+      emit({stage:"catalog_operation",operation:name,status:"ok",elapsed_ms:Math.round(performance.now()-started)});
+      return value;
+    }catch(error){
+      const code=catalogErrorCode(error,name);
+      emit({stage:"catalog_operation",operation:name,status:"failed",code,elapsed_ms:Math.round(performance.now()-started)});
+      if(signal?.aborted||isMemoryPause(error))throw error;
+      throw Error(code);
+    }
+  }
   // Detailed sanitized DOM shapes are for the one acceptance run, not
   // thousands of routine regional searches. Ordinary production avoids
   // these full diagnostic scans altogether.
@@ -187,8 +202,17 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
   const diagnostic=async stage=>{if(p&&uiEmit)await inspectCatalogSurfaces(p,stage,uiEmit).catch(()=>{});};
   async function open(){
     if(!p){
-      p=await context.newPage();
-      await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
+      // Authentication already mounted the company catalog. Reuse this
+      // exact page in the exclusive session before individual card lanes,
+      // rather than opening a redundant cold tab and waiting for DCL.
+      if(page&&isCatalogRoute(page)&&typeof page.context==="function"&&page.context()===context&&!page.isClosed()){
+        p=page;borrowed=true;
+      }else{
+        p=await step("NEW_PAGE",()=>context.newPage());
+        p.setDefaultTimeout(6000);
+      }
+      const ready=await step("OPEN_CATALOG",()=>openCatalogDocument(p));
+      emit({stage:"catalog_ready",mode:ready.mode,borrowed,matched:ready.matched});
     }
     return p;
   }
@@ -199,7 +223,7 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
       try{
         const saved=readCatalogRestore(root,account);
         if(!saved)throw Error("SABY_CATALOG_RESTORE_RECORD");
-        await open();await restoreCatalogBaseline(p,saved);
+        await open();await step("RECOVER_FILTER",()=>restoreCatalogBaseline(p,saved));
         clearCatalogRestore(root,account,saved);
         emit({stage:"restored_previous_catalog"});
       }catch{throw Error("SABY_CATALOG_RESTORE_REQUIRED");}
@@ -212,38 +236,38 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
         // export channel. Outstanding individual receipts get priority;
         // the original receipt engine can reconcile them afterwards.
         if(!nativeStore){
-          nativeStore=await openSabyStage12ExportStore({
+          nativeStore=await step("NATIVE_RECEIPTS",()=>openSabyStage12ExportStore({
             directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
-            account:env.SABY_LOGIN,sweepId:cycleId});
+            account:env.SABY_LOGIN,sweepId:cycleId}));
           if(!nativeStore||!nativeStore.canSave())throw Error("SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
         }
         if(!nativeStore.canSave())throw Error("SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
         await open();
         if(!baseline){
-          baseline=await captureCatalogBaseline(p);
+          baseline=await step("BASELINE",()=>captureCatalogBaseline(p,{emit:uiEmit}));
           // No applied search mutation before the durable restore guard.
           reserveCatalogRestore(root,account,baseline);
           modified=true;
         }
-        try{return await observeRegionalCatalogFilter(p,{...spec,emit:uiEmit});}
+        try{return await step("OBSERVE_FILTER",()=>observeRegionalCatalogFilter(p,{...spec,emit:uiEmit}));}
         catch(e){await diagnostic("filter_not_admitted");throw e;}
       },
       prepare:async opts=>{
-        try{return await prepareVerifiedCatalogBatch(p,{...opts,emit:uiEmit});}
+        try{return await step("PREPARE_SELECTION",()=>prepareVerifiedCatalogBatch(p,{...opts,emit:uiEmit}));}
         catch(e){await diagnostic("selection_not_admitted");throw e;}
       },
-      reset:()=>restoreCatalogBaseline(p,baseline)
+      reset:()=>step("RESET_FILTER",()=>restoreCatalogBaseline(p,baseline))
     };
     result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit});
   }catch(e){
     await diagnostic("catalog_cycle_not_admitted");
     if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;
-    result={status:"unavailable",code:/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"CATALOG_FAILED"};
+    result={status:"unavailable",code:catalogErrorCode(e,operation),operation};
   }finally{
     try{
       if(p&&baseline&&modified){
         try{
-          await restoreCatalogBaseline(p,baseline);
+          await step("RESTORE_FILTER",()=>restoreCatalogBaseline(p,baseline));
           clearCatalogRestore(root,account,baseline);
         }catch{
           // Keep the guard. On cancellation preserve JOB_CANCELLED,
@@ -253,7 +277,7 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
         }
       }
     }finally{
-      try{if(p)await p.close().catch(()=>{});}
+      try{if(p&&!borrowed)await p.close().catch(()=>{});}
       finally{try{registry?.close();}finally{await nativeStore?.close();}}
     }
   }

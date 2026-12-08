@@ -580,7 +580,7 @@ export async function runSabyContactFirst({
       const phase=PHASES[state.phase_index];
       const targets=planned.filter(e=>!attempted.has(phase+":"+sabyInn(e.row["ИНН"]))&&!ceased.has(e)&&(needs(e,phase).contacts||needs(e,phase).financials));
       const began=performance.now();
-      const catalog=await acquireRegionalCatalog({context:ctx.context,env,region:navigationRegion,
+      const catalog=await acquireRegionalCatalog({context:ctx.context,page,env,region:navigationRegion,
         cycleId:state.xlsx_pipeline_id,entries:targets,signal,restoreOnly:!shouldAcquire,
         emit:x=>log("SABY_CATALOG_AUTO_BATCH",x)});
       abort();

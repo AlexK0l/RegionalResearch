@@ -87,7 +87,7 @@ async function main(){
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-catalog-acceptance-"));
   const started=performance.now();
   try{
-    result=await withSabyBrowser(async({context})=>acquireSabyRegionalCatalog({context,env,region,cycleId,entries,
+    result=await withSabyBrowser(async({context,page})=>acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries,
       emit:x=>out("CATALOG_ACCEPTANCE_EVENT",x)}),{env:{...env,SABY_PROFILE_DIR:profile},acceptDownloads:true});
   }catch(e){error=/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"CATALOG_ACCEPTANCE_BROWSER_FAILED";}
   finally{await fs.rm(profile,{recursive:true,force:true});}

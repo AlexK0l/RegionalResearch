@@ -21,13 +21,38 @@ const exportLabels=["Выгрузить","Выгрузить в файл"];
 const excelLabels=["Excel","XLS","XLSX"];
 export const isCatalogCategory=x=>categoryRE.test(norm(x));
 function trusted(s){try{const u=new URL(s.url());return u.origin==="https://profile.saby.ru"&&!u.username&&!u.password;}catch{return false;}}
-function requireRoute(p){need(trusted(p)&&new URL(p.url()).pathname==="/page/company-list-prof","ROUTE");}
+export function isCatalogRoute(p){
+  try{const u=new URL(p.url());return trusted(p)&&u.pathname==="/page/company-list-prof"&&!u.search&&!u.hash;}catch{return false;}
+}
+function requireRoute(p){need(isCatalogRoute(p),"ROUTE");}
+// Only read-only observations are retried across a remount. A failed
+// click/submit is never automatically repeated by this helper.
+const remount=e=>/execution context was destroyed|cannot find context with specified id|frame was detached|navigation.*interrupted/i.test(String(e?.message||""));
+export function catalogErrorCode(error,operation="UNKNOWN"){
+  const stage=/^[A-Z_]{1,48}$/.test(operation)?operation:"UNKNOWN";
+  const message=String(error?.message||"");
+  if(/^SABY_[A-Z0-9_]{1,100}$/.test(message))return message;
+  if(error?.name==="TimeoutError")return "SABY_CATALOG_TIMEOUT_"+stage;
+  if(remount(error))return "SABY_CATALOG_REMOUNT_"+stage;
+  if(/target.*closed|page.*closed|browser.*closed/i.test(message))return "SABY_CATALOG_CLOSED_"+stage;
+  if(/net::ERR_ABORTED/i.test(message))return "SABY_CATALOG_NAVIGATION_ABORTED_"+stage;
+  if(/^(?:EACCES|ENOSPC|EPERM|EBUSY|EEXIST|ENOENT)$/.test(error?.code||""))return "SABY_CATALOG_"+error.code+"_"+stage;
+  return "SABY_CATALOG_FAILED_"+stage;
+}
+async function action(operation,fn){
+  try{return await fn();}
+  catch(e){throw Error(catalogErrorCode(e,operation));}
+}
 // Never select controls from another research tab in the same context.
 // Popups observed in the real catalog log were within the owning page.
 const surfaces=p=>p.frames().filter(trusted);
 async function poll(fn,timeout=12000){
   const end=Date.now()+timeout;
-  do{const result=await fn();if(result)return result;if(Date.now()>=end)return null;await sleep(400);}while(true);
+  do{
+    let result;
+    try{result=await fn();}catch(e){if(!remount(e))throw e;}
+    if(result)return result;if(Date.now()>=end)return null;await sleep(400);
+  }while(true);
 }
 async function unique(locator){return await locator.count()===1?locator:null;}
 // Saby implements buttons as nested spans. A text match and its
@@ -61,7 +86,11 @@ async function across(page,make){
 const control=(p,names,opts)=>poll(()=>across(p,s=>controls(s,names,opts)),8000);
 async function clickObserved(p,selector){
   requireRoute(p);const l=await poll(()=>unique(vis(p.locator(selector))));
-  need(l,"OBSERVED_CONTROL");await l.click({timeout:5000});
+  need(l,"OBSERVED_CONTROL");
+  // Live Saby toolbar elements wrap an actual clickable span. Prefer
+  // that unique child when present; never force an obstructed click.
+  const child=await unique(vis(l.locator(".controls-Button_clickable")));
+  await action("TOOLBAR_CLICK",()=> (child||l).click({timeout:5000}));
 }
 export function parseCatalogCounts(text){
   const found=[],selected=[];
@@ -119,26 +148,64 @@ export async function inspectCatalogSurfaces(page,stage,emit=null){
   }
   emit({stage,surfaces:data});
 }
+// Read the actual catalog in a single document evaluation, rather than
+// several independently timed locator queries during a SPA remount.
+// No DOM text or search input contents leave the process diagnostics.
 async function state(p){
-  requireRoute(p);
-  if(!await unique(vis(p.locator(S.list)))||!await unique(vis(p.locator(S.view))))return null;
-  const chips=(await vis(p.locator(S.chips)).allInnerTexts()).map(norm);
-  const body=await p.locator("body").innerText({timeout:3000});
-  const busy=await p.evaluate(()=>{
-    const root=document.querySelector('[data-qa="contractorMain-listBrowser__list"]');
-    if(!root)return true;
-    const scope=root.closest(".controls-Scroll-Container")||root.parentElement;
-    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=="hidden"&&s.display!=="none";};
-    return !scope||[...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(visible);
-  });
-  return {chips,...parseCatalogCounts(body),settled:!busy};
+  if(!isCatalogRoute(p))return null;
+  let snapshot;
+  try{
+    snapshot=await p.evaluate(({selectors})=>{
+      const visible=e=>{
+        const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+        return r.width>0&&r.height>0&&s.visibility!=="hidden"&&s.display!=="none";
+      };
+      const list=[...document.querySelectorAll(selectors.list)].filter(visible);
+      const view=[...document.querySelectorAll(selectors.view)].filter(visible);
+      if(list.length!==1||view.length!==1||!document.body)return null;
+      if([...document.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"]')].some(visible))return null;
+      const scope=list[0].closest(".controls-Scroll-Container")||list[0].parentElement;
+      const busy=!scope||[...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(visible);
+      const chips=[...document.querySelectorAll(selectors.chips)].filter(visible).map(e=>String(e.innerText||"").replace(/\s+/gu," ").trim());
+      const search=[...document.querySelectorAll(".contractor-Main-SearchString__Input input")].filter(visible);
+      return {chips,body:String(document.body.innerText||"").slice(0,100000),settled:!busy,
+        searchEmpty:search.length===0||search.length===1&&String(search[0].value||"").trim()==="",
+        documentStamp:performance.timeOrigin};
+    },{selectors:S});
+  }catch(e){if(remount(e))return null;throw e;}
+  if(!snapshot||!isCatalogRoute(p))return null;
+  const {body,...rest}=snapshot;
+  return {...rest,...parseCatalogCounts(body)};
 }
-async function stable(p,accept){
+async function stable(p,accept,timeout=15000){
   return poll(async()=>{
-    const a=await state(p);if(!a?.settled||!accept(a))return null;
+    const a=await state(p);if(!a?.settled||!a.searchEmpty||!accept(a))return null;
     await sleep(900);const b=await state(p);
-    return b?.settled&&accept(b)&&JSON.stringify(a)===JSON.stringify(b)?b:null;
-  },15000);
+    return b?.settled&&b.searchEmpty&&accept(b)&&JSON.stringify(a)===JSON.stringify(b)?b:null;
+  },timeout);
+}
+const ready=s=>Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0;
+// Saby is a long-lived SPA. The useful list is often already rendered
+// while an unrelated resource still holds DOMContentLoaded. Follow the
+// existing production INN search's commit + semantic readiness pattern.
+// On reload, require a NEW document; never accept an old mounted list.
+export async function openCatalogDocument(p,{reload=false}={}){
+  await action("FOREGROUND",()=>p.bringToFront());
+  let previous=null;
+  if(isCatalogRoute(p)){
+    if(!reload){
+      const existing=await action("MOUNTED_READINESS",()=>stable(p,ready,7000));
+      if(existing)return {mode:"mounted",matched:existing.matchedCount};
+    }
+    try{previous=await p.evaluate(()=>performance.timeOrigin);}catch(e){if(!remount(e))throw e;}
+  }
+  let navigationError;
+  try{await p.goto(CATALOG,{waitUntil:"commit",timeout:15000});}
+  catch(e){navigationError=e;if(!isCatalogRoute(p))throw Error(catalogErrorCode(e,"NAVIGATION"));}
+  const result=await action("CATALOG_READINESS",()=>stable(p,s=>ready(s)&&Number.isFinite(s.documentStamp)&&
+    (previous===null||s.documentStamp!==previous),20000));
+  if(!result)throw Error(navigationError?catalogErrorCode(navigationError,"NAVIGATION"):"SABY_CATALOG_UI_CATALOG_NOT_READY");
+  return {mode:"new_document",matched:result.matchedCount};
 }
 async function fieldFor(s){
   const direct=vis(s.getByPlaceholder(fieldLabel,{exact:true}));
@@ -205,7 +272,12 @@ async function selectedLabel(locator){
 }
 async function openPanel(p){
   let f=await panel(p);
-  if(!f){await clickObserved(p,S.filter);f=await poll(()=>panel(p),15000);}
+  if(!f){
+    // If a real popup is already mounting, do not toggle it closed.
+    const mounted=await Promise.all(surfaces(p).map(s=>vis(s.locator('[data-name="controls-FilterPanelPopup"].contractor-FilterCompany__PanelExt')).count()));
+    if(!mounted.some(Boolean))await clickObserved(p,S.filter);
+    f=await poll(()=>panel(p),15000);
+  }
   need(f,"FILTER_PANEL");return f;
 }
 async function closePanel(f){
@@ -267,14 +339,16 @@ async function resetPanel(p){
 }
 // Capture only states that the adapter can restore with exact controls.
 // An unrelated saved search is left alone, rather than overwritten.
-export async function captureCatalogBaseline(p){
+export async function captureCatalogBaseline(p,{emit=null}={}){
   requireRoute(p);
-  const s=await stable(p,x=>Number.isSafeInteger(x.matchedCount)&&x.matchedCount>=0&&x.chips.length<=1&&!(x.selectedCount>0));
+  const s=await action("BASELINE_LIST",()=>stable(p,x=>ready(x)&&x.chips.length<=1&&!(x.selectedCount>0)));
+  await inspectCatalogSurfaces(p,"baseline_list",emit);
   need(s,"BASELINE_UNSUPPORTED");
-  const f=await openPanel(p);
-  const region=await selectedLabel(f.region),category=await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"));
+  const f=await action("BASELINE_PANEL",()=>openPanel(p));
+  await inspectCatalogSurfaces(p,"baseline_panel",emit);
+  const region=await action("BASELINE_REGION",()=>selectedLabel(f.region)),category=await action("BASELINE_CATEGORY",()=>selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup")));
   const valid=category===""&&region!==null&&(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0);
-  await closePanel(f);
+  await action("BASELINE_CLOSE",()=>closePanel(f));
   need(valid,"BASELINE_UNSUPPORTED");
   return {chips:s.chips,region};
 }
@@ -283,15 +357,15 @@ export async function restoreCatalogBaseline(p,baseline){
   const same=s=>JSON.stringify(s.chips)===JSON.stringify(baseline.chips)&&!(s.selectedCount>0);
   // A fresh ordinary catalog document clears ephemeral marks/popups.
   // Verify the account-restored filter, not just the old mounted DOM.
-  await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
-  const current=await stable(p,s=>Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0);
+  await openCatalogDocument(p,{reload:true});
+  const current=await stable(p,ready);
   need(current,"RESTORE_CATALOG_NOT_READY");
   if(!same(current)){
     const f=await resetPanel(p);
     if(baseline.region)await selectRegion(f,[baseline.region]);
     await f.find.click({timeout:5000});
     need(await stable(p,same),"RESTORE_UNCONFIRMED");
-    await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
+    await openCatalogDocument(p,{reload:true});
   }
   need(await stable(p,same),"RESTORE_UNCONFIRMED_AFTER_RELOAD");
   return true;
@@ -310,16 +384,16 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
     const existingCategory=await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"));
     const regionOnly=initial.chips.length===1&&labels.includes(initial.chips[0])&&existingRegion===initial.chips[0]&&existingCategory==="";
     if(!regionOnly)f=await resetPanel(p);
-    await selectRegion(f,labels);
+    await action("SELECT_REGION",()=>selectRegion(f,labels));
     if(category){
-      const label=await selectCategory(f,category);
+      const label=await action("SELECT_CATEGORY",()=>selectCategory(f,category));
       // The exact label seen in the selected control may be used for
       // the filter chip, if the UI omits the numerical code there.
       const display=label===category.code?"":label.startsWith(category.code)?label.slice(category.code.length).trim().replace(/^[:–—-]\s*/u,""):label;
       provenCategory={...category,...(display?{label:display}:{})};
     }
     need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
-    await f.find.click({timeout:5000});
+    await action("APPLY_FILTER",()=>f.find.click({timeout:5000}));
     selected=await stable(p,s=>filterMatches(s,labels,provenCategory)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0&&
       (initial.chips.length!==s.chips.length||catalogFilterDigest(initial.chips)!==catalogFilterDigest(s.chips)));
   }
@@ -340,7 +414,7 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
   await clickObserved(p,S.selection);
   const all=await control(p,allLabels);
   await inspectCatalogSurfaces(p,"selection_panel",emit);
-  need(all,"SELECT_ALL_CONTROL");await all.click({timeout:5000});
+  need(all,"SELECT_ALL_CONTROL");await action("SELECT_ALL",()=>all.click({timeout:5000}));
   const exact=s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
   const selected=await stable(p,exact);
   await inspectCatalogSurfaces(p,"selected_all",emit);
@@ -363,18 +437,18 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
       const observe=d=>{if(download)extra++;else download=d;};
       p.on("download",observe);
       try{
-        await button.click({timeout:5000});
+        await action("EXPORT_MENU_CLICK",()=>button.click({timeout:5000}));
         const next=await poll(async()=>{if(download)return {download};const x=await across(p,s=>controls(s,excelLabels));return x?{excel:x}:null;},12000);
         await inspectCatalogSurfaces(p,"export_menu",emit);need(next,"EXPORT_MENU");
         if(!next.download){
           need(await stable(p,exact),"MENU_SELECTION_CHANGED");
           const excel=await across(p,s=>controls(s,excelLabels));need(excel,"EXCEL_CONTROL_CHANGED");
           // Never send a second action if a direct download started.
-          if(!download)await excel.click({timeout:5000});
+          if(!download)await action("EXCEL_CLICK",()=>excel.click({timeout:5000}));
         }
         const file=await poll(()=>download,90000);
         await inspectCatalogSurfaces(p,file?"download_observed":"download_unconfirmed",emit);
-        need(file&&extra===0&&await file.failure()===null,"DOWNLOAD_UNCONFIRMED");
+        need(file&&extra===0&&await action("DOWNLOAD_RESULT",()=>file.failure())===null,"DOWNLOAD_UNCONFIRMED");
         const filename=await file.path();
         need(typeof filename==="string"&&/\.xlsx$/i.test(file.suggestedFilename()),"DOWNLOAD_FORMAT");
         const st=await fs.stat(filename);need(st.isFile()&&st.size>0&&st.size<=64*1024*1024&&extra===0,"DOWNLOAD_SIZE");

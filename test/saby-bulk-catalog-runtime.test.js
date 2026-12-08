@@ -118,3 +118,13 @@ test("automatic bulk orders honor the existing account-wide individual receipt l
   assert.equal(r.code,"SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
   assert.equal(browser,0);
 });
+
+
+test("provider exception classification preserves exact safe errors without DOM, URL or secret text",async()=>{
+  const {catalogErrorCode}=await import("../src/sabyBulkCatalogUi.js");
+  const e=Object.assign(Error("page.goto: Timeout with private values"),{name:"TimeoutError"});
+  assert.equal(catalogErrorCode(e,"OPEN_CATALOG"),"SABY_CATALOG_TIMEOUT_OPEN_CATALOG");
+  assert.equal(catalogErrorCode(Error("SABY_CATALOG_UI_FILTER_PANEL"),"BASELINE"),"SABY_CATALOG_UI_FILTER_PANEL");
+  assert.equal(catalogErrorCode(Error("Execution context was destroyed, most likely because of a navigation"),"BASELINE"),"SABY_CATALOG_REMOUNT_BASELINE");
+  assert.equal(catalogErrorCode(Error("sensitive exception text"),"OBSERVE_FILTER"),"SABY_CATALOG_FAILED_OBSERVE_FILTER");
+});

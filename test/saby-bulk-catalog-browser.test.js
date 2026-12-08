@@ -9,7 +9,7 @@ import path from "node:path";
 import os from "node:os";
 import {chromium} from "playwright";
 import XLSX from "xlsx";
-import {prepareRegionalCatalogPilot,uniqueCatalogControl,CATALOG} from "../src/sabyBulkCatalogUi.js";
+import {prepareRegionalCatalogPilot,uniqueCatalogControl,openCatalogDocument,CATALOG} from "../src/sabyBulkCatalogUi.js";
 import {acquireCatalogBatch} from "../src/sabyBulkCatalogAcquisition.js";
 import {SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
 
@@ -134,7 +134,7 @@ function persistentCatalog(bytes){
     '$("excel").onclick=()=>{localStorage.setItem("exports",String(Number(localStorage.getItem("exports")||0)+1));const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
     '</script>';
 }
-test("browser: integrated cross-region acquisition imports actual SQLite and restores account filters after reload and crash",{skip:!enabled,timeout:120000},async t=>{
+for(const borrowed of [false,true])test("browser: cross-region acquisition, slow document resources, registry import and crash recovery; borrowed="+borrowed,{skip:!enabled,timeout:120000},async t=>{
   const {acquireSabyRegionalCatalog,catalogRestorePending}=await import("../src/sabyBulkCatalogRuntime.js");
   const {openSabyCompanyRegistry,sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
   const {reserveCatalogRestore}=await import("../src/sabyBulkCatalogAcquisition.js");
@@ -143,10 +143,19 @@ test("browser: integrated cross-region acquisition imports actual SQLite and res
   t.after(async()=>{try{await browser.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
   const context=await browser.newContext({acceptDownloads:true});
   const bytes=workbook();
-  await context.route("**/*",route=>route.request().url()===CATALOG?
-    route.fulfill({contentType:"text/html; charset=utf-8",body:persistentCatalog(bytes)}):route.abort());
+  // A deferred script never completes: the useful DOM has already
+  // rendered, but waiting for DOMContentLoaded would fail the entire
+  // live acquisition, just as on a slow provider SPA. No external I/O.
+  await context.route("**/*",route=>{
+    const url=route.request().url();
+    if(url===CATALOG)return route.fulfill({contentType:"text/html; charset=utf-8",
+      body:persistentCatalog(bytes)+'<script defer src="/slow-catalog-fixture.js"></script>'});
+    if(url==="https://profile.saby.ru/slow-catalog-fixture.js")return;
+    return route.abort();
+  });
   const page=await context.newPage();
-  await page.goto(CATALOG);
+  await openCatalogDocument(page);
+  assert.notEqual(await page.evaluate(()=>document.readyState),"complete");
   const env={SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
     SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MIN_TARGETS:"1",
     SABY_COMPANY_REGISTRY_PATH:path.join(root,"registry.sqlite"),SABY_CATALOG_AUTO_STATE_DIR:path.join(root,"ledger"),
@@ -155,11 +164,12 @@ test("browser: integrated cross-region acquisition imports actual SQLite and res
     {row:{"Организация":"Fixture A","ИНН":"0275009544","КПП":"027501001"}},
     {row:{"Организация":"Fixture B","ИНН":"1000002634","КПП":"100001001"}}
   ];
-  const result=await acquireSabyRegionalCatalog({context,env,region:"Тульская область",cycleId,entries,
+  const result=await acquireSabyRegionalCatalog({context,...(borrowed?{page}:{}),env,region:"Тульская область",cycleId,entries,
     emit:x=>console.log("CROSS_REGION_STAGE "+x.stage)});
   assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(result.ordered,1);assert.equal(result.rows,2);
+  assert.equal(page.isClosed(),false);assert.equal(context.pages().length,1);
   assert.equal(catalogRestorePending(env),false);
-  await page.reload();
+  await openCatalogDocument(page,{reload:true});
   assert.equal(await page.locator('[data-qa="FilterView__block"]').innerText(),regionLabel);
   assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
   const registry=openSabyCompanyRegistry({filename:env.SABY_COMPANY_REGISTRY_PATH,account:sabyRegistryAccount(env.SABY_LOGIN),readOnly:true});
@@ -168,11 +178,11 @@ test("browser: integrated cross-region acquisition imports actual SQLite and res
   // account's normal search filter changed. Recovery needs no export
   // and works even after the auto feature has been disabled.
   reserveCatalogRestore(env.SABY_CATALOG_AUTO_STATE_DIR,sabyRegistryAccount(env.SABY_LOGIN),{region:regionLabel,chips:[regionLabel]});
-  await page.evaluate(()=>localStorage.setItem("region","Тульская обл"));await page.reload();
-  const restored=await acquireSabyRegionalCatalog({context,env:{...env,SABY_CATALOG_AUTO_ENABLED:"false"},restoreOnly:true});
+  await page.evaluate(()=>localStorage.setItem("region","Тульская обл"));await openCatalogDocument(page,{reload:true});
+  const restored=await acquireSabyRegionalCatalog({context,...(borrowed?{page}:{}),env:{...env,SABY_CATALOG_AUTO_ENABLED:"false"},restoreOnly:true});
   assert.equal(restored.status,"restored_only");
   assert.equal(catalogRestorePending(env),false);
-  await page.reload();
+  await openCatalogDocument(page,{reload:true});
   assert.equal(await page.locator('[data-qa="FilterView__block"]').innerText(),regionLabel);
   assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
 });
