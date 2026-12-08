@@ -151,9 +151,12 @@ export function sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume=fals
     SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:""};
   const s=source.saby_pass_state;
   if(!id&&!sweep)return effective;
-  if(!uuid(id)||!uuid(sweep)||!["full","retry"].includes(pass))throw Error("SABY_OWNER_ACCEPTANCE_CONFIG");
+  if(!uuid(id)||!uuid(sweep)||!["full","retry","registry_retry"].includes(pass))throw Error("SABY_OWNER_ACCEPTANCE_CONFIG");
   if(original!==id)return effective;
   const expectedPhase=pass==="full"?0:1;
+  if(pass==="registry_retry"&&(String(env.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()!=="true"||
+    String(env.SABY_COMPANY_REGISTRY_BULK_ENABLED).toLowerCase()!=="true"))
+    throw Error("SABY_REGISTRY_ACCEPTANCE_CONFIG");
   if(s?.xlsx_pipeline_id!==sweep||s.strategy!=="full_card_v3"||
     !(s.phase_index===expectedPhase||memoryResume&&s.phase_index===expectedPhase+1)||
     String(env.SABY_STAGE12_XLSX_PIPELINE_ENABLED).toLowerCase()!=="true"||
