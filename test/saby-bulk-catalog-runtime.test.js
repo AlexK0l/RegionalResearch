@@ -95,3 +95,21 @@ test("write-ahead restore guard survives interruption independently of the expor
   clearCatalogRestore(root,account,baseline);
   assert.equal(catalogRestorePending(env),false);
 });
+
+test("automatic bulk orders honor the existing account-wide individual receipt lock",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-native-lock-")),base=fs.realpathSync(dir);
+  const env={SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
+    SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MIN_TARGETS:"1",
+    SABY_COMPANY_REGISTRY_PATH:path.join(base,"registry.sqlite"),
+    SABY_CATALOG_AUTO_STATE_DIR:path.join(base,"catalog"),
+    SABY_STAGE12_EXPORT_STATE_DIR:path.join(base,"receipts")};
+  const {openSabyStage12ExportStore}=await import("../src/sabyStage12ExportStore.js");
+  const s=await openSabyStage12ExportStore({directory:env.SABY_STAGE12_EXPORT_STATE_DIR,account:env.SABY_LOGIN,sweepId:cycleId});
+  t.after(async()=>{try{await s.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
+  let browser=0;
+  const r=await acquireSabyRegionalCatalog({env,region,cycleId,entries,
+    context:{newPage:async()=>{browser++;throw Error("unexpected browser");}}});
+  assert.equal(r.status,"unavailable");
+  assert.equal(r.code,"SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
+  assert.equal(browser,0);
+});

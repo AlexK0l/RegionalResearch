@@ -156,3 +156,29 @@ The regression suite also exercises the actual checkpoint integration:
 a real temporary registry receives source rows before the first
 individual lane, accepted contacts and staff are replayed, and vehicle
 work and existing cursor semantics remain independent.
+
+## Single real regional acceptance boundary
+The 9129288 revision passed the three independent CI jobs: Linux,
+Windows and full Chromium fixtures. The subsequent acceptance
+revision additionally holds the already-existing individual export
+account lock during any new catalog acquisition. If individual native
+receipts are unresolved or the lock is held, no new bulk order starts.
+
+scripts/regionalresearch-saby-catalog-acceptance.sh stages the exact
+revision without replacing production. It uses the actual stopped
+Ryazan child (413 full / 50 retry attempts), derives the outstanding
+work from the same masks and rules as production, runs the integrated
+automatic planner, downloads/imports only verified native batches,
+then compares the real before/after registry/gap metrics. The child
+payload hash and updated_at are checked, and the original catalog
+filter must be restored. No manual filter choice, individual card
+visits, checkpoint updates or OpenAI calls. New additive registry
+sources and their acquisition/receipt ledgers are retained. The
+10k row budget is an operator-authorized conservative cap, not a
+claim that the provider permits 10k repeatedly.
+
+A successful native import demonstrates the real acquisition path.
+The observed avoided visits/sections, not just imported row counts,
+determine its actual value. The separate 5–10x elapsed-time goal
+requires a later full workload measurement; do not infer it from
+this preflight or synthetic tests.

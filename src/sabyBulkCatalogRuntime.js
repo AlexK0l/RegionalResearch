@@ -12,6 +12,7 @@ import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {companyEmailCell} from "./emailContact.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {isMemoryPause} from "./memoryAdmission.js";
+import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 const yes=v=>String(v??"").toLowerCase()==="true";
 const integer=(raw,fallback,min,max)=>{
   const n=raw===undefined?fallback:Number(raw);
@@ -178,7 +179,7 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
   const wants=Boolean(policy&&cfg&&sabyRegistryBulkPolicy(env)&&region&&entries.length>=policy.minTargets);
   if(!catalogRestorePending(env)&&!wants)return {status:"not_needed"};
   fs.mkdirSync(root,{recursive:true,mode:0o700});
-  let p,baseline,result,registry,modified=false;
+  let p,baseline,result,registry,nativeStore,modified=false;
   async function open(){
     if(!p){
       p=await context.newPage();
@@ -202,6 +203,16 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
     registry=openSabyCompanyRegistry(cfg);
     const provider={
       observe:async spec=>{
+        // Use the existing native account lock, not a second concurrent
+        // export channel. Outstanding individual receipts get priority;
+        // the original receipt engine can reconcile them afterwards.
+        if(!nativeStore){
+          nativeStore=await openSabyStage12ExportStore({
+            directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
+            account:env.SABY_LOGIN,sweepId:cycleId});
+          if(!nativeStore||!nativeStore.canSave())throw Error("SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
+        }
+        if(!nativeStore.canSave())throw Error("SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
         await open();
         if(!baseline){
           baseline=await captureCatalogBaseline(p);
@@ -232,8 +243,8 @@ export async function acquireSabyRegionalCatalog({context,env,region,cycleId,ent
         }
       }
     }finally{
-      if(p)await p.close().catch(()=>{});
-      registry?.close();
+      try{if(p)await p.close().catch(()=>{});}
+      finally{try{registry?.close();}finally{await nativeStore?.close();}}
     }
   }
   return result;
