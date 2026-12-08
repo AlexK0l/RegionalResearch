@@ -8,7 +8,7 @@ import {normalizeSabyBulkRow} from "./sabyBulkCompanyWorkbook.js";
 import {sabyBulkTargetKpp,storedSabyBulkEvidence} from "./sabyCompanyRegistryBulkEvidence.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {parsePhoneEntries,formatPhoneCell} from "./phoneExport.js";
-import {companyEmailCell,mergeCompanyEmail} from "./emailContact.js";
+import {companyEmailCell,mergeCompanyEmail,parseEmailEntries} from "./emailContact.js";
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const yes=x=>String(x??"false").toLowerCase()==="true";
 const unique=x=>[...new Set(x)];
@@ -58,10 +58,11 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
         scope:s.scope,observed_at:s.observed_at}});
     }
     const allPhones=unique(verified.flatMap(x=>x.phones));
+    if(allPhones.length>2000)return skip("history_conflict");
     const allowed=new Set(r.phones);
     const phones=phoneMissing?allPhones.filter(p=>allowed.has(p)&&
       (!phoneOwners.has(p)||[...phoneOwners.get(p)].every(o=>o===row))):[];
-    const emails=emailMissing?unique(verified.flatMap(x=>x.emails)):[];
+    const emails=emailMissing?parseEmailEntries(unique(verified.flatMap(x=>x.emails))):[];
     const headcounts=unique(verified.map(x=>x.employees).filter(x=>Number.isSafeInteger(x)&&x>=0));
     // A conflicting exact historical staff value is a reason for live
     // verification, not a reason to choose the largest or newest import.
@@ -108,5 +109,14 @@ export function storedBulkRegistryConflicts(registry,row){
   if(!v)return [];
   // Only provenance-backed additions, not an arbitrary preexisting
   // telephone. Missing registry rows are not proof of a competing owner.
-  return v.added_phones.filter(p=>registry.hasCompetingPhoneClaim(v.inn,p));
+  const competing=v.added_phones.filter(p=>registry.hasCompetingPhoneClaim(v.inn,p));
+  if(!competing.length)return [];
+  const original=new Set();
+  for(const s of v.sources){
+    let x;
+    try{x=registry.observation({sourceId:s.id,payloadHash:s.payload_hash});}catch{continue;}
+    if(x?.inn===v.inn&&x.kpp===v.kpp&&x.route===null&&x.verified_at===null&&Array.isArray(x.phones))
+      for(const p of x.phones)original.add(p);
+  }
+  return competing.filter(p=>original.has(p));
 }

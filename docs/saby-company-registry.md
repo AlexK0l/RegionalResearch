@@ -162,3 +162,9 @@ estimate future-region receipt reuse from the current in-progress cursor.
 A newly planned sweep with no remaining gaps after successful local
 replay skips browser acquisition altogether; resumed sweeps retain the
 existing native receipt-recovery guard.
+
+The separately labelled owner acceptance phase registry_retry applies the
+new registry policy to the exact pinned original source/sweep retry. It
+retains isolated browser/one pending receipt/no paid continuation settings
+and leaves the normal poll mode for unrelated research. It must not be
+reported as the original unmodified retry benchmark.

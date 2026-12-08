@@ -17,6 +17,8 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
     !Number.isInteger(cursor.phase_index)||cursor.phase_index<0||cursor.phase_index>2)
     throw Error("SABY_REGISTRY_AUDIT_REQUIRES_FULL_CARD_CURSOR");
   const result=structuredClone(original),state=structuredClone(cursor);
+  const restoredFrom=new Map(["direct_buyers","intermediaries","leasing"].flatMap(k=>result[k]||[])
+    .map(row=>[row,new Set(parsePhoneEntries(row["Телефон"]).map(x=>x.phone))]));
   reconcileStoredSabyPhones(result);
   const entries=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,
     allCompanyFleets:sabyFleetScope({},state)===SABY_ALL_FLEETS_SCOPE}).eligible;
@@ -47,9 +49,11 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
     }
     return out;
   };
-  const tracker=createSabyStage12PhoneClaims({result,tracked:state.xlsx_phone_additions});
+  const tracker=createSabyStage12PhoneClaims({result,tracked:state.xlsx_phone_additions,restoredFrom});
   tracker.initialReconciliation();
-  const before=summarize(),navigation=applySabyRegistryNavigation(registry,planned);
+  const before=summarize(),pendingBefore=planned.filter(e=>active(e)&&!existingRoute(e));
+  const navigation=applySabyRegistryNavigation(registry,planned);
+  navigation.new_routes_for_pending=pendingBefore.filter(existingRoute).length;
   const fields={applied:0,phones:0,emails:0,employees:0,external_retractions:0,skips:{}};
   if(policy){
     for(const e of entries)for(const p of storedBulkRegistryConflicts(registry,e.row))tracker.blockBulkPhone(e.row,p);

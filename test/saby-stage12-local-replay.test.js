@@ -149,9 +149,8 @@ test("prior research receipt is reused without a new card visit or Save; unknown
   const result={direct_buyers:[row(c.ticket.owner)],intermediaries:[],leasing:[],statistics:[]},checkpoints=[];
   const oldLedger=await fs.readFile(path.join(directory,sabyRegistryAccount("test"),"sweep-"+sweepId,"ledger.json"));
   const out=await runSabyContactFirst({result,env,
-    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
-    createExcelSession:async()=>({authenticated:true,exportsEnabled:true,close:async()=>{},
-      collectWindow:()=>assert.fail("no browser company visit or new Save")}),
+    sessionRunner:async()=>assert.fail("all gaps closed locally: no browser acquisition"),
+    createExcelSession:async()=>assert.fail("no export session for fully local new sweep"),
     persistCheckpoint:async(phase,p)=>checkpoints.push(structuredClone(p))});
   const final=result.direct_buyers[0].__evidence.saby;
   assert.equal(out.stats.xlsxRegistryReceiptImports,1);

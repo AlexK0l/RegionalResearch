@@ -25,7 +25,7 @@ export function storedSabyBulkEvidence(row){
     !sameRegisteredName(row?.["Организация"],v.name)||
     typeof v.kpp!=="string"||(inn.length===10?!/^\d{9}$/.test(v.kpp):v.kpp!=="")||
     !Array.isArray(v.sources)||!v.sources.length||v.sources.length>16||
-    !v.sources.every(s=>hex(s.id)&&hex(s.payload_hash)&&hex(s.workbook_sha256)&&
+    !v.sources.every(s=>s&&hex(s.id)&&hex(s.payload_hash)&&hex(s.workbook_sha256)&&
       ["all","fleet_any"].includes(s.scope)&&(s.observed_at===null||Number.isFinite(Date.parse(s.observed_at))))||
     !phoneList(v.phone_claims)||!phoneList(v.added_phones)||
     !v.added_phones.every(p=>v.phone_claims.includes(p)))return null;
