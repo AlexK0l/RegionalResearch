@@ -156,8 +156,18 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
   // Only a validated workbook bound to the exact reserved selection can
   // clear the account-wide guard. A corrupt or partial file cannot.
   releaseReservation();
-  if(state.phase==="imported")return {status:"already_imported",newExports:0,
-    rows:parsed.rows.length,sourceId:state.sourceId};
+  if(state.phase==="imported"){
+    // The durable file is still authoritative if a separate registry
+    // restore predates this import. Re-import the original provenance
+    // only when the exact source is absent, never re-order the export.
+    if(typeof registry.sourceInfo==="function"&&!registry.sourceInfo(state.sourceId)){
+      const repaired=registry.importSource({kind:"bulk",scope:batch.scope,region:batch.region,
+        sourceRef:state.digest,digest:state.digest,observedAt:state.observedAt,rows:parsed.rows});
+      need(repaired.id===state.sourceId,"SOURCE_RESTORE_MISMATCH");
+      return {status:"restored_import",newExports:0,rows:parsed.rows.length,sourceId:repaired.id,inserted:repaired.inserted};
+    }
+    return {status:"already_imported",newExports:0,rows:parsed.rows.length,sourceId:state.sourceId};
+  }
   const result=registry.importSource({kind:"bulk",scope:batch.scope,region:batch.region,
     sourceRef:state.digest,digest:state.digest,observedAt:state.observedAt,rows:parsed.rows});
   updateState(file,{...state,phase:"imported",sourceId:result.id});
@@ -186,4 +196,31 @@ export async function downloadCatalogExcel(page,{timeoutMs=120000}={}){
   const stat=fs.statSync(file);
   need(stat.isFile()&&stat.size>0&&stat.size<=MAX_BYTES,"DOWNLOAD_SIZE");
   return fs.readFileSync(file);
+}
+
+// Read bounded, exact acquisition records, including records from other
+// regional sweeps. Never guess a completed source from an empty directory.
+export function listCatalogAcquisitions(root,account){
+  need(hex(account)&&path.isAbsolute(root)&&fs.lstatSync(root).isDirectory()&&fs.realpathSync(root)===root,"LEDGER_ROOT");
+  const names=fs.readdirSync(root);
+  need(names.length<=20000,"LEDGER_LIMIT");
+  const records=[];
+  for(const name of names){
+    if(!hex(name))continue;
+    const dir=path.join(root,name),file=path.join(dir,"state.json");
+    need(fs.lstatSync(dir).isDirectory()&&fs.realpathSync(dir)===dir,"LEDGER_DIRECTORY");
+    if(!fs.existsSync(file))continue;
+    const s=JSON.parse(readLocal(file,16384).toString("utf8"));
+    if(s.account!==account)continue;
+    const batch={region:s.region,scope:s.scope,filterDigest:s.filterDigest,count:s.count};
+    const key=catalogBatchKey(batch);
+    need(s.version===1&&s.key===key&&typeof s.cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(s.cycleId)&&
+      name===sha(JSON.stringify([account,s.cycleId,key]))&&["pending","downloaded","imported"].includes(s.phase),"LEDGER_MISMATCH");
+    records.push({...s,batch});
+  }
+  return records;
+}
+export function catalogAccountPending(root,account){
+  need(hex(account),"ACCOUNT");
+  return fs.existsSync(path.join(root,"pending-"+account+".json"));
 }

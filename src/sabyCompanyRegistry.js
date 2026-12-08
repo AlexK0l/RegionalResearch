@@ -238,7 +238,11 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         companies:db.prepare("SELECT count(DISTINCT o.inn) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n};
     }
     const hasCompetingPhoneClaim=(inn,phone)=>phoneOwners.all(phone,account).some(x=>x.inn!==inn);
-    return {importSource,resolve,observation,summary,hasCompetingPhoneClaim,close:()=>db.close()};
+    const sourceInfo=id=>{
+      if(!hex(id))return null;
+      return db.prepare("SELECT id,kind,scope,region,digest,observed_at,row_count FROM sources WHERE account=? AND id=?").get(account,id)||null;
+    };
+    return {importSource,resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

@@ -15,6 +15,7 @@ import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
+import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy} from "./sabyBulkCatalogRuntime.js";
 import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
@@ -140,7 +141,8 @@ export async function runSabyContactFirst({
   recoveryWait=ms=>sleep(ms,undefined,{signal:signal??undefined}),maxRestarts=2,
   collectGarbage=typeof global.gc==="function"?()=>global.gc():null,
   monotonicNow=()=>performance.now(),createExcelSession=createSabyStage12ExcelSession,
-  navigationRegion="",loadHistoricalNavigation=loadSabyHistoricalNavigation
+  navigationRegion="",loadHistoricalNavigation=loadSabyHistoricalNavigation,
+  acquireRegionalCatalog=acquireSabyRegionalCatalog
 }={}){
   const invocationStarted=monotonicNow();
   const requestedExcel=sabyStage12ExcelEnabled(env);
@@ -201,6 +203,8 @@ export async function runSabyContactFirst({
     state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
     state.xlsx_registry_receipt_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_registry_receipt_imports)||0));
     state.xlsx_registry_bulk_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_registry_bulk_imports)||0));
+    if(passState?.xlsx_catalog_acquisition?.version===1&&passState.xlsx_catalog_acquisition.finished===true)
+      state.xlsx_catalog_acquisition=structuredClone(passState.xlsx_catalog_acquisition);
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
@@ -352,6 +356,7 @@ export async function runSabyContactFirst({
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
           xlsxLocalImports:state.xlsx_local_imports,xlsxRegistryReceiptImports:state.xlsx_registry_receipt_imports,
           xlsxRegistryBulkImports:state.xlsx_registry_bulk_imports,
+          ...(state.xlsx_catalog_acquisition?{xlsxCatalogAcquisition:state.xlsx_catalog_acquisition}:{}),
           xlsxNativeNavigation:state.xlsx_native_navigation??null,
           xlsxOwnerDeferred:ownerDeferredPause,xlsxAcceptanceLimited:acceptanceLimited,
           xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
@@ -500,7 +505,8 @@ export async function runSabyContactFirst({
   // Bulk lists can fill only missing general fields. Run after original
   // receipts so a historical verified dated financial fact has priority.
   // Keep the entire cursor and all fleet gaps independent of bulk data.
-  if(registryEnabled&&state.phase_index<PHASES.length){
+  const replayRegistryBulk=async()=>{
+    if(!registryEnabled||state.phase_index>=PHASES.length)return;
     const began=performance.now(),summary={checked:0,applied:0,phones:0,emails:0,employees:0,external_retractions:0,skips:{}};
     let reader;
     try{reader=createSabyRegistryBulkReader(env);}
@@ -535,7 +541,8 @@ export async function runSabyContactFirst({
       console.info("[SABY_COMPANY_REGISTRY_BULK_REPLAY] "+JSON.stringify({...summary,
         elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
     }
-  }
+  };
+  await replayRegistryBulk();
   // A cooperative memory pause can occur while persisting the exact
   // first-pass boundary. The resumed acceptance must return that
   // already-completed boundary, not open another browser or start retry.
@@ -562,6 +569,25 @@ export async function runSabyContactFirst({
   const runSession=async ctx=>{
     const {page,settings:browserSettings}=ctx;
     let visits=0;
+    // The automatic preflight is independently gated, and runs before
+    // the individual receipt engine acquires any card/owner lane.
+    // No additional account login, company attempt or paid request.
+    if(registryEnabled&&nativeEnabled&&ctx.context&&!state.xlsx_catalog_acquisition&&sabyCatalogAutoPolicy(env)){
+      abort();
+      const phase=PHASES[state.phase_index];
+      const targets=planned.filter(e=>!attempted.has(phase+":"+sabyInn(e.row["ИНН"]))&&!ceased.has(e)&&(needs(e,phase).contacts||needs(e,phase).financials));
+      const began=performance.now();
+      const catalog=await acquireRegionalCatalog({context:ctx.context,env,region:navigationRegion,
+        cycleId:state.xlsx_pipeline_id,entries:targets,signal,
+        emit:x=>log("SABY_CATALOG_AUTO_BATCH",x)});
+      abort();
+      // Reconcile fresh sources and competing phone claims using the
+      // same accepted provenance path as the original offline replay.
+      await replayRegistryBulk();
+      state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
+      log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);
+      await save();
+    }
     const pipeline=nativeEnabled?await createExcelSession({...ctx,env,sweepId:state.xlsx_pipeline_id,signal,
       phoneOwners:ownerMap,collectCard:collectSections,recoveryAttempted,baselineState,
       onEvent:e=>{

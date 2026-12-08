@@ -23,7 +23,7 @@ function workbook(){
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Таблица");
   return XLSX.write(wb,{type:"buffer",bookType:"xlsx"});
 }
-function fixture({initialFiltered=false,ambiguousAll=false}={}){
+function fixture({initialFiltered=false,ambiguousAll=false,base64=""}={}){
   return '<!doctype html><meta charset="utf-8"><style>button,span,div,input{margin:2px; padding:2px;} [hidden]{display:none!important}</style>'+
     '<div data-qa="ContractorCommon-filterCompany__view"><div id="chips"><div data-qa="FilterView__block">'+regionLabel+'</div>'+
     (initialFiltered?'<div data-qa="FilterView__block">'+category+'</div>':'')+
@@ -49,7 +49,7 @@ function fixture({initialFiltered=false,ambiguousAll=false}={}){
     'document.querySelector(\'[data-qa="toggleOperationsPanel"]\').onclick=()=>$("operations").hidden=false;'+
     '$("all").onclick=()=>{actions.select++;$("selected").textContent="Отмечено 2";$("export").hidden=false;};'+
     '$("export").onclick=()=>{actions.export++;$("menu").hidden=false;};'+
-    '$("excel").onclick=()=>{actions.excel++;const a=document.createElement("a");a.href="/fixture.xlsx";a.download="Компании.xlsx";a.click();};'+
+    '$("excel").onclick=()=>{actions.excel++;const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
     '</script>';
 }
 async function browserFixture(t,opts){
@@ -60,7 +60,7 @@ async function browserFixture(t,opts){
   const bytes=workbook();
   await context.route("**/*",route=>{
     const url=route.request().url();
-    if(url===CATALOG)return route.fulfill({contentType:"text/html; charset=utf-8",body:fixture(opts)});
+    if(url===CATALOG)return route.fulfill({contentType:"text/html; charset=utf-8",body:fixture({...opts,base64:bytes.toString("base64")})});
     if(url==="https://profile.saby.ru/fixture.xlsx")return route.fulfill({contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers:{"content-disposition":'attachment; filename="fixture.xlsx"'},body:bytes});
     return route.abort();
   });
@@ -82,7 +82,7 @@ for(const initialFiltered of [false,true])test("browser: full bounded native exp
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   let imports=0;
   const registry={importSource(x){imports++;assert.equal(x.rows.length,2);assert.equal(x.region,region);assert.equal(x.scope,"all");assert.ok(x.rows.every(r=>r.fleet_status==="unknown"));return {id:"fixture",inserted:2};}};
-  const prepared=await prepareRegionalCatalogPilot(page,{region,regionLabel,maxRows:2000});
+  const prepared=await prepareRegionalCatalogPilot(page,{region,regionLabel,maxRows:2000,emit:x=>console.log("FIXTURE_STAGE "+x.stage)});
   const opts={...prepared,account,cycleId,ledgerRoot:fs.realpathSync(dir),registry,allowNewExport:true};
   const r=await acquireCatalogBatch(opts);
   assert.equal(r.status,"imported");

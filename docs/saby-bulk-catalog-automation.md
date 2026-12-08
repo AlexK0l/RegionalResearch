@@ -93,3 +93,39 @@ fixture are synthetic, not an assertion of live Saby behavior. No
 provider credentials or quota are used. This job is a separate gate
 from the ordinary unit tests. Do not deploy Stage12 or ask for another
 one-control VPS probe on the basis of a unit-test pass.
+
+## Automatic preflight in the actual Stage12 lifecycle
+The prior full browser fixture failed in CI during the download path;
+normal Windows/Linux regressions passed. The fixture now uses a real
+browser Blob attachment with the standard workbook bytes, rather than
+assuming a routed download behaves like an ordinary fetch.
+
+The consolidated implementation separates filter observation, selected
+batch attestation, and acquisition. For an ordinary region it first
+observes the whole-region count. If too large, it ranks candidate
+activity filters from actual outstanding CRM rows (explicit codes,
+registered prior list observations or conservative text scheduling
+hints). Only an exact current count can enter the bounded plan.
+Default per-sweep limit 10,000 rows, three exports, at least 12
+potential target companies per candidate; these are conservative
+local limits, not claims about the provider quota. Unknown targets
+remain in the ordinary card plan. No fleet negatives are inferred.
+
+SABY_CATALOG_AUTO_ENABLED is OFF by default and is excluded from
+pinned owner acceptance and smoke runs. The new preflight runs in a
+temporary tab inside the existing admitted browser context, before the
+individual receipt engine opens card lanes. It only changes a baseline
+it can independently restore (no filters or one region filter).
+If restoration cannot be proven, fail the preflight rather than let
+the card collector misinterpret a filtered empty search. The existing
+bulk replay path applies only accepted identity-bound general fields
+and handles competing phone claims; prior attempt keys are unchanged.
+Known original sources are replayed from the persistent ledger after
+registry recovery, fresh exact filter/count sources skip re-ordering,
+and unresolved orders retain the account-wide guard.
+
+The automatic flow is an implementation candidate, NOT live certified.
+General region picker suggestions, category labels, selection and
+download controls still require real UI acceptance. Browser fixtures
+reconstruct known markup and synthetic downstream actions. They cannot
+certify provider behavior, field coverage, or the 5–10x runtime goal.

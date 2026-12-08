@@ -166,67 +166,191 @@ async function panel(p){
   }
   return matches.length===1?matches[0]:null;
 }
-// First useful bounded partition. Never infer all-region completeness or
-// zero fleet. All selection and count must be proven, including after menu.
-export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=2000,emit=()=>{}}={}){
-  need(Number.isSafeInteger(maxRows)&&maxRows>=2&&maxRows<=10000,"LIMIT");
+// Region spellings are an exact-match allowlist, not a fuzzy match.
+// The selected chip must be an actual label from the normal lookup.
+export function catalogRegionLabels(region){
+  const n=norm(region);
+  if(!n||n.length>150||/[\x00-\x1f<>]/.test(n))return [];
+  const variants=[n];
+  if(/ область$/u.test(n))variants.push(n.replace(/ область$/u," обл"));
+  if(/ автономный округ$/u.test(n))variants.push(n.replace(/ автономный округ$/u," АО"));
+  if(/^Республика /u.test(n)){variants.push(n.replace(/^Республика /u,"Респ "));variants.push(n.slice(11)+" респ");}
+  if(/^город /iu.test(n))variants.push(n.slice(6),"г "+n.slice(6));
+  return [...new Set(variants)];
+}
+function categoryMatches(text,category){
+  if(category===null)return false;
+  const n=norm(text),code=String(category.code??"");
+  if(!/^\d{2}(?:\.\d{1,2}){0,2}$/.test(code))return false;
+  if(n===code)return true;
+  if(n.startsWith(code+" ")||n.startsWith(code+":")||n.startsWith(code+" —")){
+    const tail=n.slice(code.length).trim().replace(/^[:–—-]\s*/u,"");
+    return /^\p{L}/u.test(tail)&&(!category.label||tail===category.label);
+  }
+  return Boolean(category.label&&n===category.label);
+}
+const filterMatches=(s,labels,category)=>{
+  const chips=s?.chips?.map(norm)||[];
+  return chips.length===(category?2:1)&&chips.filter(x=>labels.includes(x)).length===1&&
+    (!category||chips.filter(x=>categoryMatches(x,category)).length===1);
+};
+async function selectedLabel(locator){
+  const l=vis(locator.locator('[data-qa="SelectedCollection__item"]'));
+  const n=await l.count();
+  if(n===0)return "";
+  return n===1?norm(await l.innerText()):null;
+}
+async function openPanel(p){
+  let f=await panel(p);
+  if(!f){await clickObserved(p,S.filter);f=await poll(()=>panel(p),15000);}
+  need(f,"FILTER_PANEL");return f;
+}
+async function closePanel(f){
+  const close=await unique(vis(f.popup.locator('[data-qa="controls-stack-Button__close"]')));
+  need(close,"PANEL_CLOSE");await close.click({timeout:5000});
+  need(await poll(async()=>await f.popup.count()===0||!(await f.popup.isVisible()),5000),"PANEL_CLOSE_UNCONFIRMED");
+}
+async function findOption(surface,predicate){
+  // Use provider-rendered options; ordinary row text is not a selector.
+  const source=vis(surface.locator('[role="option"],[data-qa="regions-RegionItem__name"],[class*="controls-Suggest"] [class*="controls-ListView__item"],[class*="controls-Suggest"] [data-qa*="item"]'));
+  const found=await source.evaluateAll((elements)=>elements.map(e=>(e.innerText||"").replace(/\s+/gu," ").trim()));
+  const matches=[];
+  for(let i=0;i<found.length;i++)if(predicate(found[i])){
+    const l=source.nth(i);
+    // A selected chip must not be re-used as a suggestion option.
+    if(await l.evaluate(e=>!e.closest('[data-qa="SelectedCollection__item"]')))matches.push(i);
+  }
+  if(matches.length===1)return source.nth(matches[0]);
+  if(matches.length>1){
+    const roots=await source.evaluateAll((elements,ids)=>ids.filter(i=>!ids.some(j=>j!==i&&elements[j].contains(elements[i]))),matches);
+    if(roots.length===1)return source.nth(roots[0]);
+  }
+  return null;
+}
+async function selectRegion(f,labels){
+  const existing=await selectedLabel(f.region);
+  if(existing&&labels.includes(existing))return existing;
+  need(existing==="","REGION_NOT_EMPTY");
+  const input=await unique(vis(f.region.locator('input[type="text"]')));
+  need(input,"REGION_INPUT");
+  await input.fill(labels[0]);
+  const option=await poll(()=>findOption(f.s,x=>labels.includes(x)),10000);
+  need(option,"REGION_OPTION");await option.click({timeout:5000});
+  const chip=await poll(async()=>{const v=await selectedLabel(f.region);return labels.includes(v)?v:null;},10000);
+  need(chip,"REGION_NOT_APPLIED");return chip;
+}
+async function selectCategory(f,category){
+  const container=f.popup.locator(".contractor-ActivitiesChooseLookup");
+  need(await selectedLabel(container)==="","CATEGORY_ALREADY_SELECTED");
+  await f.field.fill(category.code);
+  const option=await poll(()=>findOption(f.s,x=>categoryMatches(x,category)),10000);
+  // Known text-only fallback is scoped to the filter popup; duplicates
+  // are not resolved by selecting an arbitrary occurrence.
+  const exact=option||await uniqueCatalogControl(vis(f.popup.getByText(category.label||category.code,{exact:true})));
+  need(exact&&categoryMatches(await exact.innerText(),category),"CATEGORY_OPTION");
+  await exact.click({timeout:5000});
+  const selected=await poll(async()=>{const v=await selectedLabel(container);return categoryMatches(v,category)?v:null;});
+  need(selected,"CATEGORY_NOT_APPLIED");
+  return selected;
+}
+async function resetPanel(p){
+  let f=await openPanel(p);
+  const reset=await unique(vis(f.popup.locator('[data-qa="FilterPanel__resetButton"]')));
+  need(reset&&norm(await reset.innerText())==="Сбросить","RESET_CONTROL");
+  await reset.click({timeout:5000});
+  f=await poll(()=>panel(p),10000)||await openPanel(p);
+  need(await selectedLabel(f.region)===""&&await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))==="","RESET_UNCONFIRMED");
+  return f;
+}
+// Capture only states that the adapter can restore with exact controls.
+// An unrelated saved search is left alone, rather than overwritten.
+export async function captureCatalogBaseline(p){
+  requireRoute(p);
+  const s=await stable(p,x=>Number.isSafeInteger(x.matchedCount)&&x.matchedCount>=0&&x.chips.length<=1&&!(x.selectedCount>0));
+  need(s,"BASELINE_UNSUPPORTED");
+  const f=await openPanel(p);
+  const region=await selectedLabel(f.region),category=await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"));
+  const valid=category===""&&region!==null&&(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0);
+  await closePanel(f);
+  need(valid,"BASELINE_UNSUPPORTED");
+  return {chips:s.chips,region};
+}
+export async function restoreCatalogBaseline(p,baseline){
+  requireRoute(p);
+  const same=s=>JSON.stringify(s.chips)===JSON.stringify(baseline.chips)&&!(s.selectedCount>0);
+  let current=await state(p);
+  // A failed filter operation can leave its popup open even though the
+  // applied list is unchanged. Close only the actual filter popup.
+  const open=await panel(p);if(open)await closePanel(open);
+  if(current?.selectedCount>0){
+    // Selection mode is ephemeral to this tab. The normal route reload
+    // must clear it; never click a generic bulk operation to reset it.
+    await p.goto(CATALOG,{waitUntil:"domcontentloaded",timeout:30000});
+    current=await state(p);
+  }
+  if(await stable(p,same))return true;
+  const f=await resetPanel(p);
+  if(baseline.region)await selectRegion(f,[baseline.region]);
+  await f.find.click({timeout:5000});
+  need(await stable(p,same),"RESTORE_UNCONFIRMED");
+  return true;
+}
+export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=()=>{}}={}){
   requireRoute(p);await p.bringToFront();
-  const initial=await stable(p,s=>(catalogFilterProof(s.chips,regionLabel)||catalogFilterProof(s.chips,regionLabel,true))&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>0);
-  await inspectCatalogSurfaces(p,"initial",emit);
-  need(initial,"REGION_FILTER");
-  emit({stage:"initial_verified",matched:initial.matchedCount});
-  let bounded;
-  if(catalogFilterProof(initial.chips,regionLabel,true)){
-    // Account-side search preferences may survive a clean profile.
-    // Reuse only the exact already-applied filter, not an arbitrary history.
-    need(initial.matchedCount>=2&&initial.matchedCount<=maxRows,"BOUNDED_FILTER");
-    bounded=initial;
-  }else{
-    let f=await panel(p);
-    if(!f){await clickObserved(p,S.filter);f=await poll(()=>panel(p),15000);}
-    await inspectCatalogSurfaces(p,"filter_panel",emit);
-    need(f,"FILTER_PANEL");
-    const chosen=vis(f.region.locator('[data-qa="SelectedCollection__item"]'));
-    need(await chosen.count()===1&&norm(await chosen.innerText())===regionLabel,"PANEL_REGION");
-    need(await f.popup.locator('.contractor-ActivitiesChooseLookup [data-qa="SelectedCollection__item"]').count()===0,"CATEGORY_ALREADY_SELECTED");
-    await f.field.fill("49.41");
-    const option=await poll(async()=>{
-      if(!trusted(f.s))return null;
-      const l=vis(f.s.getByRole("option").filter({hasText:categoryRE}));
-      if(await l.count())return uniqueCatalogControl(l);
-      return uniqueCatalogControl(vis(f.s.getByText(categoryRE)));
-    },10000);
-    await inspectCatalogSurfaces(p,"category_options",emit);
-    need(option&&isCatalogCategory(await option.innerText()),"CATEGORY_OPTION");
-    await option.click({timeout:5000});
-    const selectedCategory=await poll(async()=>{
-      const l=vis(f.popup.locator('.contractor-ActivitiesChooseLookup [data-qa="SelectedCollection__item"]'));
-      return await l.count()===1&&isCatalogCategory(await l.innerText())?l:null;
-    });
-    need(selectedCategory,"CATEGORY_NOT_APPLIED");
-    // Only the actual verified filter action, scoped to the current panel.
+  const labels=[...new Set([...(regionLabel?[regionLabel]:[]),...catalogRegionLabels(region)])];
+  need(labels.length>0&&(!category||/^\d{2}(?:\.\d{1,2}){0,2}$/.test(category.code)),"FILTER_SPEC");
+  const initial=await stable(p,s=>Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0);
+  need(initial,"CATALOG_NOT_READY");
+  let selected=initial;
+  let provenCategory=category;
+  if(!filterMatches(initial,labels,category)){
+    let f=await openPanel(p);
+    const existingRegion=await selectedLabel(f.region);
+    const existingCategory=await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"));
+    const regionOnly=initial.chips.length===1&&labels.includes(initial.chips[0])&&existingRegion===initial.chips[0]&&existingCategory==="";
+    if(!regionOnly)f=await resetPanel(p);
+    await selectRegion(f,labels);
+    if(category){
+      const label=await selectCategory(f,category);
+      // The exact label seen in the selected control may be used for
+      // the filter chip, if the UI omits the numerical code there.
+      const display=label===category.code?"":label.startsWith(category.code)?label.slice(category.code.length).trim().replace(/^[:–—-]\s*/u,""):label;
+      provenCategory={...category,...(display?{label:display}:{})};
+    }
     need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
     await f.find.click({timeout:5000});
-    bounded=await stable(p,s=>catalogFilterProof(s.chips,regionLabel,true)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=2&&s.matchedCount<=maxRows&&s.matchedCount<initial.matchedCount);
+    selected=await stable(p,s=>filterMatches(s,labels,provenCategory)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0&&
+      (initial.chips.length!==s.chips.length||catalogFilterDigest(initial.chips)!==catalogFilterDigest(s.chips)));
   }
   await inspectCatalogSurfaces(p,"filtered_results",emit);
-  need(bounded,"BOUNDED_FILTER");
+  need(selected&&filterMatches(selected,labels,provenCategory),"BOUNDED_FILTER");
+  // A filter/count is a planning observation, never completeness proof.
+  return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
+    chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true};
+}
+export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit=()=>{}}={}){
+  need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"LIMIT");
+  requireRoute(p);
+  need(observed?.observed===true&&observed.count>=1&&observed.count<=maxRows,"BOUNDED_FILTER");
+  const region=observed.region,scope=observed.scope;
+  const bounded=await stable(p,s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===observed.count);
+  need(bounded,"FILTER_CHANGED");
   emit({stage:"bounded_filter_verified",count:bounded.matchedCount});
   await clickObserved(p,S.selection);
   const all=await control(p,allLabels);
   await inspectCatalogSurfaces(p,"selection_panel",emit);
   need(all,"SELECT_ALL_CONTROL");await all.click({timeout:5000});
-  const exact=s=>catalogFilterProof(s.chips,regionLabel,true)&&catalogFilterDigest(s.chips)===catalogFilterDigest(bounded.chips)&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
+  const exact=s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
   const selected=await stable(p,exact);
   await inspectCatalogSurfaces(p,"selected_all",emit);
   need(selected,"SELECTION_COUNT");
-  const batch={region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips)};
+  const batch={region,scope,count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips)};
   need(await control(p,exportLabels,{text:false}),"EXPORT_MENU_CONTROL");
   return {batch,adapter:{
     select:async b=>{need(b===batch&&await stable(p,exact),"SELECTION_CHANGED");},
     attest:async b=>{
       const s=await stable(p,exact);need(b===batch&&s,"ATTESTATION");
-      return {region,scope:"all",filterDigest:catalogFilterDigest(s.chips),matchedCount:s.matchedCount,selectedCount:s.selectedCount,settled:true,exactFilters:true,allSelected:true};
+      return {region,scope,filterDigest:catalogFilterDigest(s.chips),matchedCount:s.matchedCount,selectedCount:s.selectedCount,settled:true,exactFilters:true,allSelected:true};
     },
     exportSelected:async b=>{
       need(b===batch&&await stable(p,exact),"PRE_EXPORT_SELECTION");
@@ -257,4 +381,9 @@ export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=
       }finally{p.off("download",observe);}
     }
   }};
+}
+
+export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=2000,emit=()=>{}}={}){
+  const observed=await observeRegionalCatalogFilter(p,{region,regionLabel,category:{code:"49.41",label:"Деятельность автомобильного грузового транспорта"},emit});
+  return prepareVerifiedCatalogBatch(p,{observed,maxRows,emit});
 }
