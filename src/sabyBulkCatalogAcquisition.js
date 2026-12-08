@@ -1,0 +1,168 @@
+// Durable acquisition boundary for the ordinary, licensed company-list UI.
+// The browser adapter must attest the ACTUAL current filters and selection;
+// planned filters, visible row counts and a click alone are not proof.
+import fs from "node:fs";
+import path from "node:path";
+import {createHash} from "node:crypto";
+import {parseSabyBulkCompanyWorkbook} from "./sabyBulkCompanyWorkbook.js";
+
+const MIB=1024*1024, MAX_BYTES=64*MIB;
+const sha=x=>createHash("sha256").update(x).digest("hex");
+const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const need=(ok,code)=>{if(!ok)throw Error("SABY_BULK_ACQUISITION_"+code);};
+const label=x=>typeof x==="string"&&x.length>0&&x.length<=200&&x.trim()===x&&!/[\x00-\x1f]/.test(x);
+
+export function catalogBatchKey(batch,{maxRows=10000}={}){
+  need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"ROW_LIMIT");
+  need(batch&&label(batch.region)&&["all","fleet_any"].includes(batch.scope)&&
+    hex(batch.filterDigest)&&Number.isSafeInteger(batch.count)&&batch.count>0&&
+    batch.count<=maxRows,"UNVERIFIED_BATCH");
+  return sha(JSON.stringify([batch.region,batch.scope,batch.filterDigest,batch.count]));
+}
+function selectionProof(batch,p){
+  return p?.settled===true&&p?.exactFilters===true&&p?.allSelected===true&&
+    p.region===batch.region&&p.scope===batch.scope&&p.filterDigest===batch.filterDigest&&
+    p.matchedCount===batch.count&&p.selectedCount===batch.count;
+}
+
+// Candidate target membership is a planning hint, never a proof of absence.
+// The provider adapter must first observe the actual count of each filter.
+// Select high-yield partitions, without blindly exporting an entire region.
+export function planCatalogBatches({pendingInns,candidates,maxRows=10000,rowBudget=10000,maxBatches=4}={}){
+  need(Array.isArray(pendingInns)&&Array.isArray(candidates)&&candidates.length<=2000&&
+    pendingInns.length<=20000&&Number.isSafeInteger(rowBudget)&&rowBudget>=0&&rowBudget<=100000&&
+    Number.isSafeInteger(maxBatches)&&maxBatches>=0&&maxBatches<=20,"PLAN_LIMIT");
+  const pending=new Set(pendingInns.filter(x=>typeof x==="string"&&/^(?:\d{10}|\d{12})$/.test(x)));
+  const items=[],seen=new Set();
+  for(const c of candidates){
+    if(c?.observed!==true||c?.freshCoverage===true||!Array.isArray(c.targetInns)||
+      c.targetInns.length>20000)continue;
+    let key;try{key=catalogBatchKey(c,{maxRows});}catch{continue;}
+    if(seen.has(key))continue;seen.add(key);
+    items.push({key,batch:{region:c.region,scope:c.scope,filterDigest:c.filterDigest,count:c.count},
+      targets:new Set(c.targetInns.filter(x=>pending.has(x)))});
+  }
+  let remaining=rowBudget;
+  const batches=[];
+  while(batches.length<maxBatches){
+    const ranked=items.filter(x=>x.batch.count<=remaining).map(x=>{
+      const covered=[...x.targets].filter(i=>pending.has(i));
+      return {...x,covered,ratio:covered.length/x.batch.count};
+    }).filter(x=>x.covered.length>0).sort((a,b)=>b.ratio-a.ratio||
+      b.covered.length-a.covered.length||a.key.localeCompare(b.key));
+    if(!ranked.length)break;
+    const best=ranked[0];
+    batches.push({...best.batch,estimatedTargets:best.covered.length});
+    remaining-=best.batch.count;for(const inn of best.covered)pending.delete(inn);
+  }
+  return {batches,plannedRows:rowBudget-remaining,uncoveredEstimate:pending.size,
+    // These are estimates only; no fleet or other gap is closed.
+    coverageVerified:false};
+}
+
+function syncDirectory(dir){
+  if(process.platform==="win32")return;
+  const fd=fs.openSync(dir,"r");try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+}
+function exclusiveFile(file,bytes){
+  const fd=fs.openSync(file,"wx",0o600);
+  try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  syncDirectory(path.dirname(file));
+}
+function updateState(file,state){
+  const tmp=file+".next";
+  // A stale temporary file after an interruption is deliberately not
+  // overwritten: operator recovery is safer than a second export.
+  exclusiveFile(tmp,JSON.stringify(state)+"\n");
+  fs.renameSync(tmp,file);syncDirectory(path.dirname(file));
+}
+function readLocal(file,max){
+  const stat=fs.lstatSync(file);
+  need(stat.isFile()&&stat.nlink===1&&stat.size>0&&stat.size<=max&&
+    fs.realpathSync(file)===file,"LOCAL_FILE");
+  return fs.readFileSync(file);
+}
+function ledgerDir(root,key){
+  need(path.isAbsolute(root||"")&&fs.existsSync(root)&&fs.lstatSync(root).isDirectory()&&
+    fs.realpathSync(root)===root,"LEDGER_ROOT");
+  const dir=path.join(root,key);
+  try{fs.mkdirSync(dir,{mode:0o700});}catch(e){if(e.code!=="EEXIST")throw e;}
+  need(fs.lstatSync(dir).isDirectory()&&fs.realpathSync(dir)===dir,"LEDGER_DIRECTORY");
+  return dir;
+}
+
+// One account-exclusive browser lease is required around this function.
+// An unknown result after Save is PENDING, not permission to send Save again.
+// A verified local workbook can be imported without any browser interaction.
+export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,registry,adapter,
+  maxRows=10000,allowNewExport=false,now=()=>new Date()}={}){
+  const key=catalogBatchKey(batch,{maxRows});
+  need(hex(account)&&typeof cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(cycleId)&&
+    registry&&typeof registry.importSource==="function","CONFIG");
+  const dir=ledgerDir(ledgerRoot,sha(JSON.stringify([account,cycleId,key])));
+  const file=path.join(dir,"state.json"),workbook=path.join(dir,"original.xlsx");
+  const base={version:1,account,cycleId,key,region:batch.region,scope:batch.scope,
+    filterDigest:batch.filterDigest,count:batch.count};
+  let state;
+  if(fs.existsSync(file)){
+    state=JSON.parse(readLocal(file,16384).toString("utf8"));
+    need(Object.entries(base).every(([k,v])=>state[k]===v),"LEDGER_MISMATCH");
+    if(state.phase==="pending")return {status:"pending_reconciliation",newExports:0};
+    need(["downloaded","imported"].includes(state.phase),"LEDGER_STATE");
+  }else{
+    if(!allowNewExport)return {status:"not_requested",newExports:0};
+    need(adapter&&typeof adapter.select==="function"&&typeof adapter.attest==="function"&&
+      typeof adapter.exportSelected==="function","ADAPTER");
+    need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
+    const stat=fs.statfsSync(dir);
+    need(stat.bavail*stat.bsize>768*MIB+MAX_BYTES,"DISK_RESERVE");
+    await adapter.select(batch);
+    const first=await adapter.attest(batch),second=await adapter.attest(batch);
+    need(selectionProof(batch,first)&&selectionProof(batch,second),"SELECTION_UNVERIFIED");
+    // Reserve BEFORE the one potentially irreversible export action.
+    state={...base,phase:"pending"};
+    exclusiveFile(file,JSON.stringify(state)+"\n");
+    const downloaded=await adapter.exportSelected(batch);
+    need(Buffer.isBuffer(downloaded)&&downloaded.length>0&&downloaded.length<=MAX_BYTES,"DOWNLOAD");
+    const observed=now();
+    need(observed instanceof Date&&Number.isFinite(observed.getTime()),"TIME");
+    exclusiveFile(workbook,downloaded);
+    state={...base,phase:"downloaded",digest:sha(downloaded),observedAt:observed.toISOString()};
+    updateState(file,state);
+  }
+  const bytes=readLocal(workbook,MAX_BYTES);
+  need(hex(state.digest)&&sha(bytes)===state.digest&&
+    typeof state.observedAt==="string"&&Number.isFinite(Date.parse(state.observedAt)),"WORKBOOK_PROOF");
+  const parsed=parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered:batch.scope==="fleet_any"});
+  need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");
+  if(state.phase==="imported")return {status:"already_imported",newExports:0,
+    rows:parsed.rows.length,sourceId:state.sourceId};
+  const result=registry.importSource({kind:"bulk",scope:batch.scope,region:batch.region,
+    sourceRef:state.digest,digest:state.digest,observedAt:state.observedAt,rows:parsed.rows});
+  updateState(file,{...state,phase:"imported",sourceId:result.id});
+  return {status:"imported",rows:parsed.rows.length,sourceId:result.id,
+    inserted:result.inserted};
+}
+
+// Actual Excel menu action from the documented company-list UI. Invoke
+// only after the account-exclusive adapter proves filters + all selection.
+// This does NOT use private RPC, manufacture a URL or retry an uncertain Save.
+export async function downloadCatalogExcel(page,{timeoutMs=120000}={}){
+  need(Number.isSafeInteger(timeoutMs)&&timeoutMs>=1000&&timeoutMs<=180000,"TIMEOUT");
+  const u=new URL(page.url());
+  need(u.origin==="https://profile.saby.ru"&&u.pathname==="/page/company-list-prof","CATALOG_ROUTE");
+  const heading=page.getByText(/^Выгрузить$/iu).filter({visible:true});
+  const excel=page.getByText("Excel",{exact:true}).filter({visible:true});
+  need(await heading.count()===1&&await excel.count()===1,"EXCEL_MENU_UNVERIFIED");
+  const event=page.waitForEvent("download",{timeout:timeoutMs});
+  // Attach rejection handler immediately even if the click fails first.
+  event.catch(()=>{});
+  await excel.click({timeout:5000});
+  const download=await event;
+  need(await download.failure()===null,"DOWNLOAD_FAILED");
+  const file=await download.path();
+  need(typeof file==="string"&&/\.xlsx?$/i.test(download.suggestedFilename()),"DOWNLOAD_FORMAT");
+  const stat=fs.statSync(file);
+  need(stat.isFile()&&stat.size>0&&stat.size<=MAX_BYTES,"DOWNLOAD_SIZE");
+  return fs.readFileSync(file);
+}

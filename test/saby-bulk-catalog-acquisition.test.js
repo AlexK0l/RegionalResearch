@@ -1,0 +1,77 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import XLSX from "xlsx";
+import {SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
+import {acquireCatalogBatch,catalogBatchKey,planCatalogBatches} from "../src/sabyBulkCatalogAcquisition.js";
+
+const batch={region:"Test region",scope:"all",filterDigest:"a".repeat(64),count:1};
+const proof={region:batch.region,scope:batch.scope,filterDigest:batch.filterDigest,
+  matchedCount:1,selectedCount:1,settled:true,exactFilters:true,allSelected:true};
+function fixture(){
+  const raw={"Название":"Test, OOO","ИНН":"0275009544","КПП":"027501001"};
+  const ws=XLSX.utils.aoa_to_sheet([SABY_BULK_COLUMNS,SABY_BULK_COLUMNS.map(k=>raw[k]??null)]);
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,ws,"Таблица");
+  return XLSX.write(wb,{type:"buffer",bookType:"xlsx"});
+}
+function setup(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-bulk-test-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const calls={exports:0,imports:0};
+  const opts={batch,cycleId:"b".repeat(36),account:"c".repeat(64),ledgerRoot:fs.realpathSync(dir),
+    allowNewExport:true,now:()=>new Date("2026-12-08T10:00:00Z"),
+    registry:{importSource:input=>{calls.imports++;assert.equal(input.rows.length,1);return {id:"source",inserted:1};}},
+    adapter:{select:async()=>{},attest:async()=>({...proof}),exportSelected:async()=>{calls.exports++;return fixture();}}};
+  return {opts,calls};
+}
+test("plans bounded observed batches for pending targets, no inferred coverage",()=>{
+  const a="0275009544",b="1000002634";
+  const result=planCatalogBatches({pendingInns:[a,b],rowBudget:10000,candidates:[
+    {...batch,count:10000,targetInns:[a,b],observed:true},
+    {...batch,filterDigest:"b".repeat(64),count:10,targetInns:[a],observed:true},
+    {...batch,filterDigest:"c".repeat(64),count:5,targetInns:[b],observed:false}]});
+  assert.equal(result.plannedRows,10);
+  assert.equal(result.uncoveredEstimate,1);
+  assert.equal(result.coverageVerified,false);
+  assert.throws(()=>catalogBatchKey({...batch,count:10001}));
+});
+test("exact workbook imports once; a resumed imported batch never orders again",async t=>{
+  const {opts,calls}=setup(t);
+  const a=await acquireCatalogBatch(opts);
+  assert.equal(a.status,"imported");
+  assert.equal((await acquireCatalogBatch(opts)).status,"already_imported");
+  assert.deepEqual(calls,{exports:1,imports:1});
+});
+test("wrong region, count, or uncertain selection cannot send export",async t=>{
+  const {opts,calls}=setup(t);
+  opts.adapter.attest=async()=>({...proof,selectedCount:0});
+  await assert.rejects(acquireCatalogBatch(opts),/SELECTION_UNVERIFIED/);
+  assert.deepEqual(calls,{exports:0,imports:0});
+});
+test("ambiguous Save or download failure is not retried automatically",async t=>{
+  const {opts,calls}=setup(t);
+  opts.adapter.exportSelected=async()=>{calls.exports++;throw Error("unknown outcome");};
+  await assert.rejects(acquireCatalogBatch(opts),/unknown outcome/);
+  assert.equal((await acquireCatalogBatch(opts)).status,"pending_reconciliation");
+  assert.deepEqual(calls,{exports:1,imports:0});
+});
+test("downloaded row count mismatch cannot be imported or redownloaded",async t=>{
+  const {opts,calls}=setup(t);
+  opts.batch={...batch,count:2};
+  opts.adapter.attest=async()=>({...proof,selectedCount:2,matchedCount:2});
+  await assert.rejects(acquireCatalogBatch(opts),/ROW_COUNT_MISMATCH/);
+  await assert.rejects(acquireCatalogBatch(opts),/ROW_COUNT_MISMATCH/);
+  assert.deepEqual(calls,{exports:1,imports:0});
+});
+test("import failure reuses the saved workbook, not a second order",async t=>{
+  const {opts,calls}=setup(t);
+  const original=opts.registry.importSource;
+  opts.registry.importSource=()=>{throw Error("disk");};
+  await assert.rejects(acquireCatalogBatch(opts),/disk/);
+  opts.registry.importSource=original;
+  assert.equal((await acquireCatalogBatch({...opts,allowNewExport:false,adapter:null})).status,"imported");
+  assert.deepEqual(calls,{exports:1,imports:1});
+});
