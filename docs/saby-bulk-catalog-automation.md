@@ -261,3 +261,41 @@ The provider's actual account-wide quota is not established by that
 manual. The conservative 10,000-row cap is kept for memory and
 scope safety; this is not a claim that the account cannot export
 the entire region.
+
+## Live 8 December: admitted 4,292 freight companies, blocked restore
+The 4fbef14 run proved real provider taxonomy selection: query 49.41
+returned "Перевозки грузовые" and "Перевозки, логистика, таможня".
+The exact first category and Ryazan filter returned 4,292 matches.
+The subsequent 01 lookup unnecessarily reset the entire filter and
+failed to reselect the region, as did rollback. The log shows a
+selectable regions-RegionItem__name plus a nonselectable
+breadcrumbs_item with the same region caption. The broad former
+option selector conflated them. No export was sent; the original
+checkpoint and registry are unchanged. The durable restore guard
+remains pending and must be reconciled, not removed manually.
+
+Region selection is now scoped to actual suggestion-popup region
+names, excluding breadcrumbs and child regions with different names.
+Same-region category switching and baseline restoration remove only
+the exact selected category if available, verify the unchanged region,
+and fall back to a checked full reset when needed. The complete
+remembered filter is confirmed after a fresh document before clearing
+the restore guard. Existing strict evidence, account locks and
+selected count gates are unchanged.
+
+The runtime now takes useful observed partitions in descending
+potential-target count order and acquires them immediately while the
+verified filter remains mounted. Optional later lookup failures
+cannot erase the earlier import. There is no second lookup to
+recreate the already observed filter. The planner still respects the
+10,000-row cap and per-sweep batch limit, with no inferred coverage
+or negative fleet evidence. A failed or uncertain export does not
+permit a subsequent order. This changes scheduling preference from
+global estimated density ranking to first useful high-target group.
+
+Chromium fixtures now reproduce the duplicate breadcrumb and
+selectable region markup from the real log, verify category-only
+switching, recover the actual pending-filter scenario, complete a
+native-shaped Excel download and SQLite import, and prove that the
+original filter returns and no duplicate order is sent. The
+provider's live selection/download controls are still unverified.

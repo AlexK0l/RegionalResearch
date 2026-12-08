@@ -113,62 +113,72 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
   const fresh=(o)=>current.some(s=>s.phase==="imported"&&s.region===region&&s.scope===o.scope&&s.filterDigest===o.filterDigest&&
     s.count===o.count&&Number.isFinite(Date.parse(s.observedAt))&&Date.parse(s.observedAt)<=now&&now-Date.parse(s.observedAt)<=policy.freshness*86400000&&
     (!registry.sourceInfo||registry.sourceInfo(s.sourceId)));
-  const candidates=[];
+  // Start with the highest target-count group, and acquire each useful
+  // observed partition while its exact filter is still mounted. Do not
+  // discard a proven batch because a later optional lookup fails.
+  const remaining=new Set(targets.pendingInns);
+  const acquired=new Set();
   const observe=async(category,targetInns)=>{
     abort();
     const o=await provider.observe({region,category});
     summary.observed++;
     if(o.region!==region||o.scope!=="all"||o.observed!==true)throw Error("SABY_CATALOG_AUTO_OBSERVATION");
-    if(o.count>policy.maxRows||o.count>budget){summary.oversize++;return false;}
-    if(o.count<=0)return true;
-    if(fresh(o)){summary.freshSkipped++;return true;}
-    // Keep the exact provider category proved by the real UI. The
-    // original query is only a hint, not a replayable filter identity.
-    candidates.push({...o,category:o.category??category,targetInns});
+    if(o.count>policy.maxRows||o.count>budget){summary.oversize++;return {oversize:true};}
+    if(o.count<=0)return {};
+    if(fresh(o)||acquired.has(o.filterDigest+":"+o.count)){summary.freshSkipped++;return {};}
+    const candidate={...o,category:o.category??category,targetInns};
+    const plan=planCatalogBatches({pendingInns:[...remaining],candidates:[candidate],
+      maxRows:policy.maxRows,rowBudget:budget,maxBatches:1});
+    if(!plan.batches.length)return {};
     emit({stage:"partition_admitted",code:category?.code??null,count:o.count,targets:targetInns.length});
-    return true;
+    return {candidate,batch:plan.batches[0],uncoveredEstimate:plan.uncoveredEstimate};
   };
+  let used=0;
+  async function order(o){
+    if(!o.candidate)return;
+    abort();if(expired())return;
+    if(catalogAccountPending(root,account))return "pending_reconciliation";
+    // prepare checks the exact mounted filter digest and both counts
+    // again. No additional region/category mutation is needed here.
+    const prepared=await provider.prepare({observed:o.candidate,maxRows:policy.maxRows});
+    abort();
+    if(expired()){await provider.reset();return;}
+    const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,maxRows:policy.maxRows,allowNewExport:true});
+    if(result.status==="pending_reconciliation")return "pending_reconciliation";
+    if(result.status==="imported"){
+      summary.ordered++;summary.rows+=result.rows;budget-=result.rows;used++;
+      acquired.add(o.candidate.filterDigest+":"+o.candidate.count);
+      // Scheduling estimate only; actual registry membership is measured
+      // below and original individual work remains independent.
+      for(const inn of o.candidate.targetInns)remaining.delete(inn);
+      summary.uncoveredEstimate=remaining.size;
+    }
+    emit({stage:"batch_complete",status:result.status,rows:result.rows||0});
+    // Clear all selection marks before any subsequent observation.
+    // The durable original baseline remains reserved until final restore.
+    await provider.reset();
+  }
   if(expired())return finish("time_budget_used");
-  if(!await observe(null,targets.pendingInns)){
+  const whole=await observe(null,targets.pendingInns);
+  if(!whole.oversize){if(await order(whole)==="pending_reconciliation")return finish("pending_reconciliation");}
+  else{
     for(const g of targets.groups){
-      abort();
-      // Reserve time for preparing and actually ordering a batch once
-      // an admissible candidate exists. Do not spend the entire budget
-      // ranking optional categories.
-      if(expired()||candidates.length&&performance.now()-started>=(policy.maxElapsedMs??180000)-45000)break;
-      try{await observe(g.category,g.targetInns);}
+      abort();if(expired()||used>=slots||budget<=0||!remaining.size)break;
+      if(!g.targetInns.some(inn=>remaining.has(inn)))continue;
+      let observed;
+      try{observed=await observe(g.category,g.targetInns);}
       catch(e){
         if(signal?.aborted||isMemoryPause(e))throw e;
         summary.partitionFailures++;
         emit({stage:"partition_unavailable",query_code:g.category.code,
           code:String(e?.message||"").startsWith("SABY_")?e.message:"PARTITION_FAILED"});
-        // An ambiguous filter cannot seed the next one until the provider
-        // has independently restored the original baseline.
         await provider.reset();
+        continue;
       }
+      // Never catch an uncertain export and proceed to a different
+      // order. The account-wide reservation must retain control.
+      if(await order(observed)==="pending_reconciliation")return finish("pending_reconciliation");
     }
-  }
-  const plan=planCatalogBatches({pendingInns:targets.pendingInns,candidates,maxRows:policy.maxRows,rowBudget:budget,maxBatches:slots});
-  summary.uncoveredEstimate=plan.uncoveredEstimate;
-  for(const b of plan.batches){
-    abort();if(expired())return finish("time_budget_used");
-    if(catalogAccountPending(root,account))return finish("pending_reconciliation");
-    const prior=candidates.find(c=>c.filterDigest===b.filterDigest&&c.count===b.count);
-    if(!prior)throw Error("SABY_CATALOG_AUTO_PLAN");
-    // The selected count and actual chips must still match the earlier
-    // observation. A changing catalog is deferred, not silently widened.
-    const live=await provider.observe({region,category:prior.category});
-    if(live.count!==b.count||live.filterDigest!==b.filterDigest){emit({stage:"partition_changed"});continue;}
-    const prepared=await provider.prepare({observed:live,maxRows:policy.maxRows});
-    abort();
-    if(expired()){await provider.reset();return finish("time_budget_used");}
-    const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,maxRows:policy.maxRows,allowNewExport:true});
-    if(result.status==="pending_reconciliation")return finish(result.status);
-    if(result.status==="imported"){summary.ordered++;summary.rows+=result.rows;budget-=result.rows;}
-    emit({stage:"batch_complete",status:result.status,rows:result.rows||0});
-    // Selection is cleared by restoring the known baseline before any
-    // further filtering or any ordinary individual card searches.
-    await provider.reset();
   }
   // Real registry membership, not guessed target/category membership.
   for(const e of entries){

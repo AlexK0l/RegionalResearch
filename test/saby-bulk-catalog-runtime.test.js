@@ -128,3 +128,27 @@ test("provider exception classification preserves exact safe errors without DOM,
   assert.equal(catalogErrorCode(Error("Execution context was destroyed, most likely because of a navigation"),"BASELINE"),"SABY_CATALOG_REMOUNT_BASELINE");
   assert.equal(catalogErrorCode(Error("sensitive exception text"),"OBSERVE_FILTER"),"SABY_CATALOG_FAILED_OBSERVE_FILTER");
 });
+
+
+test("a proven partition is acquired before optional category failures, with no second observation of it",async t=>{
+ const {opts,calls}=fixture(t),trace=[];
+ opts.policy.maxBatches=3;
+ const origObserve=opts.provider.observe,origPrepare=opts.provider.prepare;
+ opts.provider.observe=async spec=>{
+   trace.push(spec.category?.code||"region");
+   if(spec.category?.code==="49.41")throw Error("SABY_CATALOG_UI_CATEGORY_OPTION");
+   return origObserve(spec);
+ };
+ opts.provider.prepare=async input=>{
+   trace.push("prepare");assert.equal(input.observed.category.code,"02");
+   assert.deepEqual(trace,["region","02","prepare"]);
+   return origPrepare(input);
+ };
+ const result=await runCatalogAcquisitionCycle(opts);
+ assert.equal(result.ordered,1);
+ assert.equal(result.rows,2);
+ assert.equal(result.partitionFailures,1);
+ assert.deepEqual(trace,["region","02","prepare","49.41"]);
+ assert.equal(calls.export,1);
+ assert.equal(opts.registry.summary().companies,2);
+});

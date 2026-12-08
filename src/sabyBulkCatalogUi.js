@@ -347,22 +347,25 @@ async function closePanel(f){
   need(close,"PANEL_CLOSE");await close.click({timeout:5000});
   need(await poll(async()=>await f.popup.count()===0||!(await f.popup.isVisible()),5000),"PANEL_CLOSE_UNCONFIRMED");
 }
-async function findOption(surface,predicate){
-  // Use provider-rendered options; ordinary row text is not a selector.
-  const source=vis(surface.locator('[role="option"],[data-qa="regions-RegionItem__name"],[class*="controls-Suggest"] [class*="controls-ListView__item"],[class*="controls-Suggest"] [data-qa*="item"]'));
-  const found=await source.evaluateAll((elements)=>elements.map(e=>(e.innerText||"").replace(/\s+/gu," ").trim()));
-  const matches=[];
-  for(let i=0;i<found.length;i++)if(predicate(found[i])){
-    const l=source.nth(i);
-    // A selected chip must not be re-used as a suggestion option.
-    if(await l.evaluate(e=>!e.closest('[data-qa="SelectedCollection__item"]')))matches.push(i);
-  }
-  if(matches.length===1)return source.nth(matches[0]);
-  if(matches.length>1){
-    const roots=await source.evaluateAll((elements,ids)=>ids.filter(i=>!ids.some(j=>j!==i&&elements[j].contains(elements[i]))),matches);
-    if(roots.length===1)return source.nth(roots[0]);
-  }
-  return null;
+// Real region lookup contains both a selectable region and a breadcrumb
+// with identical text. A breadcrumb is not a second selectable region.
+// Inspect the exact region-name nodes in the current suggestion popup.
+async function regionOption(f,labels){
+  const popups=vis(f.s.locator('[data-qa="controls-suggestPopup"]'));
+  const count=await popups.count();
+  if(count>1)return null;
+  const source=count===1?
+    vis(popups.locator('[data-qa="regions-RegionItem__name"]')):
+    vis(f.popup.getByRole("option"));
+  const matches=await source.evaluateAll((elements,allowed)=>elements.map((e,index)=>{
+    const text=String(e.innerText||"").replace(/\s+/gu," ").trim();
+    return allowed.includes(text)&&!e.closest('[data-qa="breadcrumbs_view"],[data-qa="breadcrumbs_item"],[data-qa="SelectedCollection__item"],.controls-Grid__row-cell__content_colspaned')?index:-1;
+  }).filter(i=>i>=0),labels);
+  if(matches.length!==1)return null;
+  return source.nth(matches[0]);
+}
+function regionQueries(labels){
+  return [...new Set(labels.flatMap(x=>[x,...(/ обл\.?$/u.test(x)?[x.replace(/ обл\.?$/u," область")]:[])]))].slice(0,3);
 }
 async function selectRegion(f,labels){
   const existing=await selectedLabel(f.region);
@@ -370,11 +373,23 @@ async function selectRegion(f,labels){
   need(existing==="","REGION_NOT_EMPTY");
   const input=await unique(vis(f.region.locator('input[type="text"]')));
   need(input,"REGION_INPUT");
-  await input.fill(labels[0]);
-  const option=await poll(()=>findOption(f.s,x=>labels.includes(x)),10000);
-  need(option,"REGION_OPTION");await option.click({timeout:5000});
-  const chip=await poll(async()=>{const v=await selectedLabel(f.region);return labels.includes(v)?v:null;},10000);
-  need(chip,"REGION_NOT_APPLIED");return chip;
+  for(const query of regionQueries(labels)){
+    await input.fill(query);
+    const option=await poll(async()=>{
+      if(norm(await input.inputValue())!==query)return null;
+      const a=await regionOption(f,labels);
+      if(!a)return null;
+      const caption=norm(await a.innerText());
+      await sleep(350);
+      const b=await regionOption(f,labels);
+      return b&&norm(await input.inputValue())===query&&norm(await b.innerText())===caption?b:null;
+    },4500);
+    if(!option)continue;
+    await action("REGION_CHOICE",()=>option.click({timeout:5000}));
+    const chip=await poll(async()=>{const v=await selectedLabel(f.region);return labels.includes(v)?v:null;},8000);
+    need(chip,"REGION_NOT_APPLIED");return chip;
+  }
+  throw Error("SABY_CATALOG_UI_REGION_OPTION");
 }
 // The authenticated 8 Dec log shows this exact floating Wasaby
 // suggestion box. It is mounted outside the filter panel. Read its
@@ -460,6 +475,30 @@ async function resetPanel(p){
   need(await selectedLabel(f.region)===""&&await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))==="","RESET_UNCONFIRMED");
   return f;
 }
+// Only remove the existing category when the region and all existing
+// visible filters are independently accounted for. A full reset is
+// the fallback for a different region or an unfamiliar filter state.
+async function configureRegionPanel(p,initial,labels){
+  let f=await openPanel(p);
+  const container=f.popup.locator(".contractor-ActivitiesChooseLookup");
+  const region=await selectedLabel(f.region),category=await selectedLabel(container);
+  const expected=[region,category].filter(Boolean).map(norm).sort();
+  const targetRegion=region!==null&&(region?labels.includes(region):labels.length===0);
+  const known=category!==null&&targetRegion&&JSON.stringify(initial.chips.map(norm).sort())===JSON.stringify(expected);
+  if(known&&category==="")return f;
+  if(known&&category){
+    const remove=await unique(vis(container.locator('[data-qa="SelectedCollection__item"] [data-qa="SelectedCollection__item__cross"]')));
+    if(remove){
+      await action("CLEAR_CATEGORY",()=>remove.click({timeout:5000}));
+      const cleared=await poll(async()=>await selectedLabel(container)===""&&await selectedLabel(f.region)===region,7000);
+      need(cleared,"CATEGORY_CLEAR_UNCONFIRMED");
+      return f;
+    }
+  }
+  f=await resetPanel(p);
+  if(labels.length)await action("SELECT_REGION",()=>selectRegion(f,labels));
+  return f;
+}
 // Capture only states that the adapter can restore with exact controls.
 // An unrelated saved search is left alone, rather than overwritten.
 export async function captureCatalogBaseline(p,{emit=null}={}){
@@ -484,8 +523,7 @@ export async function restoreCatalogBaseline(p,baseline){
   const current=await stable(p,ready);
   need(current,"RESTORE_CATALOG_NOT_READY");
   if(!same(current)){
-    const f=await resetPanel(p);
-    if(baseline.region)await selectRegion(f,[baseline.region]);
+    const f=await configureRegionPanel(p,current,baseline.region?[baseline.region]:[]);
     await f.find.click({timeout:5000});
     need(await stable(p,same),"RESTORE_UNCONFIRMED");
     await openCatalogDocument(p,{reload:true});
@@ -502,12 +540,7 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
   let selected=initial;
   let provenCategory=category;
   if(!filterMatches(initial,labels,category)){
-    let f=await openPanel(p);
-    const existingRegion=await selectedLabel(f.region);
-    const existingCategory=await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"));
-    const regionOnly=initial.chips.length===1&&labels.includes(initial.chips[0])&&existingRegion===initial.chips[0]&&existingCategory==="";
-    if(!regionOnly)f=await resetPanel(p);
-    await action("SELECT_REGION",()=>selectRegion(f,labels));
+    const f=await configureRegionPanel(p,initial,labels);
     if(category){
       provenCategory=await action("SELECT_CATEGORY",()=>selectCategory(f,category,emit));
     }

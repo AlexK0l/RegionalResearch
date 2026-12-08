@@ -119,24 +119,30 @@ function persistentCatalog(bytes){
     '<button data-qa="toggleOperationsPanel" title="Отметить">Отметить</button>'+
     '<div id="filter" data-name="controls-FilterPanelPopup" class="contractor-FilterCompany__PanelExt" hidden>'+
     '<div class="contractor-FilterAllPanel__Region-margin"><div id="regionChip"></div><input id="regionInput" type="text"></div>'+
-    '<div class="contractor-ActivitiesChooseLookup"><input type="text"></div><div role="option" id="regionOption" hidden></div>'+
+    '<div class="contractor-ActivitiesChooseLookup"><div id="persistentCategoryChip"></div><input id="persistentCategoryInput" type="text"></div>'+
     '<span data-qa="FilterPanel__filterButton" title="Найти"><span>Найти</span></span>'+
     '<span data-qa="FilterPanel__resetButton" title="Сбросить">Сбросить</span>'+
     '<button data-qa="controls-stack-Button__close" title="Закрыть">Закрыть</button></div>'+
+    '<div data-qa="controls-suggestPopup" id="regionPopup" hidden><div class="controls-Suggest_list">'+
+    '<div data-qa="cell" class="controls-GridReact__cell"><span data-qa="regions-RegionItem__name" id="regionOption"></span></div>'+
+    '<div data-qa="cell" class="controls-Grid__row-cell__content_colspaned"><div data-qa="breadcrumbs_view"><div data-qa="breadcrumbs_item" id="regionBreadcrumb"></div></div></div>'+
+    '<div data-qa="cell"><span data-qa="regions-RegionItem__name" id="regionChild"></span></div></div></div>'+
+    '<div data-qa="controls-suggestPopup" id="persistentCategoryPopup" hidden><div class="contractor-ActivitiesChooseLookup__suggestBox"><div data-qa="item" id="persistentCategoryOption"></div></div></div>'+
     '<div id="operations" hidden><span title="Отметить все" id="all"><span>Отметить все</span></span><span title="Выгрузить" id="export" hidden>Выгрузить</span></div>'+
     '<div id="menu" hidden><span title="Excel" id="excel">Excel</span></div>'+
     '<script>'+
     'const $=id=>document.getElementById(id);const ry="Рязанская обл",tu="Тульская обл";'+
-    'const saved=()=>localStorage.getItem("region")||ry;let chosen=saved();'+
+    'const saved=()=>localStorage.getItem("region")||ry,savedCategory=()=>localStorage.getItem("category")||"";let chosen=saved(),activity=savedCategory();'+
     'const chip=(label,qa)=>{const e=document.createElement("div");e.setAttribute("data-qa",qa);e.textContent=label;return e;};'+
-    'const render=()=>{$("chips").replaceChildren(chip(saved(),"FilterView__block"));$("found").textContent=saved()===tu?"Найдено 2":"Найдено 77 160";};render();'+
-    'const panel=()=>{$("regionChip").replaceChildren();if(chosen)$("regionChip").appendChild(chip(chosen,"SelectedCollection__item"));$("regionInput").value="";$("regionOption").hidden=true;};'+
-    'document.querySelector(\'[data-qa="FilterView__icon"]\').onclick=()=>{chosen=saved();panel();$("filter").hidden=false;};'+
+    'const render=()=>{$("chips").replaceChildren(chip(saved(),"FilterView__block"));if(savedCategory())$("chips").appendChild(chip(savedCategory(),"FilterView__block"));$("found").textContent=saved()===tu||savedCategory()?"Найдено 2":"Найдено 77 160";};render();'+
+    'const panel=()=>{$("regionChip").replaceChildren();if(chosen)$("regionChip").appendChild(chip(chosen,"SelectedCollection__item"));$("regionInput").value="";$("regionPopup").hidden=true;$("persistentCategoryChip").replaceChildren();if(activity){const e=chip(activity,"SelectedCollection__item"),x=chip("","SelectedCollection__item__cross");x.style.width="15px";x.style.height="15px";x.onclick=()=>{activity="";panel();localStorage.setItem("categoryClears",String(Number(localStorage.getItem("categoryClears")||0)+1));};e.appendChild(x);$("persistentCategoryChip").appendChild(e);}$("persistentCategoryInput").value="";$("persistentCategoryPopup").hidden=true;};'+
+    'document.querySelector(\'[data-qa="FilterView__icon"]\').onclick=()=>{chosen=saved();activity=savedCategory();panel();$("filter").hidden=false;};'+
     'document.querySelector(\'[data-qa="controls-stack-Button__close"]\').onclick=()=>$("filter").hidden=true;'+
-    'document.querySelector(\'[data-qa="FilterPanel__resetButton"]\').onclick=()=>{chosen="";panel();};'+
-    '$("regionInput").oninput=()=>{const v=$("regionInput").value;$("regionOption").textContent=v.startsWith("Тульская")?tu:ry;$("regionOption").hidden=!v;};'+
-    '$("regionOption").onclick=()=>{chosen=$("regionOption").textContent;panel();};'+
-    'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{localStorage.setItem("region",chosen);localStorage.setItem("finds",String(Number(localStorage.getItem("finds")||0)+1));$("filter").hidden=true;render();};'+
+    'document.querySelector(\'[data-qa="FilterPanel__resetButton"]\').onclick=()=>{chosen="";activity="";panel();localStorage.setItem("resets",String(Number(localStorage.getItem("resets")||0)+1));};'+
+    '$("regionInput").oninput=()=>{const v=$("regionInput").value,name=v.startsWith("Тульская")?tu:ry;$("regionOption").textContent=name;$("regionBreadcrumb").textContent=name;$("regionChild").textContent=name==="Тульская обл"?"Тула":"Рязань";$("regionPopup").hidden=!v;};'+
+    '$("regionOption").onclick=()=>{chosen=$("regionOption").textContent;panel();};$("regionBreadcrumb").onclick=()=>{throw Error("breadcrumb must not be selected");};$("regionChild").onclick=()=>{throw Error("child region must not be selected");};'+
+    '$("persistentCategoryInput").oninput=()=>{const v=$("persistentCategoryInput").value;$("persistentCategoryOption").textContent=v==="49.41"?"Перевозки грузовые":"Сельское хозяйство";$("persistentCategoryPopup").hidden=!v;};$("persistentCategoryOption").onclick=()=>{activity=$("persistentCategoryOption").textContent;panel();};'+
+    'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{localStorage.setItem("region",chosen);localStorage.setItem("category",activity);localStorage.setItem("finds",String(Number(localStorage.getItem("finds")||0)+1));$("filter").hidden=true;render();};'+
     'document.querySelector(\'[data-qa="toggleOperationsPanel"]\').onclick=()=>$("operations").hidden=false;'+
     '$("all").onclick=()=>{$("selected").textContent="Отмечено 2";$("export").hidden=false;};'+
     '$("export").onclick=()=>$("menu").hidden=false;'+
@@ -217,4 +223,54 @@ for(const shortQuery of [false,true])test("browser: real-shaped floating activit
   assert.equal(result.status,"imported");
   assert.equal(imports,1);
   assert.deepEqual(await page.evaluate(()=>actions),{find:1,select:1,export:1,excel:1});
+});
+
+
+test("browser: same-region categories keep the region and a killed filtered catalog restores before full acquisition",{skip:!enabled,timeout:120000},async t=>{
+  const {acquireSabyRegionalCatalog,catalogRestorePending}=await import("../src/sabyBulkCatalogRuntime.js");
+  const {openSabyCompanyRegistry,sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
+  const {reserveCatalogRestore}=await import("../src/sabyBulkCatalogAcquisition.js");
+  const {restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-catalog-live-region-")),root=fs.realpathSync(dir);
+  t.after(async()=>{try{await browser.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
+  const context=await browser.newContext({acceptDownloads:true});
+  const bytes=workbook();
+  await context.route("**/*",route=>route.request().url()===CATALOG?
+    route.fulfill({contentType:"text/html; charset=utf-8",body:persistentCatalog(bytes)}):route.abort());
+  const page=await context.newPage();await openCatalogDocument(page);
+  const baseline={region:regionLabel,chips:[regionLabel]};
+  const a=await observeRegionalCatalogFilter(page,{region,category:{code:"49.41"}});
+  assert.equal(a.count,2);assert.ok(a.chips.includes("Перевозки грузовые"));
+  const b=await observeRegionalCatalogFilter(page,{region,category:{code:"01"}});
+  assert.equal(b.count,2);assert.ok(b.chips.includes("Сельское хозяйство"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("resets")),null);
+  await restoreCatalogBaseline(page,baseline);
+  assert.deepEqual(await page.locator('[data-qa="FilterView__block"]').allInnerTexts(),[regionLabel]);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("categoryClears")),"2");
+  const env={SABY_LOGIN:"fixture",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
+    SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MIN_TARGETS:"1",SABY_CATALOG_AUTO_MAX_BATCHES:"1",
+    SABY_COMPANY_REGISTRY_PATH:path.join(root,"registry.sqlite"),SABY_CATALOG_AUTO_STATE_DIR:path.join(root,"ledger"),
+    SABY_STAGE12_EXPORT_STATE_DIR:path.join(root,"receipts")};
+  fs.mkdirSync(env.SABY_CATALOG_AUTO_STATE_DIR);
+  reserveCatalogRestore(env.SABY_CATALOG_AUTO_STATE_DIR,sabyRegistryAccount(env.SABY_LOGIN),baseline);
+  // Reproduce the actual failure: the remembered account filter has
+  // one region and one category, and the previous restore was pending.
+  await page.evaluate(()=>localStorage.setItem("category","Перевозки грузовые"));
+  await openCatalogDocument(page,{reload:true});
+  const entries=[
+    {row:{"Организация":"Fixture A","ИНН":"0275009544","КПП":"027501001","Основание":"Грузоперевозки"}},
+    {row:{"Организация":"Fixture B","ИНН":"1000002634","КПП":"100001001","Основание":"Грузоперевозки"}}
+  ];
+  const events=[];
+  const result=await acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries,emit:x=>events.push(x)});
+  assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(result.ordered,1);assert.equal(result.rows,2);
+  assert.equal(catalogRestorePending(env),false);
+  assert.ok(events.some(e=>e.stage==="restored_previous_catalog"));
+  assert.equal(events.filter(e=>e.stage==="partition_admitted").length,1);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
+  assert.deepEqual(await page.locator('[data-qa="FilterView__block"]').allInnerTexts(),[regionLabel]);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("resets")),null);
+  const registry=openSabyCompanyRegistry({filename:env.SABY_COMPANY_REGISTRY_PATH,account:sabyRegistryAccount(env.SABY_LOGIN),readOnly:true});
+  try{assert.equal(registry.summary().companies,2);}finally{registry.close();}
 });
