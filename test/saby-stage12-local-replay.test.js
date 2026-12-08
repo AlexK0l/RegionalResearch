@@ -12,6 +12,9 @@ import {runSabyContactFirst} from "../src/sabyContactFirst.js";
 import {applySabyEnrichment} from "../src/sabyEnrichment.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount} from "../src/sabyCompanyRegistry.js";
 import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
+import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "../src/sabyCompanyRegistryReplay.js";
+import {normalizeSabyBulkRow,SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
+import {sabyRegistryDigest} from "../src/sabyCompanyRegistry.js";
 import {planSabyLocalReceiptImport,sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "../src/sabyStage12LocalReplay.js";
 const owner=(i=0)=>({inn:i?"7702070139":"7707083893",name:i?"ООО Бета":"ООО Альфа",kpp:i?"770201001":"770101001",
   source_url:"https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-00000000000"+(i+1),
@@ -130,4 +133,73 @@ test("permanent registry seeds exact parsed receipts without a browser or receip
     await assert.rejects(bootstrapSabyRegistryReceipts({registry,directory,login:"test"}),/OBSERVATION_HASH/);
     assert.equal(registry.summary().companies,2);
   }finally{registry.close();}
+}));
+
+
+test("prior research receipt is reused without a new card visit or Save; unknown models retained",async()=>withStore(async({s,directory,sweepId})=>{
+  const c=await parsed(s);await s.close();
+  const file=path.join(directory,"registry.sqlite"),registry=openSabyCompanyRegistry({filename:file,account:sabyRegistryAccount("test")});
+  try{await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});}finally{registry.close();}
+  const env={SABY_LOGIN:"test",SABY_PASSWORD:"test",SABY_STAGE12_ENABLED:"true",
+    SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_XLSX_PROFILE_MODE:"existing",
+    SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_PATH:file,
+    SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS:"30"};
+  const result={direct_buyers:[row(c.ticket.owner)],intermediaries:[],leasing:[],statistics:[]},checkpoints=[];
+  const oldLedger=await fs.readFile(path.join(directory,sabyRegistryAccount("test"),"sweep-"+sweepId,"ledger.json"));
+  const out=await runSabyContactFirst({result,env,
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:true,close:async()=>{},
+      collectWindow:()=>assert.fail("no browser company visit or new Save")}),
+    persistCheckpoint:async(phase,p)=>checkpoints.push(structuredClone(p))});
+  const final=result.direct_buyers[0].__evidence.saby;
+  assert.equal(out.stats.xlsxRegistryReceiptImports,1);
+  assert.equal(out.stats.totalAttempts,0);
+  assert.equal(out.stats.fullSweepCompleted,true);
+  assert.equal(final.workbook_fleet.count,2);assert.equal(final.workbook_fleet.model_rows,1);
+  assert.equal(final.verified_at,c.ticket.updated_at);
+  assert.equal(final.workbook_import.registry_reuse.origin_sweep_id,sweepId);
+  assert.equal(final.workbook_import.registry_reuse.ticket_id,c.ticket.id);
+  assert.equal(final.workbook_fleet.owner_verified_at,c.ticket.owner.verified_at);
+  assert.ok(checkpoints.some(p=>p.saby_pass_state.xlsx_registry_receipt_imports===1&&p.saby_pass_state.attempted.length===0));
+  assert.deepEqual(await fs.readFile(path.join(directory,sabyRegistryAccount("test"),"sweep-"+sweepId,"ledger.json")),oldLedger);
+  assert.equal(sabyRegistryReceiptMaxAgeDays({...env,SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"retry"}),0);
+  assert.equal(sabyRegistryReceiptMaxAgeDays({...env,SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS:"91"}),0);
+}));
+
+test("historical receipt requires bounded age, exact native source, owner and global phone claims",async()=>withStore(async({s,directory,sweepId})=>{
+  const c=await parsed(s);await s.close();
+  const file=path.join(directory,"registry.sqlite"),account=sabyRegistryAccount("test");
+  const registry=openSabyCompanyRegistry({filename:file,account});
+  try{
+    await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});
+    const other=owner(1),raw=Object.fromEntries(SABY_BULK_COLUMNS.map(k=>[k,null]));
+    Object.assign(raw,{"Название":other.name,"ИНН":other.inn,"КПП":other.kpp,"Телефоны":"+74951234567"});
+    const bulk=normalizeSabyBulkRow(raw,{fleetFiltered:true});
+    registry.importSource({kind:"bulk",scope:"fleet_any",sourceRef:"fixture",digest:sabyRegistryDigest(JSON.stringify(raw)),rows:[bulk]});
+  }finally{registry.close();}
+  const env={SABY_LOGIN:"test",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_PATH:file,
+    SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS:"30"};
+  const nextId=randomUUID(),target=row(c.ticket.owner),entry={row:target,transport:true};
+  const reader=createSabyRegistryReceiptReplay({env,sweepId:nextId});
+  try{
+    const p=await reader.plan(entry,{trucks:true});
+    assert.equal(p.disposition,"replay");
+    assert.deepEqual(p.record.contacts.phones,[]);
+    assert.deepEqual(p.claimsRecord.contacts.phones,["74951234567"]);
+    assert.equal(p.record.workbook_fleet.count,2);
+    assert.equal(target.__evidence.saby,undefined);
+    assert.equal((await reader.plan({row:row(owner(1)),transport:true},{trucks:true})).disposition,"no_receipt");
+    assert.equal((await reader.plan({row:{...target,"КПП":"999999999"},transport:true},{trucks:true})).disposition,"owner_conflict");
+  }finally{reader.close();}
+  const old=createSabyRegistryReceiptReplay({env,sweepId:nextId,now:Date.parse(c.ticket.updated_at)+31*86400000});
+  try{assert.equal((await old.plan(entry,{trucks:true})).disposition,"no_receipt");}finally{old.close();}
+  const current=createSabyRegistryReceiptReplay({env,sweepId});
+  try{assert.equal((await current.plan(entry,{trucks:true})).disposition,"no_receipt");}finally{current.close();}
+  const filename=path.join(directory,account,"sweep-"+sweepId,"observation-"+c.ticket.id+".json");
+  const x=JSON.parse(await fs.readFile(filename,"utf8"));x.observation.contacts.phones.push("74959999999");
+  await fs.writeFile(filename,JSON.stringify(x));
+  const corrupt=createSabyRegistryReceiptReplay({env,sweepId:nextId});
+  try{assert.equal((await corrupt.plan(entry,{trucks:true})).disposition,"historical_unavailable");}finally{corrupt.close();}
 }));

@@ -178,7 +178,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         db.exec("COMMIT");return {id,inserted:rows.length,already_imported:false};
       }catch(e){db.exec("ROLLBACK");throw e;}
     };
-    const lookup=db.prepare("WITH selected AS (SELECT o.payload_hash,s.id,s.kind,s.scope,s.region,s.observed_at,s.imported_at,"+
+    const lookup=db.prepare("WITH selected AS (SELECT o.payload_hash,s.id,s.kind,s.scope,s.region,s.source_ref,s.observed_at,s.imported_at,"+
       "row_number() OVER (PARTITION BY o.payload_hash ORDER BY s.observed_at DESC,s.imported_at DESC,s.id) AS rn "+
       "FROM observations o JOIN sources s ON s.id=o.source_id WHERE o.inn=? AND s.account=?) "+
       "SELECT s.*,p.projection AS body FROM selected s JOIN payloads p ON p.hash=s.payload_hash WHERE s.rn=1 "+
@@ -201,7 +201,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       const old=row.__evidence?.saby,h=row.__evidence?.saby_navigation_hint;
       const kp=unique([label(row["КПП"]),old?.inn===inn?label(old.kpp):"",h?.inn===inn?label(h.kpp):""].filter(Boolean));
       if(kp.length>1)return {status:"review",reason:"target_kpp_conflict"};
-      const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,payload_hash:x.payload_hash,kind:x.kind,scope:x.scope,region:x.region,observed_at:x.observed_at}}));
+      const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,payload_hash:x.payload_hash,kind:x.kind,scope:x.scope,region:x.region,source_ref:x.source_ref,observed_at:x.observed_at}}));
       const candidates=kp.length?all.filter(x=>x.kpp===kp[0]):all;
       if(!candidates.length||unique(candidates.map(x=>x.kpp)).length!==1||
         candidates.some(x=>!sameRegisteredName(name,x.name)))

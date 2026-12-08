@@ -13,6 +13,7 @@ import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStag
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
+import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -196,6 +197,7 @@ export async function runSabyContactFirst({
     if(passState?.xlsx_native_navigation?.checked===true)state.xlsx_native_navigation=structuredClone(passState.xlsx_native_navigation);
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
     state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
+    state.xlsx_registry_receipt_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_registry_receipt_imports)||0));
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
@@ -345,7 +347,8 @@ export async function runSabyContactFirst({
         ...(state.xlsx_pipeline_id?{xlsxPipeline:useExcel,xlsxPhoneRetractions:state.xlsx_phone_retractions,
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
-          xlsxLocalImports:state.xlsx_local_imports,xlsxNativeNavigation:state.xlsx_native_navigation??null,
+          xlsxLocalImports:state.xlsx_local_imports,xlsxRegistryReceiptImports:state.xlsx_registry_receipt_imports,
+          xlsxNativeNavigation:state.xlsx_native_navigation??null,
           xlsxOwnerDeferred:ownerDeferredPause,xlsxAcceptanceLimited:acceptanceLimited,
           xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
@@ -427,6 +430,44 @@ export async function runSabyContactFirst({
   // Save before waiting for RAM so a competing Saby job can yield safely.
   await save();
   await replayLocalReceipts();
+  // Reuse earlier research reports before opening Chromium. This is a
+  // separate opt-in from navigation and is disabled in the pinned
+  // acceptance run. Same-sweep receipt recovery always has priority.
+  if(registryEnabled&&localReplay&&sabyRegistryReceiptMaxAgeDays(env)&&state.phase_index<PHASES.length){
+    const began=performance.now(),summary={checked:0,applied:0,no_receipt:0,not_needed:0,
+      owner_conflict:0,history_conflict:0,receipt_conflict:0,historical_unavailable:0};
+    let reader;
+    try{reader=createSabyRegistryReceiptReplay({env,sweepId:state.xlsx_pipeline_id,phoneOwners:ownerMap});}
+    catch{summary.historical_unavailable++;}
+    if(reader){
+      try{
+        for(const entry of planned){
+          abort();
+          if(ceased.has(entry)||!any(gaps.get(entry)))continue;
+          summary.checked++;
+          const p=await reader.plan(entry,gaps.get(entry));
+          if(p.disposition!=="replay"){summary[p.disposition]++;continue;}
+          const beforePhones=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
+          // Register original claims, while applying only the globally
+          // undisputed missing fields. Existing regional retractions
+          // remain in force across all later live visits.
+          phoneClaims.observe(entry.row,p.claimsRecord);
+          const applied=applySabyEnrichment(entry.row,p.record,{phoneOwners:ownerMap,transport:entry.transport});
+          if(applied.status!=="ok")throw Error("SABY_REGISTRY_RECEIPT_APPLICATION");
+          refreshClaims(phoneClaims.reconcile(entry.row,beforePhones));
+          gaps.set(entry,workGaps(entry));
+          for(const [stat,flag] of [["phonesAdded","phoneAdded"],["emailsAdded","emailAdded"],
+            ["transportsAdded","transportAdded"],["revenuesAdded","revenueAdded"],["employeesAdded","employeesAdded"]])
+            if(applied[flag])state.stats[stat]++;
+          summary.applied++;state.xlsx_registry_receipt_imports++;
+          if(summary.applied%8===0){await save();reclaim();}
+        }
+        if(summary.applied%8!==0)await save();
+      }finally{reader.close();}
+    }
+    console.info("[SABY_COMPANY_REGISTRY_RECEIPT_REPLAY] "+JSON.stringify({...summary,
+      elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
+  }
   // A cooperative memory pause can occur while persisting the exact
   // first-pass boundary. The resumed acceptance must return that
   // already-completed boundary, not open another browser or start retry.

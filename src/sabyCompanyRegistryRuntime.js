@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {openSabyCompanyRegistry,sabyRegistryPath,sabyRegistryAccount,sabyRegistryDigest,
   applySabyRegistryNavigation,projectSabyRegistryCheckpointRow} from "./sabyCompanyRegistry.js";
-function config(env){
+export function sabyRegistryRuntimeConfig(env){
   if(String(env.SABY_COMPANY_REGISTRY_ENABLED??"false").toLowerCase()!=="true")return null;
   const filename=sabyRegistryPath(env),checkpoint=path.resolve(env.CHECKPOINT_DB_PATH||
     (env.RENDER?"/tmp/regionalresearch/checkpoints.sqlite":"data/checkpoints.sqlite"));
@@ -13,7 +13,7 @@ function config(env){
   return {filename,account:sabyRegistryAccount(env.SABY_LOGIN)};
 }
 export function lookupSabyRegistryNavigation(env,entries){
-  const cfg=config(env);
+  const cfg=sabyRegistryRuntimeConfig(env);
   if(!cfg)return null;
   if(!fs.existsSync(cfg.filename))return {checked:entries.length,applied:0,conflicts:0,status:"not_initialized"};
   const registry=openSabyCompanyRegistry({...cfg,readOnly:true});
@@ -21,7 +21,7 @@ export function lookupSabyRegistryNavigation(env,entries){
   finally{registry.close();}
 }
 export function saveSabyRegistryRow(env,row,{sweepId,region=""}={}){
-  const cfg=config(env);if(!cfg)return null;
+  const cfg=sabyRegistryRuntimeConfig(env);if(!cfg)return null;
   const projected=projectSabyRegistryCheckpointRow(row);if(!projected)return null;
   const registry=openSabyCompanyRegistry(cfg);
   try{

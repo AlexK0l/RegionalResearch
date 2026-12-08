@@ -96,3 +96,24 @@ allocated, reserving 512 MiB plus a conservative estimate for this
 transaction. Previously imported sources stay valid on a later failure.
 The coverage audit checks regional visible phones AND trusted Saby
 phone claims, in addition to account-wide registry claims.
+
+## Cross-research original receipt replay
+
+An additional opt-in, SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS (integer
+1..90, disabled by default), permits a new research row with an unresolved
+fleet gap and no existing Saby record to reuse a recent positive automated
+workbook. A 30-day window is a proposed conservative operational setting,
+not a provider guarantee of current vehicle ownership. The original owner
+verification timestamp and original file hash stay unchanged. Both the
+registry's indexed source and the actual native ledger/immutable parsed
+observation must agree. Distinct eligible file hashes, incompatible
+owners, age expiration, missing local files or integrity failures retain
+the ordinary live workflow. Bulk membership alone never closes fleet.
+Missing fields are filled only from the actual original validated report;
+registry-wide phone conflicts are excluded from accepted evidence. Existing
+regional claim reconciliation can still retract newly applied numbers if
+a later conflicting claim appears. No attempt is charged or new Save sent.
+Same-sweep replay remains first; pinned owner acceptance passes exclude
+this new behavior. The caller still uses the normal account recovery guard
+before starting any new exports. This optimization requires explicit
+runtime enablement and has not been measured on the production VPS.
