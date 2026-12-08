@@ -51,3 +51,27 @@ reservation now prevents a changed batch or new research ID from
 reissuing an uncertain catalog export. Only the exact validated workbook
 can clear it; an unresolved reservation remains a hard stop for new
 bulk orders, without blocking ordinary verified card collection.
+
+## Live observation and bounded native acquisition pilot, 8 December
+The previous live probe exited 0 in 39.609 s: region chip
+Рязанская обл, 77,160 matches, exact FilterView__icon and
+toggleOperationsPanel controls. Neither panel contents were captured.
+A fresh profile restored the regional filter; account-side search
+preferences may survive profile isolation. The pilot never pins or
+resets filters, but ordinary search can change remembered preferences.
+
+The new UI module waits for actual panel state in all first-party
+frames, supports the Wasaby custom placeholder wrapper, and checks
+the exact selection count. The first target partition is the saved
+Ryazan region plus OKVED 49.41 (road freight); this is a bounded trial,
+not an optimal regional partition plan. The program refuses to order
+unless the region, category, matched count (2–2,000), and full selection
+are verified. No private endpoints or unchecked first 10,000 rows.
+
+The staged pilot can import one validated standard workbook into the
+existing registry; the original workbook and acquisition ledger are
+retained under data. It reads the Ryazan child checkpoint for before/
+after gap projection and does not change it, production HEAD or
+service configuration. Pending/uncertain orders block further bulk
+orders, and rerunning a completed pilot does not issue another order.
+No production Stage12 integration or acceleration claim yet.
