@@ -168,3 +168,14 @@ new registry policy to the exact pinned original source/sweep retry. It
 retains isolated browser/one pending receipt/no paid continuation settings
 and leaves the normal poll mode for unrelated research. It must not be
 reported as the original unmodified retry benchmark.
+
+The source pin for undated bulk lists also requires a concrete UTC expiry
+SABY_COMPANY_REGISTRY_UNDATED_BULK_VALID_UNTIL. Expiration disables further
+application; it never replaces the missing original observation date.
+The initial user-provided files can be approved for a limited operational
+window. Ordinary future poll-mode researches can use bulk fields and
+cross-research receipt replay for new cursors without changing scheduling.
+Owner-mode same-sweep receipt replay writes its newly accepted source to
+the registry after the durable regional checkpoint. A verified card that
+establishes a previously unknown KPP can fill remaining bulk gaps at its
+normal commit boundary, not by opening another card.

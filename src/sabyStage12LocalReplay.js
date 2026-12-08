@@ -10,6 +10,7 @@ import {buildSabyWorkbookFirstRecord} from "./sabyWorkbookFirstRecord.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {companyEmailCell} from "./emailContact.js";
+import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 
 const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const date=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
@@ -17,7 +18,7 @@ export function sabyLocalReceiptDisposition(row,ticket){
   const owner={...ticket?.owner,verified:true},old=row?.__evidence?.saby;
   if(ticket?.state!=="parsed"||ticket.file_source||!hex(ticket.file_sha256)||
     !sameSabyExportVerifiedOwner(owner,owner)||sabyInn(row?.["ИНН"])!==owner.inn||
-    !sabyNameMatches(row?.["Организация"],owner.name)||
+    !sabyNameMatches(row?.["Организация"],owner.name)||sabyBulkOwnerConflict(row,owner)||
     (String(row?.["КПП"]??"").trim()&&String(row["КПП"]).trim()!==owner.kpp))return "owner_conflict";
   // A local replay cannot replace existing evidence from an uncertain
   // or different owner. Do not use a route merely because INN matches.

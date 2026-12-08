@@ -391,6 +391,15 @@ export async function runSabyContactFirst({
       directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),
       account:env.SABY_LOGIN,sweepId:state.xlsx_pipeline_id});
     if(!local)return;
+    const pendingRegistryRows=[];
+    const checkpointReplay=async()=>{
+      await save();
+      if(registryEnabled)for(const row of pendingRegistryRows){
+        try{saveSabyRegistryRow(env,row,{sweepId:state.xlsx_pipeline_id,region:navigationRegion});}
+        catch{console.info("[SABY_COMPANY_REGISTRY_WRITE] "+JSON.stringify({status:"unavailable",inn:sabyInn(row["ИНН"])}));}
+      }
+      pendingRegistryRows.length=0;
+    };
     const allowed=new Set(state.planned_inns),summary={applied:0,already_applied:0,
       owner_conflict:0,different_workbook:0,ignored:0};
     for(const ticket of local.items()){
@@ -416,12 +425,13 @@ export async function runSabyContactFirst({
         ["transportsAdded","transportAdded"],["revenuesAdded","revenueAdded"],["employeesAdded","employeesAdded"]])
         if(applied[flag])state.stats[stat]++;
       summary.applied++;state.xlsx_local_imports++;
+      if(registryEnabled)pendingRegistryRows.push(entry.row);
       // Bounded local-only checkpoint groups, independent of browser
       // visit timing. Crash before checkpoint just replays the same
       // immutable file; no new Save or UI attempt is needed.
-      if(summary.applied%8===0){await save();reclaim();}
+      if(summary.applied%8===0){await checkpointReplay();reclaim();}
     }
-    if(summary.applied%8!==0)await save();
+    if(summary.applied%8!==0)await checkpointReplay();
     console.info("[SABY_STAGE12_LOCAL_REPLAY] "+JSON.stringify({...summary,
       elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
   };
@@ -437,7 +447,8 @@ export async function runSabyContactFirst({
   // Reuse earlier research reports before opening Chromium. This is a
   // separate opt-in from navigation and is disabled in the pinned
   // acceptance run. Same-sweep receipt recovery always has priority.
-  if(registryEnabled&&localReplay&&sabyRegistryReceiptMaxAgeDays(env)&&state.phase_index<PHASES.length){
+  if(registryEnabled&&(localReplay||!validSabyPassCursor(passState))&&
+    sabyRegistryReceiptMaxAgeDays(env)&&state.phase_index<PHASES.length){
     const began=performance.now(),summary={checked:0,applied:0,no_receipt:0,not_needed:0,
       owner_conflict:0,history_conflict:0,receipt_conflict:0,historical_unavailable:0};
     let reader;
@@ -472,10 +483,24 @@ export async function runSabyContactFirst({
     console.info("[SABY_COMPANY_REGISTRY_RECEIPT_REPLAY] "+JSON.stringify({...summary,
       elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
   }
+  // One application path for both the offline preflight and the row
+  // which has just acquired independent KPP proof on its first card.
+  const applyBulkFields=(entry,p)=>{
+    const before=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
+    const applied=applySabyRegistryBulkPlan(entry.row,p);
+    if(!applied)return null;
+    phoneClaims.observeBulk(entry.row);
+    refreshClaims(phoneClaims.reconcile(entry.row,before));
+    gaps.set(entry,workGaps(entry));
+    for(const [stat,flag] of [["phonesAdded","phoneAdded"],["emailsAdded","emailAdded"],["employeesAdded","employeesAdded"]])
+      if(applied[flag])state.stats[stat]++;
+    state.xlsx_registry_bulk_imports++;
+    return applied;
+  };
   // Bulk lists can fill only missing general fields. Run after original
   // receipts so a historical verified dated financial fact has priority.
   // Keep the entire cursor and all fleet gaps independent of bulk data.
-  if(registryEnabled&&localReplay&&state.phase_index<PHASES.length){
+  if(registryEnabled&&state.phase_index<PHASES.length){
     const began=performance.now(),summary={checked:0,applied:0,phones:0,emails:0,employees:0,external_retractions:0,skips:{}};
     let reader;
     try{reader=createSabyRegistryBulkReader(env);}
@@ -497,16 +522,12 @@ export async function runSabyContactFirst({
           if(p.disposition!=="apply"){
             summary.skips[p.disposition]=(summary.skips[p.disposition]||0)+1;continue;
           }
-          const before=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
-          const applied=applySabyRegistryBulkPlan(entry.row,p);
+          const applied=applyBulkFields(entry,p);
           if(!applied)continue;
-          phoneClaims.observeBulk(entry.row);
-          refreshClaims(phoneClaims.reconcile(entry.row,before));
-          gaps.set(entry,workGaps(entry));
-          if(applied.phoneAdded){summary.phones++;state.stats.phonesAdded++;}
-          if(applied.emailAdded){summary.emails++;state.stats.emailsAdded++;}
-          if(applied.employeesAdded){summary.employees++;state.stats.employeesAdded++;}
-          summary.applied++;state.xlsx_registry_bulk_imports++;
+          summary.phones+=Number(applied.phoneAdded);
+          summary.emails+=Number(applied.emailAdded);
+          summary.employees+=Number(applied.employeesAdded);
+          summary.applied++;
           if(summary.applied%8===0){await save();reclaim();}
         }
         if(summary.applied%8!==0)await save();
@@ -650,6 +671,25 @@ export async function runSabyContactFirst({
           if(relevant)phoneClaims?.observe(row,record);
           const applied=relevant?applySabyEnrichment(row,record,{phoneOwners:ownerMap,transport}):null;
           if(applied?.status==="ok"&&phoneClaims)refreshClaims(phoneClaims.reconcile(row,beforePhones));
+          // The bulk list did not prove KPP for this previously unknown
+          // target. A fresh scoped card proof now permits missing-field
+          // supplementation without any second browser operation.
+          if(registryEnabled&&!ownershipLost&&record?.identity?.verified===true&&
+            !row.__evidence?.saby_registry_bulk){
+            let reader;
+            try{reader=createSabyRegistryBulkReader(env);}
+            catch{/* optional accelerator; keep live outcome */}
+            if(reader){
+              try{
+                const p=reader.plan(row,ownerMap);
+                if(p.disposition==="apply"){
+                  const b=applyBulkFields(entry,p);
+                  if(b)log("SABY_COMPANY_REGISTRY_BULK_AFTER_CARD",{inn,phase,
+                    phones:b.phoneAdded,emails:b.emailAdded,employees:b.employeesAdded,new_saves:0});
+                }
+              }finally{reader.close();}
+            }
+          }
           gaps.set(entry,workGaps(entry));
           // A navigation/identity failure or an unentered section must
           // not consume its separate full attempt. The browser explicitly

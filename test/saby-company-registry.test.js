@@ -123,12 +123,16 @@ function bulkSource(registry,rows,{scope="fleet_any",observedAt=null}={}){
 }
 function bulkPolicy(...hashes){
   return sabyRegistryBulkPolicy({SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
-    SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256:hashes.join(",")});
+    SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256:hashes.join(","),
+    SABY_COMPANY_REGISTRY_UNDATED_BULK_VALID_UNTIL:"2099-01-01T00:00:00Z"});
 }
 test("bulk data fills exact missing fields only, never invents dated finance or fresh card evidence",t=>{
   const {registry}=fixture(t),digest=bulkSource(registry,[raw()]);
   assert.equal(planSabyRegistryBulkFields({registry,row:target(),policy:bulkPolicy()}).disposition,"no_fresh_source");
   const policy=bulkPolicy(digest),row=target();
+  assert.equal(planSabyRegistryBulkFields({registry,row:target(),policy,now:Date.parse("2099-01-02T00:00:00Z")}).disposition,"no_fresh_source");
+  assert.throws(()=>sabyRegistryBulkPolicy({SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",
+    SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256:digest}),/POLICY/);
   assert.equal(planSabyRegistryBulkFields({registry,row:{...row,"КПП":""},policy}).disposition,"target_kpp_unknown");
   assert.equal(planSabyRegistryBulkFields({registry,row:{...row,"КПП":"999999999"},policy}).disposition,"owner_conflict");
   const p=planSabyRegistryBulkFields({registry,row,policy});

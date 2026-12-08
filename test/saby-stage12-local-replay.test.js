@@ -165,6 +165,15 @@ test("prior research receipt is reused without a new card visit or Save; unknown
   assert.deepEqual(await fs.readFile(path.join(directory,sabyRegistryAccount("test"),"sweep-"+sweepId,"ledger.json")),oldLedger);
   assert.equal(sabyRegistryReceiptMaxAgeDays({...env,SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"retry"}),0);
   assert.equal(sabyRegistryReceiptMaxAgeDays({...env,SABY_COMPANY_REGISTRY_RECEIPT_MAX_AGE_DAYS:"91"}),0);
+  // Future ordinary research can benefit from the same registry without
+  // switching the production two-lane scheduler to experimental owner.
+  const next={direct_buyers:[row(c.ticket.owner)],intermediaries:[],leasing:[],statistics:[]};
+  const normal=await runSabyContactFirst({result:next,env:{...env,SABY_STAGE12_LOOKUP_OVERLAP:"poll"},
+    sessionRunner:async()=>assert.fail("no browser for all-local poll sweep"),
+    createExcelSession:async()=>assert.fail("no export for all-local poll sweep")});
+  assert.equal(normal.stats.xlsxRegistryReceiptImports,1);
+  assert.equal(normal.stats.totalAttempts,0);
+  assert.equal(normal.stats.fullSweepCompleted,true);
 }));
 
 test("historical receipt requires bounded age, exact native source, owner and global phone claims",async()=>withStore(async({s,directory,sweepId})=>{
@@ -229,4 +238,44 @@ test("newer independently accepted fleet evidence blocks older workbook replay",
   const reader=createSabyRegistryReceiptReplay({env,sweepId:randomUUID(),now});
   try{assert.equal((await reader.plan({row:row(c.ticket.owner),transport:true},{trucks:true})).disposition,"history_conflict");}
   finally{reader.close();}
+}));
+
+
+test("bulk general fields shrink ordinary retry masks without losing the fleet requirement",async()=>withStore(async({s,directory,sweepId})=>{
+  const c=await parsed(s);await s.close();
+  const file=path.join(directory,"registry.sqlite"),registry=openSabyCompanyRegistry({filename:file,account:sabyRegistryAccount("test")});
+  let digest;
+  try{
+    await bootstrapSabyRegistryReceipts({registry,directory,login:"test"});
+    const other=owner(1),raw=Object.fromEntries(SABY_BULK_COLUMNS.map(k=>[k,null]));
+    Object.assign(raw,{"Название":other.name,"ИНН":other.inn,"КПП":other.kpp,"Телефоны":"+74952222222",
+      email:"bulk@example.org","Количество сотрудников":20,"Выручка":999});
+    const bulk=normalizeSabyBulkRow(raw,{fleetFiltered:false});digest=sabyRegistryDigest(JSON.stringify(raw));
+    registry.importSource({kind:"bulk",scope:"all",sourceRef:digest,digest,rows:[bulk]});
+  }finally{registry.close();}
+  const env={SABY_LOGIN:"test",SABY_PASSWORD:"test",SABY_STAGE12_ENABLED:"true",
+    SABY_STAGE12_XLSX_PIPELINE_ENABLED:"true",SABY_ALL_COMPANY_FLEETS_ENABLED:"true",
+    SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
+    SABY_STAGE12_EXPORT_STATE_DIR:directory,SABY_STAGE12_XLSX_PROFILE_MODE:"existing",
+    SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_PATH:file,
+    SABY_COMPANY_REGISTRY_BULK_ENABLED:"true",SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256:digest,
+    SABY_COMPANY_REGISTRY_UNDATED_BULK_VALID_UNTIL:"2099-01-01T00:00:00Z"};
+  const next=row(owner(1));next["Выручка последнего подтвержденного года"]=1000;
+  const result={direct_buyers:[next],intermediaries:[],leasing:[],statistics:[]};
+  const prior={version:1,strategy:"full_card_v3",fleet_scope:"all_commercial_v1",fleet_categories:"all_vehicle_categories_v1",
+    planned_inns:[owner(1).inn],attempted:["full:"+owner(1).inn],full_card_attempts:{["full:"+owner(1).inn]:
+      {contacts:true,financials:true,trucks:true}},combined_detail_attempts:{},verified_inns:[],
+    phase_index:1,stats:{},xlsx_pipeline_id:sweepId};
+  const checkpoints=[];
+  const out=await runSabyContactFirst({result,env,passState:prior,
+    sessionRunner:async fn=>fn({page:{},settings:{},context:{}}),
+    createExcelSession:async()=>({authenticated:true,exportsEnabled:false,close:async()=>{},
+      collectWindow:()=>assert.fail("no live work when account blocked")}),
+    persistCheckpoint:async(phase,p)=>checkpoints.push(structuredClone(p))});
+  assert.equal(out.stats.xlsxRegistryBulkImports,1);assert.equal(out.stats.xlsxBlocked,true);
+  assert.equal(next["Телефон"],"74952222222");assert.equal(next["Численность"],20);
+  assert.equal(next["Выручка последнего подтвержденного года"],1000);
+  assert.equal(next.__evidence.saby,undefined);
+  assert.equal(out.stats.retryPending,1);assert.deepEqual(out.passState.attempted,prior.attempted);
+  assert.ok(checkpoints.some(p=>p.saby_pass_state.xlsx_registry_bulk_imports===1&&p.saby_pass_state.attempted.length===1));
 }));

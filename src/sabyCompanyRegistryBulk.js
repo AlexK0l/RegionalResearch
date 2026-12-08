@@ -18,13 +18,17 @@ export function sabyRegistryBulkPolicy(env={}){
     env.SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS==="true")return null;
   const maxAgeDays=Number(env.SABY_COMPANY_REGISTRY_BULK_MAX_AGE_DAYS??30);
   const hashes=String(env.SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256??"").split(",").map(x=>x.trim()).filter(Boolean);
+  const until=String(env.SABY_COMPANY_REGISTRY_UNDATED_BULK_VALID_UNTIL??"").trim();
+  const undatedUntil=until?Date.parse(until):null;
   if(!Number.isInteger(maxAgeDays)||maxAgeDays<1||maxAgeDays>90||hashes.length>32||
-    hashes.some(x=>!hex(x)))throw Error("SABY_REGISTRY_BULK_POLICY");
-  return {maxAgeDays,undatedHashes:new Set(hashes)};
+    hashes.some(x=>!hex(x))||hashes.length&&
+    (!Number.isFinite(undatedUntil)||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(until)))
+    throw Error("SABY_REGISTRY_BULK_POLICY");
+  return {maxAgeDays,undatedHashes:new Set(hashes),undatedUntil};
 }
 function sourceAllowed(s,policy,now){
   if(s?.kind!=="bulk"||!hex(s.source_ref))return false;
-  if(s.observed_at===null)return policy.undatedHashes.has(s.source_ref);
+  if(s.observed_at===null)return policy.undatedHashes.has(s.source_ref)&&now<=policy.undatedUntil;
   const at=Date.parse(s.observed_at);
   return Number.isFinite(at)&&at<=now&&now-at<=policy.maxAgeDays*86400000;
 }
