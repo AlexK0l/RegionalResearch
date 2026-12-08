@@ -89,7 +89,67 @@ async function snapshot(page,stage){
   },{labels});
   console.log("CATALOG_UI "+JSON.stringify({stage,...data}));
 }
-async function clickUnique(page,names,{allowText=false}={}){
+// Wasaby toolbar controls can have no text until hovered. Discover only
+// visible small controls in the catalog toolbar, not row links. A click
+// requires a NEW exact allowed tooltip tied to the unchanged hit target.
+async function toolbarTooltip(page,names){
+  const candidates=await page.evaluate(()=>{
+    const points=new Map();
+    const nodes=[...document.querySelectorAll('button,[role="button"],[class*="icon-"],[data-qa],[data-name]')].slice(0,12000);
+    for(const el of nodes){
+      const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+      if(r.width<12||r.height<12||r.width>110||r.height>90||
+        r.x<0||r.y<0||r.right>innerWidth||r.bottom>innerHeight||
+        (r.top>220&&r.right<innerWidth-190)||s.display==="none"||s.visibility==="hidden")continue;
+      if(!(el.matches('button,[role="button"],[class*="icon-"]')||s.cursor==="pointer"))continue;
+      const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+      const hit=document.elementFromPoint(x,y);
+      if(!hit||!el.contains(hit))continue;
+      // The fingerprint is local to the page and never logged.
+      const stamp=[hit.tagName,hit.getAttribute("class"),hit.getAttribute("data-qa"),
+        hit.getAttribute("data-name"),hit.parentElement?.getAttribute("class")].join("|");
+      const marker=[el.getAttribute("class"),el.getAttribute("data-qa"),el.getAttribute("data-name")].join(" ");
+      const priority=/filter|mark|select|toolbar/i.test(marker)?0:r.top<180?1:2;
+      const key=Math.round(x/8)+":"+Math.round(y/8);
+      const prior=points.get(key);
+      if(!prior||prior.priority>priority)points.set(key,{x,y,stamp,priority});
+    }
+    return [...points.values()].sort((a,b)=>a.priority-b.priority||a.y-b.y||b.x-a.x).slice(0,18);
+  });
+  const tips=()=>page.evaluate(names=>{
+    const allowed=new Set(names),out=new Set();
+    for(const el of [...document.querySelectorAll('[role="tooltip"],[class*="Tooltip"],[class*="tooltip"],[data-qa*="tooltip"]')].slice(0,1500)){
+      const rect=el.getBoundingClientRect(),s=getComputedStyle(el);
+      if(rect.width<=0||rect.height<=0||s.visibility==="hidden"||s.display==="none")continue;
+      const text=String(el.innerText||"").replace(/\s+/gu," ").trim();
+      if(allowed.has(text))out.add(text);
+    }
+    return [...out];
+  },names);
+  for(const point of candidates){
+    if(!exactRoute(page))return false;
+    await page.mouse.move(2,2);
+    await page.waitForTimeout(300);
+    if((await tips()).length)continue;
+    await page.mouse.move(point.x,point.y);
+    await page.waitForTimeout(750);
+    const found=await tips();
+    if(found.length!==1)continue;
+    const stable=await page.evaluate(({x,y,stamp})=>{
+      const hit=document.elementFromPoint(x,y);
+      return !!hit&&[hit.tagName,hit.getAttribute("class"),hit.getAttribute("data-qa"),
+        hit.getAttribute("data-name"),hit.parentElement?.getAttribute("class")].join("|")===stamp;
+    },point);
+    console.log("CATALOG_TOOLTIP "+JSON.stringify({label:found[0],x:point.x,y:point.y,stable}));
+    if(!stable||!exactRoute(page))continue;
+    await page.mouse.click(point.x,point.y);
+    await page.waitForTimeout(1000);
+    return true;
+  }
+  console.log("CATALOG_TOOLTIP_UNRESOLVED "+JSON.stringify({names,examined:candidates.length}));
+  return false;
+}
+async function clickUnique(page,names,{allowText=false,toolbar=false}={}){
   need(exactRoute(page),"ROUTE");
   let found=null;
   for(const name of names){
@@ -100,7 +160,7 @@ async function clickUnique(page,names,{allowText=false}={}){
     found=found?found.or(current):current;
   }
   const count=found?await found.count():0;
-  if(count!==1){console.log("CATALOG_CONTROL "+JSON.stringify({names,count,clicked:false}));return false;}
+  if(count!==1){console.log("CATALOG_CONTROL "+JSON.stringify({names,count,clicked:false}));return count===0&&toolbar?toolbarTooltip(page,names):false;}
   await found.click({timeout:4000});
   await page.waitForTimeout(1000);
   console.log("CATALOG_CONTROL "+JSON.stringify({names,count,clicked:true}));
@@ -109,7 +169,7 @@ async function clickUnique(page,names,{allowText=false}={}){
 async function openFilter(page){
   const field=page.getByPlaceholder("Введите область или город",{exact:true}).filter({visible:true});
   if(await field.count()===1)return field;
-  if(!await clickUnique(page,filterLabels))return null;
+  if(!await clickUnique(page,filterLabels,{toolbar:true}))return null;
   await snapshot(page,"filters_open");
   return await field.count()===1?field:null;
 }
@@ -159,7 +219,7 @@ async function main(){
       await page.goto(SABY_CATALOG_URL,{waitUntil:"domcontentloaded",timeout:45000});
       await page.waitForTimeout(2000);
       need(exactRoute(page)&&await sabyProfileSessionReady(page),"AUTH_AFTER_FILTER");
-      if(await clickUnique(page,selectLabels))await snapshot(page,"selection_mode");
+      if(await clickUnique(page,selectLabels,{toolbar:true}))await snapshot(page,"selection_mode");
       console.log("CATALOG_PROBE_COMPLETE "+JSON.stringify({exports:0,registryWrites:0,checkpointWrites:0,openaiRequests:0}));
     },{env:{...process.env,SABY_PROFILE_DIR:profile,SABY_REUSE_CATALOG_HISTORY_ENABLED:"false"},
       acceptDownloads:false});
