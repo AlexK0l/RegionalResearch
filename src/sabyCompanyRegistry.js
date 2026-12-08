@@ -237,7 +237,8 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         observations:db.prepare("SELECT count(*) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n,
         companies:db.prepare("SELECT count(DISTINCT o.inn) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n};
     }
-    return {importSource,resolve,observation,summary,close:()=>db.close()};
+    const hasCompetingPhoneClaim=(inn,phone)=>phoneOwners.all(phone,account).some(x=>x.inn!==inn);
+    return {importSource,resolve,observation,summary,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

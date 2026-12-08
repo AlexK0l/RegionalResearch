@@ -4,6 +4,7 @@
 // phones and every source claim remain untouched in the evidence.
 import {parsePhoneEntries,formatPhoneCell} from "./phoneExport.js";
 import {sabyInn,sabyNameMatches,isSabyProfileUrl,sabyStoredSectionCoverage} from "./sabyEnrichment.js";
+import {storedSabyBulkEvidence,noteSabyBulkPhoneConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 const sheets=["direct_buyers","intermediaries","leasing"];
 const phones=v=>parsePhoneEntries(v).map(x=>x.phone);
 const render=e=>e.phone+(e.department?" ("+e.department+")":"");
@@ -13,14 +14,17 @@ export function createSabyStage12PhoneClaims({result,tracked={},owners=new Map()
   for(const r of rows){
     for(const p of phones(r["Телефон"]))add(p,r);
     if(sabyStoredSectionCoverage(r).contacts)for(const p of r.__evidence.saby.phones||[])for(const n of phones(p))add(n,r);
+    for(const p of storedSabyBulkEvidence(r)?.phone_claims||[])add(p,r);
   }
   // Accept only tracked numbers with matching stored source evidence.
   // Never delete arbitrary cells even if a cursor is damaged.
   const appended={};
   if(tracked&&typeof tracked==="object"&&!Array.isArray(tracked))for(const [inn,list] of Object.entries(tracked)){
     const row=byInn.get(inn),stored=row?.__evidence?.saby;
-    if(!row||!sabyStoredSectionCoverage(row).contacts||!Array.isArray(list))continue;
-    const valid=new Set((stored.phones||[]).flatMap(phones)),visible=new Set(phones(row["Телефон"]));
+    if(!row||!Array.isArray(list))continue;
+    const bulk=storedSabyBulkEvidence(row);
+    const valid=new Set([...(sabyStoredSectionCoverage(row).contacts?(stored.phones||[]).flatMap(phones):[]),
+      ...(bulk?.added_phones||[])]),visible=new Set(phones(row["Телефон"]));
     const keep=[...new Set(list.filter(p=>valid.has(p)&&visible.has(p)))];
     if(keep.length)appended[inn]=keep;
   }
@@ -31,7 +35,24 @@ export function createSabyStage12PhoneClaims({result,tracked={},owners=new Map()
     const added=phones(row["Телефон"]).filter(p=>!before.has(p)&&valid.has(p));
     if(added.length)appended[inn]=[...new Set([...(appended[inn]||[]),...added])];
   }
-  const touched=new Set();
+  // A new sweep can be constructed from a previous durable result.
+  // Bulk provenance attests exactly which numbers were appended.
+  for(const row of rows){
+    const bulk=storedSabyBulkEvidence(row),visible=new Set(phones(row["Телефон"]));
+    if(!bulk)continue;
+    const keep=bulk.added_phones.filter(p=>visible.has(p));
+    if(keep.length)appended[bulk.inn]=[...new Set([...(appended[bulk.inn]||[]),...keep])];
+  }
+  const touched=new Set(),external=Object.freeze({});
+  function observeBulk(row){
+    const v=storedSabyBulkEvidence(row);
+    for(const p of v?.phone_claims||[]){add(p,row);touched.add(p);}
+  }
+  function blockBulkPhone(row,phone){
+    const v=storedSabyBulkEvidence(row);
+    if(!v?.added_phones.includes(phone))return;
+    add(phone,row);add(phone,external);touched.add(phone);
+  }
   function observe(row,record){
     const inn=sabyInn(row["ИНН"]);
     if(record?.identity?.verified!==true||record.identity.inn!==inn||
@@ -58,6 +79,7 @@ export function createSabyStage12PhoneClaims({result,tracked={},owners=new Map()
         const old=parsePhoneEntries(r["Телефон"]),next=old.filter(e=>e.phone!==p);
         if(next.length!==old.length){
           r["Телефон"]=formatPhoneCell(next.map(render));changed.add(r);retracted++;
+          noteSabyBulkPhoneConflict(r,p,claims.has(external)?"competing_registry_company_claim":"competing_regional_company_claim");
           const stored=r.__evidence?.saby;
           if(stored){
             const conflicts=Array.isArray(stored.phone_conflicts)?stored.phone_conflicts:[];
@@ -72,5 +94,5 @@ export function createSabyStage12PhoneClaims({result,tracked={},owners=new Map()
     touched.clear();return {changed:[...changed],retracted};
   }
   for(const list of Object.values(appended))for(const p of list)touched.add(p);
-  return {owners,observe,reconcile,appended,initialReconciliation:()=>reconcile(null,[])};
+  return {owners,observe,observeBulk,blockBulkPhone,reconcile,appended,initialReconciliation:()=>reconcile(null,[])};
 }

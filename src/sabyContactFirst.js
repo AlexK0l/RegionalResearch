@@ -14,6 +14,8 @@ import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
+import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
+import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
@@ -198,6 +200,7 @@ export async function runSabyContactFirst({
     state.xlsx_phone_retractions=Math.max(0,Number(passState?.xlsx_phone_retractions)||0);
     state.xlsx_local_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_local_imports)||0));
     state.xlsx_registry_receipt_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_registry_receipt_imports)||0));
+    state.xlsx_registry_bulk_imports=Math.max(0,Math.trunc(Number(passState?.xlsx_registry_bulk_imports)||0));
     state.xlsx_metrics=Object.fromEntries(["sessions","blockedSessions","batches","acknowledged","parsed","rejected","cacheHits","visibleCards","cardFallbacks","preSaveDeferrals","maxInFlight","overlappedLookups","reusedLookups","recoveredReceipts","blockedRecoveries"].map(k=>[k,Math.max(0,Math.trunc(Number(passState?.xlsx_metrics?.[k])||0))]));
   }
   const PHASES=sabyPassPhases(state);
@@ -348,6 +351,7 @@ export async function runSabyContactFirst({
           xlsxReportedFleetCompanies:entries.filter(e=>gaps.get(e).reportedFleetCount!==undefined).length,
           xlsxMetrics:{...state.xlsx_metrics},xlsxHistoricalNavigation:state.xlsx_navigation??null,
           xlsxLocalImports:state.xlsx_local_imports,xlsxRegistryReceiptImports:state.xlsx_registry_receipt_imports,
+          xlsxRegistryBulkImports:state.xlsx_registry_bulk_imports,
           xlsxNativeNavigation:state.xlsx_native_navigation??null,
           xlsxOwnerDeferred:ownerDeferredPause,xlsxAcceptanceLimited:acceptanceLimited,
           xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
@@ -468,6 +472,49 @@ export async function runSabyContactFirst({
     console.info("[SABY_COMPANY_REGISTRY_RECEIPT_REPLAY] "+JSON.stringify({...summary,
       elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
   }
+  // Bulk lists can fill only missing general fields. Run after original
+  // receipts so a historical verified dated financial fact has priority.
+  // Keep the entire cursor and all fleet gaps independent of bulk data.
+  if(registryEnabled&&localReplay&&state.phase_index<PHASES.length){
+    const began=performance.now(),summary={checked:0,applied:0,phones:0,emails:0,employees:0,external_retractions:0,skips:{}};
+    let reader;
+    try{reader=createSabyRegistryBulkReader(env);}
+    catch{summary.skips.policy_unavailable=1;}
+    if(reader){
+      try{
+        for(const entry of entries){
+          abort();
+          for(const p of reader.conflicts(entry.row))phoneClaims.blockBulkPhone(entry.row,p);
+        }
+        const conflicts=phoneClaims.reconcile(null,[]);
+        refreshClaims(conflicts);summary.external_retractions=conflicts.retracted;
+        if(conflicts.retracted)await save();
+        for(const entry of planned){
+          abort();
+          if(ceased.has(entry)||!any(gaps.get(entry)))continue;
+          summary.checked++;
+          const p=reader.plan(entry.row,ownerMap);
+          if(p.disposition!=="apply"){
+            summary.skips[p.disposition]=(summary.skips[p.disposition]||0)+1;continue;
+          }
+          const before=parsePhoneEntries(entry.row["Телефон"]).map(x=>x.phone);
+          const applied=applySabyRegistryBulkPlan(entry.row,p);
+          if(!applied)continue;
+          phoneClaims.observeBulk(entry.row);
+          refreshClaims(phoneClaims.reconcile(entry.row,before));
+          gaps.set(entry,workGaps(entry));
+          if(applied.phoneAdded){summary.phones++;state.stats.phonesAdded++;}
+          if(applied.emailAdded){summary.emails++;state.stats.emailsAdded++;}
+          if(applied.employeesAdded){summary.employees++;state.stats.employeesAdded++;}
+          summary.applied++;state.xlsx_registry_bulk_imports++;
+          if(summary.applied%8===0){await save();reclaim();}
+        }
+        if(summary.applied%8!==0)await save();
+      }finally{reader.close();}
+      console.info("[SABY_COMPANY_REGISTRY_BULK_REPLAY] "+JSON.stringify({...summary,
+        elapsed_ms:Math.round(performance.now()-began),new_saves:0,browser_visits:0}));
+    }
+  }
   // A cooperative memory pause can occur while persisting the exact
   // first-pass boundary. The resumed acceptance must return that
   // already-completed boundary, not open another browser or start retry.
@@ -478,8 +525,14 @@ export async function runSabyContactFirst({
       planned:state.planned_inns.length,new_retry_visits:false}));
     await save();return snapshot(true);
   }
+  // For a new sweep only, original receipt/bulk imports may satisfy
+  // every planned section before the first browser acquisition. A resumed
+  // sweep still goes through its existing account receipt-recovery gate.
+  const localOnly=registryEnabled&&!validSabyPassCursor(passState)&&
+    (state.xlsx_registry_receipt_imports>0||state.xlsx_registry_bulk_imports>0)&&
+    planned.every(e=>ceased.has(e)||!any(gaps.get(e)));
   // Skip entirely completed/empty plans without opening Chromium.
-  if(!planned.length||state.phase_index===PHASES.length){
+  if(!planned.length||state.phase_index===PHASES.length||localOnly){
     state.phase_index=PHASES.length;
     await save();return snapshot(true);
   }
@@ -561,6 +614,11 @@ export async function runSabyContactFirst({
         const {row,transport}=entry,inn=sabyInn(row["ИНН"]);
         abort();
         if(isSabyBrowserSessionLost(error))throw error;
+        // A verified different branch must not silently overwrite
+        // earlier exact-INN/KPP bulk facts on this research row.
+        if(!error&&sabyBulkOwnerConflict(row,record?.identity)){
+          error=new SabyReview("Saby: bulk owner KPP conflict",{scope:"company",code:"card_changed"});
+        }
         if(error||!record)requireSabyBrowserSession(page,ctx.context);
         let visitTiming=record?{timing:record.timing}:{timing:error?.sabyTiming};
         recordSabyVisitTiming(state.timing,visitTiming,visitMs);

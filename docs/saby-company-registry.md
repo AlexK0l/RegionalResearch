@@ -122,3 +122,43 @@ An independent newer accepted whole/partial fleet observation also prevents
 historical workbook replay. A newer reference to the same workbook is
 compatible only after verifying its original hash; the native owner route
 must match both the registry source and the selected current navigation hint.
+
+## Bulk field application and exact outstanding-work audit
+
+SABY_COMPANY_REGISTRY_BULK_ENABLED=true (default false) permits filling
+only missing telephone, email and employee count from a validated exact
+company-list source. A legal entity must have an independently known KPP
+(row or previously verified private card); a unique INN-only list hit is
+insufficient. Conflicting headcounts stay open. Undated revenue is never
+promoted to the confirmed accounting-year field. No bulk observation is
+promoted to verified live-card evidence or fleet completion.
+
+Dated list observations have a configurable 1..90 day validity window,
+SABY_COMPANY_REGISTRY_BULK_MAX_AGE_DAYS (default 30). For the two original
+files whose source time was not supplied, the operator can explicitly
+pin the actual original workbook digests using
+SABY_COMPANY_REGISTRY_UNDATED_BULK_SHA256 (comma-separated SHA256 values).
+No import timestamp is substituted for source freshness. Unpinned
+undated lists remain candidate evidence only. Keep an explicit expiry/
+replacement policy for such pinned sources.
+
+The separate saby_registry_bulk provenance records the source IDs,
+original file hashes, exact identity and only those fields that were
+added. The ordinary phone-claim ledger recognizes these additions,
+retracts only provenance-backed additions when competing regional or
+registry claims appear, and preserves original cell contents. Live
+verified conflicting KPP records cannot silently merge into the
+previous bulk owner. The pinned original owner-acceptance run does not
+use this new bulk mode. After local native replay, new bulk fields update
+the existing gap planner without consuming a visit or section attempt.
+
+Use audit-optimization --id <checkpoint UUID> with the proposed runtime
+registry/bulk configuration to measure the exact current outstanding
+full-card phase before/after. It distinguishes already-known routes,
+additional route hints, contact/finance/fleet masks and actual removable
+visits. This CLI clones the result, does not alter either SQLite DB,
+does not start Chromium, and does not make paid requests. It does not
+estimate future-region receipt reuse from the current in-progress cursor.
+A newly planned sweep with no remaining gaps after successful local
+replay skips browser acquisition altogether; resumed sweeps retain the
+existing native receipt-recovery guard.

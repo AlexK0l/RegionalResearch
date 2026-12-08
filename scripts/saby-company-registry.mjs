@@ -5,6 +5,8 @@ import {DatabaseSync} from "node:sqlite";
 import {parseSabyBulkCompanyWorkbook} from "../src/sabyBulkCompanyWorkbook.js";
 import {readSabyBulkJsonEnvelope} from "../src/sabyBulkCompanyJson.js";
 import {bootstrapSabyRegistryReceipts} from "../src/sabyCompanyRegistryReceipts.js";
+import {sabyRegistryBulkPolicy} from "../src/sabyCompanyRegistryBulk.js";
+import {auditSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimizationAudit.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount,sabyRegistryDigest,sabyRegistryPath,
   projectSabyRegistryCheckpointRow,auditSabyRegistryCoverage} from "../src/sabyCompanyRegistry.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_REGISTRY_CLI_"+c);};
@@ -85,7 +87,7 @@ try{
       report.imported+=inserted.inserted;report.projected+=unique.length;report.duplicate_sources+=Number(inserted.already_imported);
     }
     out({action:"bootstrap_checkpoints",...report,registry:registry.summary(),checkpoint_writes:0});
-  }else if(cmd==="audit-checkpoint"){
+  }else if(cmd==="audit-checkpoint"||cmd==="audit-optimization"){
     allow(["--id"]);need(/^[a-f0-9-]{36}$/.test(opts["--id"]||""),"CHECKPOINT_ID");
     registry=openSabyCompanyRegistry({filename,account,readOnly:true});
     source=new DatabaseSync(checkpointPath,{readOnly:true});
@@ -93,7 +95,11 @@ try{
     const m=source.prepare("SELECT region,length(CAST(payload AS BLOB)) bytes FROM research_checkpoints WHERE id=?").get(opts["--id"]);
     need(m&&m.bytes<=64*1024*1024,"CHECKPOINT");
     const p=JSON.parse(source.prepare("SELECT payload FROM research_checkpoints WHERE id=?").get(opts["--id"]).payload);
-    out({action:"audit_checkpoint",id:opts["--id"],region:m.region,
+    if(cmd==="audit-optimization"){
+      const policy=sabyRegistryBulkPolicy(process.env);
+      out({action:"audit_optimization",id:opts["--id"],region:m.region,
+        bulk_enabled:Boolean(policy),...auditSabyRegistryOptimization(registry,p.final_result,p.saby_pass_state,{policy})});
+    }else out({action:"audit_checkpoint",id:opts["--id"],region:m.region,
       all:auditSabyRegistryCoverage(registry,p.final_result),
       planned:Array.isArray(p.saby_pass_state?.planned_inns)?auditSabyRegistryCoverage(registry,p.final_result,{plannedInns:p.saby_pass_state.planned_inns}):null});
   }else if(cmd==="status"){
