@@ -11,14 +11,21 @@ import {SABY_CATALOG_URL} from "../src/sabyCatalogNavigation.js";
 
 const region=process.argv.find(x=>x.startsWith("--region="))?.slice(9)||"";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_CATALOG_PROBE_"+c);};
-const filterLabels=["Фильтр","Расширенный фильтр","Расширенный поиск"];
-const selectLabels=["Отметить","Выбрать","Массовые операции","Режим отметок"];
-const labels=[...filterLabels,...selectLabels,region,"Все","Компании","Регион","Регионы",
+const regionLabel=process.argv.find(x=>x.startsWith("--region-label="))?.slice(15)||region;
+// Exact visible labels recovered from the operator screenshots (archive 30,
+// pages 152 and 155). This is NOT a DOM selector attestation.
+const filterLabels=["Фильтр","ФИЛЬТР","Расширенный фильтр","Расширенный поиск"];
+const selectLabels=["Отметить","Отметить записи","Выбрать","Массовые операции","Режим отметок"];
+const labels=[...filterLabels,...selectLabels,region,regionLabel,"Все","Компании","Регион","Регионы",
+  "Введите область или город","Введите наименование или ОКВЭД","Категория",
+  "Легковые","Грузовые","Коммерческие","Автобусы","Спецтехника",
+  "Все контрагенты","Статус компании","Дата регистрации","Телефон / E-mail / Сайт",
+  "Отображение колонок","Закрыть","Отметить все записи","Выбрать все записи",
   "Местоположение","Субъект РФ","Адрес","Город","Район","Вид деятельности","ОКВЭД",
   "Категории","Автопарк","Автопарк компании","Транспорт","Выручка","Статус",
   "Найти","Сбросить","Применить","Только действующие","Отметить все","Выбрать все",
   "Выгрузить","Excel","PDF","+ Новый шаблон","Распечатать","Все поля","Поиск"];
-const exactRoute=page=>page.url()===SABY_CATALOG_URL;
+const exactRoute=page=>{try{const u=new URL(page.url());return u.origin==="https://profile.saby.ru"&&u.pathname==="/page/company-list-prof"&&!u.username&&!u.password;}catch{return false;}};
 async function snapshot(page,stage){
   need(exactRoute(page),"ROUTE");
   const data=await page.evaluate(({labels})=>{
@@ -43,6 +50,13 @@ async function snapshot(page,stage){
       const text=el.childElementCount<=4?label(el.innerText):null;if(text)o.label=text;
       o.classes=[...el.classList].filter(x=>safe(x)&&/^(?:controls|icon|contractor|Contractor|ws|partner|Partner)-/i.test(x)).slice(0,12);
       if(el.hasAttribute("disabled")||el.getAttribute("aria-disabled")==="true")o.disabled=true;
+      if(el instanceof HTMLInputElement){
+        if(el.type==="checkbox")o.checked=el.checked;
+        if(label(el.value))o.value=label(el.value);
+      }
+      for(const k of ["aria-checked","aria-selected","aria-pressed"]){
+        const v=el.getAttribute(k);if(["true","false","mixed"].includes(v))o[k]=v;
+      }
       return o;
     };
     const candidates=[...document.querySelectorAll("button,input,[role=button],[role=checkbox],[role=combobox],[title],[aria-label],[data-qa],[data-name],[templateforlog],[class*='icon-']")];
@@ -58,11 +72,19 @@ async function snapshot(page,stage){
       controls.push({...s,parent:parentShape});
       if(controls.length>=350)break;
     }
-    const counts=new Set();
-    for(const m of String(document.body?.innerText||"").slice(0,100000).matchAll(/(?:Найдено|Отмечено)\s+([0-9\s\u00a0\u202f]+)(?=\s|$)/gu)){
-      const n=Number(m[1].replace(/\s/gu,""));if(Number.isSafeInteger(n)&&n>=0)counts.add(n);
+    const counts=[];
+    for(const m of String(document.body?.innerText||"").slice(0,100000).matchAll(/(Найдено|Отмечено|Выбрано)\s*:?\s*([0-9]+(?:[ \u00a0\u202f][0-9]{3})*)/gu)){
+      const n=Number(m[2].replace(/\s/gu,""));if(Number.isSafeInteger(n)&&n>=0)counts.push({label:m[1],count:n});
     }
-    return {viewport:[innerWidth,innerHeight],counts:[...counts].slice(0,10),controls,
+    const numericLabels=[];
+    for(const el of candidates.slice(0,18000)){
+      if(!visible(el)||el.childElementCount>2)continue;
+      const value=normalize(el.innerText);
+      if(/^(?:[0-9]+(?: [0-9]{3})*)(?: (?:компани[яий]|организаци[яий]|запис[ьи]|из [0-9 ]+))?$/iu.test(value)&&
+        el.getBoundingClientRect().top<240)numericLabels.push({value,...shape(el)});
+      if(numericLabels.length>=25)break;
+    }
+    return {viewport:[innerWidth,innerHeight],counts:counts.slice(0,10),numericLabels,controls,
       truncated:candidates.length>18000||controls.length>=350};
   },{labels});
   console.log("CATALOG_UI "+JSON.stringify({stage,...data}));
@@ -84,8 +106,15 @@ async function clickUnique(page,names,{allowText=false}={}){
   console.log("CATALOG_CONTROL "+JSON.stringify({names,count,clicked:true}));
   return true;
 }
+async function openFilter(page){
+  const field=page.getByPlaceholder("Введите область или город",{exact:true}).filter({visible:true});
+  if(await field.count()===1)return field;
+  if(!await clickUnique(page,filterLabels))return null;
+  await snapshot(page,"filters_open");
+  return await field.count()===1?field:null;
+}
 async function main(){
-  need(region.length>=2&&region.length<=100&&!/[\x00-\x1f]/.test(region),"REGION");
+  need([region,regionLabel].every(x=>x.length>=2&&x.length<=100&&!/[\x00-\x1f]/.test(x)),"REGION");
   need(Boolean(process.env.SABY_LOGIN&&process.env.SABY_PASSWORD),"AUTH_CONFIG");
   // Existing service queue is checked by the operator launcher; this fresh
   // profile never opens or changes the live persistent browser profile.
@@ -100,15 +129,33 @@ async function main(){
       need(exactRoute(page)&&await sabyProfileSessionReady(page),"AUTH");
       await page.waitForTimeout(2000);
       await snapshot(page,"catalog");
-      if(await clickUnique(page,filterLabels)){
-        await snapshot(page,"filters_open");
-        if(await clickUnique(page,["Регион","Регионы","Местоположение","Субъект РФ"],{allowText:true})){
-          await snapshot(page,"region_picker");
-          if(await clickUnique(page,[region],{allowText:true})){
-            await snapshot(page,"region_selected");
+      const field=await openFilter(page);
+      if(field){
+        // Use the actually observed placeholder, not a click on "Регион".
+        await field.fill(region);
+        await page.waitForTimeout(1800);
+        await snapshot(page,"region_picker");
+        const option=page.getByRole("option",{name:regionLabel,exact:true}).filter({visible:true});
+        let selected=false;
+        if(await option.count()===1){await option.click({timeout:4000});selected=true;}
+        else selected=await clickUnique(page,[regionLabel],{allowText:true});
+        if(selected){
+          await page.waitForTimeout(1000);
+          await snapshot(page,"region_selected");
+          // This is a read-only search. No saving or pinning a filter.
+          if(await clickUnique(page,["Найти"],{allowText:true})){
+            await page.waitForTimeout(3500);
+            await snapshot(page,"regional_results");
+          }
+          if(await openFilter(page)){
+            await snapshot(page,"regional_filters");
+            if(await clickUnique(page,["Автопарк компаний"],{allowText:true}))
+              await snapshot(page,"fleet_filter");
           }
         }
       }
+      // Return to the ordinary catalog, without saving any filter or
+      // actually selecting all rows on a large result set.
       await page.goto(SABY_CATALOG_URL,{waitUntil:"domcontentloaded",timeout:45000});
       await page.waitForTimeout(2000);
       need(exactRoute(page)&&await sabyProfileSessionReady(page),"AUTH_AFTER_FILTER");

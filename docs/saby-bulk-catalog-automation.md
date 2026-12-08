@@ -37,3 +37,17 @@ acquisition into the existing exclusive Saby browser lifecycle, with
 source freshness, real provider limits and disk reserve; measure whole
 regional elapsed time and field coverage. No bulk-negative fleet
 inference and no weakening of legal identity checks.
+
+## Follow-up safeguards and observed interface
+
+Original operator screenshots in the archived conversation 30, pages
+152 and 155, show the exact region field placeholder "Введите область
+или город", the chip "Рязанская обл", category/OKVED field, Find action
+and five fleet checkboxes. They do not prove current DOM selectors.
+The expanded probe follows those visible controls in an isolated profile
+and records region-search and filter-panel structure, without export,
+filter saving or account modifications. An account-wide pending
+reservation now prevents a changed batch or new research ID from
+reissuing an uncertain catalog export. Only the exact validated workbook
+can clear it; an unresolved reservation remains a hard stop for new
+bulk orders, without blocking ordinary verified card collection.

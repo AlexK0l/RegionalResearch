@@ -99,7 +99,19 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
   const key=catalogBatchKey(batch,{maxRows});
   need(hex(account)&&typeof cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(cycleId)&&
     registry&&typeof registry.importSource==="function","CONFIG");
-  const dir=ledgerDir(ledgerRoot,sha(JSON.stringify([account,cycleId,key])));
+  const ledgerKey=sha(JSON.stringify([account,cycleId,key]));
+  const dir=ledgerDir(ledgerRoot,ledgerKey);
+  const pendingFile=path.join(ledgerRoot,"pending-"+account+".json");
+  const reservation={version:1,account,ledgerKey};
+  function pendingOwner(){
+    if(!fs.existsSync(pendingFile))return null;
+    const p=JSON.parse(readLocal(pendingFile,4096).toString("utf8"));
+    need(p?.version===1&&p.account===account&&hex(p.ledgerKey),"PENDING_RECORD");
+    return p.ledgerKey;
+  }
+  function releaseReservation(){
+    if(pendingOwner()===ledgerKey){fs.unlinkSync(pendingFile);syncDirectory(ledgerRoot);}
+  }
   const file=path.join(dir,"state.json"),workbook=path.join(dir,"original.xlsx");
   const base={version:1,account,cycleId,key,region:batch.region,scope:batch.scope,
     filterDigest:batch.filterDigest,count:batch.count};
@@ -111,6 +123,9 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     need(["downloaded","imported"].includes(state.phase),"LEDGER_STATE");
   }else{
     if(!allowNewExport)return {status:"not_requested",newExports:0};
+    // Account-wide guard: a changed batch count, filter, job or cycle ID
+    // must not circumvent an earlier unresolved request.
+    if(pendingOwner()!==null)return {status:"pending_reconciliation",newExports:0};
     need(adapter&&typeof adapter.select==="function"&&typeof adapter.attest==="function"&&
       typeof adapter.exportSelected==="function","ADAPTER");
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
@@ -121,6 +136,9 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     need(selectionProof(batch,first)&&selectionProof(batch,second),"SELECTION_UNVERIFIED");
     // Reserve BEFORE the one potentially irreversible export action.
     state={...base,phase:"pending"};
+    // Acquire the global reservation before the local pending state.
+    // An interruption between the two files blocks new orders safely.
+    exclusiveFile(pendingFile,JSON.stringify(reservation)+"\n");
     exclusiveFile(file,JSON.stringify(state)+"\n");
     const downloaded=await adapter.exportSelected(batch);
     need(Buffer.isBuffer(downloaded)&&downloaded.length>0&&downloaded.length<=MAX_BYTES,"DOWNLOAD");
@@ -135,6 +153,9 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     typeof state.observedAt==="string"&&Number.isFinite(Date.parse(state.observedAt)),"WORKBOOK_PROOF");
   const parsed=parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered:batch.scope==="fleet_any"});
   need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");
+  // Only a validated workbook bound to the exact reserved selection can
+  // clear the account-wide guard. A corrupt or partial file cannot.
+  releaseReservation();
   if(state.phase==="imported")return {status:"already_imported",newExports:0,
     rows:parsed.rows.length,sourceId:state.sourceId};
   const result=registry.importSource({kind:"bulk",scope:batch.scope,region:batch.region,

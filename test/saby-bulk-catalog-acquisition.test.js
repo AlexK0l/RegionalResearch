@@ -75,3 +75,18 @@ test("import failure reuses the saved workbook, not a second order",async t=>{
   assert.equal((await acquireCatalogBatch({...opts,allowNewExport:false,adapter:null})).status,"imported");
   assert.deepEqual(calls,{exports:1,imports:1});
 });
+
+test("an ambiguous export blocks new batches and new regional cycles on the same account",async t=>{
+  const {opts,calls}=setup(t);
+  opts.adapter.exportSelected=async()=>{calls.exports++;throw Error("unknown outcome");};
+  await assert.rejects(acquireCatalogBatch(opts),/unknown outcome/);
+  const next={...opts,cycleId:"d".repeat(36),batch:{...batch,filterDigest:"e".repeat(64)}};
+  assert.equal((await acquireCatalogBatch(next)).status,"pending_reconciliation");
+  assert.deepEqual(calls,{exports:1,imports:0});
+});
+test("a completed validated file clears the account reservation for the next batch",async t=>{
+  const {opts,calls}=setup(t);
+  await acquireCatalogBatch(opts);
+  assert.equal((await acquireCatalogBatch({...opts,cycleId:"d".repeat(36)})).status,"imported");
+  assert.deepEqual(calls,{exports:2,imports:2});
+});
