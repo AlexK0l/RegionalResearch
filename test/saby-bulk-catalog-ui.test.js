@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {catalogFilterProof,catalogFilterDigest,isCatalogCategory,parseCatalogCounts,catalogTaxonomyMatch,catalogTaxonomyOptions} from "../src/sabyBulkCatalogUi.js";
+import {catalogFilterProof,catalogFilterDigest,isCatalogCategory,parseCatalogCounts,catalogTaxonomyMatch,catalogTaxonomyOptions,catalogAllAction} from "../src/sabyBulkCatalogUi.js";
 test("catalog count parser requires consistent observed counts, separates matched and selected",()=>{
   assert.deepEqual(parseCatalogCounts("Найдено 77 160\nОтмечено 8\u00a0345"),{matchedCount:77160,selectedCount:8345});
   assert.deepEqual(parseCatalogCounts("Найдено 77160\nВыбрано 100\nОтмечено 80"),{matchedCount:77160,selectedCount:null});
@@ -41,4 +41,14 @@ test("provider name-only categories are relevant sampling hints, not interchange
  assert.deepEqual(catalogTaxonomyOptions(["Перевозки грузовые","Перевозки грузовые"],c),[]);
  assert.deepEqual(catalogTaxonomyOptions(["49.41.1 Перевозки грузовые","Магазины"],c),[]);
  assert.equal(catalogTaxonomyOptions(["Сельское хозяйство"],{code:"01"})[0].mode,"provider_category");
+});
+
+test("select-all captions with numeric totals must match the complete catalog",()=>{
+  assert.equal(catalogAllAction("Отметить всё (4 289)",4289),true);
+  assert.equal(catalogAllAction("Отметить все записи",4289),true);
+  assert.equal(catalogAllAction("Выбрать все компании 4\u00a0289",4289),true);
+  assert.equal(catalogAllAction("Отметить всё (100)",4289),false);
+  assert.equal(catalogAllAction("Отметить все на странице",4289),false);
+  assert.equal(catalogAllAction("Снять все отметки",4289),false);
+  assert.equal(catalogAllAction("Отметить все",10001),false);
 });

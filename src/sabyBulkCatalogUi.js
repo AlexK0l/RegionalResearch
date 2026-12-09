@@ -12,13 +12,17 @@ const S={
   view:'[data-qa="ContractorCommon-filterCompany__view"]',
   chips:'[data-qa="ContractorCommon-filterCompany__view"] [data-qa="FilterView__block"]',
   list:'[data-qa="contractorMain-listBrowser__list"]',
-  selection:'[data-qa="toggleOperationsPanel"]'
+  selection:'[data-qa="toggleOperationsPanel"]',
+  operations:'[data-qa="controls-operationsPanelV"]',
+  counter:'[data-qa="controls-operations__simpleMultiSelector"]',
+  headerMark:'[data-qa="controls-CheckboxMarker"].controls-MultiSelector__checkbox',
+  export:'[data-qa="export"][data-name="export"]'
 };
 const fieldLabel="Введите наименование или ОКВЭД";
 const categoryRE=/^(?:49\.41(?:[ \u00a0:–—-]+Деятельность автомобильного грузового транспорта)?|Деятельность автомобильного грузового транспорта(?:[ \u00a0:–—-]+49\.41)?)$/iu;
-const allLabels=["Отметить все","Выбрать все","Отметить все записи","Выбрать все записи"];
+const allLabels=["Отметить все","Отметить всё","Выбрать все","Выбрать всё","Отметить все записи","Выбрать все записи","Отметить все компании","Выбрать все компании","Отметить все организации","Выбрать все организации","Отметить все найденные","Выбрать все найденные"];
 const exportLabels=["Выгрузить","Выгрузить в файл"];
-const excelLabels=["Excel","XLS","XLSX"];
+const excelLabels=["Excel","XLS","XLSX","*.xls","*.xlsx","В Excel"];
 export const isCatalogCategory=x=>categoryRE.test(norm(x));
 function trusted(s){try{const u=new URL(s.url());return u.origin==="https://profile.saby.ru"&&!u.username&&!u.password;}catch{return false;}}
 export function isCatalogRoute(p){
@@ -123,7 +127,10 @@ export async function inspectCatalogSurfaces(page,stage,emit=null){
   for(const s of surfaces(page).slice(0,8)){
     const v=await s.evaluate(({labels})=>{
       const allow=new Set(labels),norm=x=>String(x??"").replace(/\s+/gu," ").trim();
-      const known=x=>{const v=norm(x);return allow.has(v)||/^(?:49\.41[ :–—-]+Деятельность автомобильного грузового транспорта|Деятельность автомобильного грузового транспорта[ :–—-]+49\.41)$/iu.test(v)?v:null;};
+      const known=x=>{const v=norm(x);return allow.has(v)||
+        /^(?:Найдено|Отмечено|Выбрано)\s*:?\s*(?:[0-9]{1,5}(?: [0-9]{3})?|вс[её])$/iu.test(v)||
+        /^(?:Отметить|Выбрать) вс[её](?: (?:записи|компании|организации|найденные))?(?:\s*\([0-9 ]{1,8}\)|\s+[0-9 ]{1,8})?$/iu.test(v)||
+        /^(?:49\.41[ :–—-]+Деятельность автомобильного грузового транспорта|Деятельность автомобильного грузового транспорта[ :–—-]+49\.41)$/iu.test(v)?v:null;};
       const safe=v=>typeof v==="string"&&/^[A-Za-z][A-Za-z0-9_.:/-]{1,120}$/.test(v)&&!/[a-f0-9]{16,}|\d{6,}|token|password|cookie|secret|session/i.test(v);
       const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&s.visibility!=="hidden"&&s.display!=="none";};
       const result=[],keys=new Set();
@@ -555,47 +562,132 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
   return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
     chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true};
 }
-// Selection mode in live Wasaby can expose the all action only through
-// a selected-count dropdown, or only after one ordinary row has been
-// marked. Marking is ephemeral and covered by the durable restore guard.
-// No export action occurs until the exact complete count is attested.
-async function selectionCounter(p){
-  const re=/^(?:Отмечено|Выбрано)(?:\s*:?\s*[0-9]+(?:[ \u00a0\u202f][0-9]{3})*)?$/u;
-  return across(p,s=>{
-    const structured=vis(s.locator('[data-qa="controls-Dropdown__content"],[role="button"],button').filter({hasText:re}));
-    return structured.or(vis(s.getByRole("button",{name:re})));
-  });
+// Real 9 December catalog log: the count link is a clickable span
+// controls-operations__simpleMultiSelector, not a role=button and not
+// a controls-Dropdown__content. The separate header checkbox is a
+// Wasaby CheckboxMarker. Scope both to the actual operations panel.
+async function operationControl(p,selector){
+  const panel=await unique(vis(p.locator(S.operations)));
+  return panel?unique(vis(panel.locator(selector))):null;
 }
+export function catalogAllAction(text,count){
+  const n=norm(text);
+  if(!Number.isSafeInteger(count)||count<1||count>10000)return false;
+  const m=n.match(/^(?:Отметить|Выбрать) вс[её](?: (?:записи|компании|организации|найденные))?(?:\s*(?:\(([0-9 ]+)\)|([0-9 ]+)))?$/iu);
+  return Boolean(m&&(!m[1]&&!m[2]||Number((m[1]||m[2]).replace(/\s/gu,""))===count));
+}
+async function allSelectionAction(p,count){
+  const re=/^(?:Отметить|Выбрать) вс[её](?: (?:записи|компании|организации|найденные))?(?:\s*(?:\([0-9 \u00a0\u202f]+\)|[0-9 \u00a0\u202f]+))?$/iu;
+  const found=await across(p,s=>controls(s,allLabels).or(vis(s.getByText(re))).or(vis(s.getByRole("menuitem",{name:re}))));
+  if(!found)return null;
+  const captions=await found.evaluate(e=>[e.innerText,e.getAttribute("title"),e.getAttribute("aria-label")]);
+  return captions.some(x=>catalogAllAction(x,count))?found:null;
+}
+async function selectionCounter(p){
+  const actual=await operationControl(p,S.counter);
+  if(actual){
+    const text=norm(await actual.innerText());
+    // Known selector from the real catalog; the text is independently
+    // checked, so a similarly named unrelated operation cannot match.
+    if(/^(?:Отметить|Отмечено|Выбрано)(?:\s*:?\s*(?:[0-9]+(?: [0-9]{3})*|вс[её]))?$/iu.test(text))return actual;
+  }
+  const re=/^(?:Отмечено|Выбрано)(?:\s*:?\s*[0-9]+(?:[ \u00a0\u202f][0-9]{3})*)?$/u;
+  return across(p,s=>vis(s.locator('[data-qa="controls-Dropdown__content"],[role="button"],button').filter({hasText:re})).or(vis(s.getByRole("button",{name:re}))));
+}
+async function exportControl(p){
+  const actual=await operationControl(p,S.export);
+  if(actual&&norm(await actual.getAttribute("title"))==="Выгрузить"){
+    return await unique(vis(actual.locator(".controls-Button_clickable")))||actual;
+  }
+  return across(p,s=>controls(s,exportLabels,{text:false}));
+}
+// Ordinary list selection is reversible. No export button is clicked
+// by this state machine. An explicit all-menu action, the real count
+// link, and the header mark are tried only once each. The actual
+// selected count must equal the entire filtered count, not the
+// number of rows rendered on one page.
 async function selectAllCatalog(p,bounded,exact,emit){
   await clickObserved(p,S.selection);
-  let all=await poll(()=>across(p,s=>controls(s,allLabels)),3000);
-  if(!all){
-    let counter=await poll(()=>selectionCounter(p),2000);
-    if(!counter){
-      const initial=await stable(p,s=>s.matchedCount===bounded.matchedCount&&!(s.selectedCount>0));
-      need(initial,"SELECTION_INITIAL_STATE");
-      // This exact checkbox cell was observed in the real catalog log.
-      // Select one intentionally, not an arbitrary unlabelled action.
-      const cells=vis(p.locator(S.list+' [data-qa="cell"].controls-Grid__row-cell-checkbox-default'));
-      need(await cells.count()>0,"SELECT_ALL_CONTROL");
-      const cell=cells.first();
-      await action("FIRST_MARK_HOVER",()=>cell.hover({timeout:4000}));
-      const box=await unique(vis(cell.getByRole("checkbox").or(cell.locator('[data-qa="checkbox"]'))));
-      await action("FIRST_MARK",()=> (box||cell).click({timeout:4000}));
-      need(await stable(p,s=>s.matchedCount===bounded.matchedCount&&s.selectedCount===1),"FIRST_MARK_COUNT");
-      if(bounded.matchedCount===1)return stable(p,exact);
-      all=await poll(()=>across(p,s=>controls(s,allLabels)),2000);
-      if(!all)counter=await poll(()=>selectionCounter(p),3000);
-    }
-    if(!all&&counter){
-      await action("OPEN_SELECTION_COUNTER",()=>counter.click({timeout:5000}));
-      all=await control(p,allLabels);
-    }
+  const same=s=>s.matchedCount===bounded.matchedCount&&catalogFilterDigest(s.chips)===catalogFilterDigest(bounded.chips);
+  const partial=s=>same(s)&&!(s.selectedCount>bounded.matchedCount);
+  let current=await stable(p,partial,7000);
+  need(current,"SELECTION_INITIAL_STATE");
+  const count=bounded.matchedCount;
+  if(exact(current))return current;
+  async function clickAll(all){
+    need(await stable(p,partial,6000),"SELECTION_CHANGED");
+    await action("SELECT_ALL",()=>all.click({timeout:5000}));
+    return stable(p,exact);
+  }
+  let all=await poll(()=>allSelectionAction(p,count),2500);
+  if(all)return clickAll(all);
+  let counter=await poll(()=>selectionCounter(p),1800);
+  let header=await operationControl(p,S.headerMark);
+  if(!counter&&!header){
+    // If the toolbar is only instantiated after the first mark, use
+    // precisely the observed checkbox column, never a generic cell.
+    need(!(current.selectedCount>0),"SELECTION_INITIAL_STATE");
+    const cells=vis(p.locator(S.list+' [data-qa="cell"].controls-Grid__row-cell-checkbox-default'));
+    need(await cells.count()>0,"SELECT_ALL_CONTROL");
+    const cell=cells.first();
+    await action("FIRST_MARK_HOVER",()=>cell.hover({timeout:4000}));
+    const box=await unique(vis(cell.getByRole("checkbox").or(cell.locator('[data-qa="checkbox"]'))));
+    await action("FIRST_MARK",()=> (box||cell).click({timeout:4000}));
+    current=await stable(p,s=>same(s)&&s.selectedCount===1);
+    need(current,"FIRST_MARK_COUNT");
+    if(exact(current))return current;
+    counter=await poll(()=>selectionCounter(p),3500);
+    header=await operationControl(p,S.headerMark);
+    all=await allSelectionAction(p,count);
+    if(all)return clickAll(all);
+  }
+  let counterClicked=false;
+  async function useCounter(c){
+    if(!c||counterClicked)return null;
+    need(await stable(p,partial,6000),"SELECTION_CHANGED");
+    counterClicked=true;
+    emit?.({stage:"selection_method",method:"selected_count_link"});
+    await action("OPEN_SELECTION_COUNTER",()=>c.click({timeout:5000}));
+    // This link may directly mark all, or expose a popup. Wait for
+    // either observable outcome, rather than assuming menu semantics.
+    const outcome=await poll(async()=>{
+      const s=await state(p);
+      if(s?.settled&&s.searchEmpty&&exact(s))return {full:true};
+      const l=await allSelectionAction(p,count);
+      return l?{all:l}:null;
+    },6500);
+    await inspectCatalogSurfaces(p,"selection_count_menu",emit);
+    if(outcome?.full)return stable(p,exact);
+    if(outcome?.all)return clickAll(outcome.all);
+    return null;
+  }
+  let selected=await useCounter(counter);
+  if(selected)return selected;
+  // The actual header marker can select all records directly, or only
+  // the current page. Never infer completeness from its checked icon.
+  // When the previous count-link action exposed an unresolved popup,
+  // Playwright's ordinary hit-target check prevents a click through it.
+  header=await operationControl(p,S.headerMark);
+  if(header){
+    current=await stable(p,partial,6000);
+    need(current,"SELECTION_CHANGED");
+    if(exact(current))return current;
+    emit?.({stage:"selection_method",method:"header_checkbox",selected:current.selectedCount});
+    await action("HEADER_MARK",()=>header.click({timeout:5000}));
+    const after=await poll(async()=>{
+      const s=await state(p);
+      if(s?.settled&&s.searchEmpty&&exact(s))return {full:true};
+      const l=await allSelectionAction(p,count);
+      return l?{all:l}:null;
+    },7000);
+    await inspectCatalogSurfaces(p,"selection_header_result",emit);
+    if(after?.full)return stable(p,exact);
+    if(after?.all)return clickAll(after.all);
+    if(!counterClicked)selected=await useCounter(await selectionCounter(p));
+    if(selected)return selected;
   }
   await inspectCatalogSurfaces(p,"selection_panel",emit);
-  need(all,"SELECT_ALL_CONTROL");
-  await action("SELECT_ALL",()=>all.click({timeout:5000}));
-  return stable(p,exact);
+  throw Error("SABY_CATALOG_UI_SELECT_ALL_CONTROL");
 }
 export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit=null}={}){
   need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"LIMIT");
@@ -610,7 +702,7 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
   await inspectCatalogSurfaces(p,"selected_all",emit);
   need(selected,"SELECTION_COUNT");
   const batch={region,scope,count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips)};
-  need(await control(p,exportLabels,{text:false}),"EXPORT_MENU_CONTROL");
+  need(await poll(()=>exportControl(p),8000),"EXPORT_MENU_CONTROL");
   return {batch,adapter:{
     select:async b=>{need(b===batch&&await stable(p,exact),"SELECTION_CHANGED");},
     attest:async b=>{
@@ -619,7 +711,7 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
     },
     exportSelected:async b=>{
       need(b===batch&&await stable(p,exact),"PRE_EXPORT_SELECTION");
-      const button=await across(p,s=>controls(s,exportLabels,{text:false}));need(button,"EXPORT_CONTROL_CHANGED");
+      const button=await exportControl(p);need(button,"EXPORT_CONTROL_CHANGED");
       for(const s of surfaces(p))need(await controls(s,excelLabels).count()===0,"EXCEL_ALREADY_VISIBLE");
       // The acquisition ledger has reserved the account before this
       // click, including if this account directly initiates a download.
@@ -640,7 +732,10 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
         await inspectCatalogSurfaces(p,file?"download_observed":"download_unconfirmed",emit);
         need(file&&extra===0&&await action("DOWNLOAD_RESULT",()=>file.failure())===null,"DOWNLOAD_UNCONFIRMED");
         const filename=await file.path();
-        need(typeof filename==="string"&&/\.xlsx$/i.test(file.suggestedFilename()),"DOWNLOAD_FORMAT");
+        // The help calls the export XLS; some accounts use the older
+        // filename extension for an OOXML file. Preserve the bytes and
+        // let the existing strict ZIP/header parser prove the format.
+        need(typeof filename==="string"&&/\.xlsx?$/i.test(file.suggestedFilename()),"DOWNLOAD_FORMAT");
         const st=await fs.stat(filename);need(st.isFile()&&st.size>0&&st.size<=64*1024*1024&&extra===0,"DOWNLOAD_SIZE");
         return fs.readFile(filename);
       }finally{p.off("download",observe);}

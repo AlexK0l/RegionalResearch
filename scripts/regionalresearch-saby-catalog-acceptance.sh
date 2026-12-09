@@ -37,8 +37,24 @@ JS
 check_queue
 
 echo "=== RESOURCE CHECK ==="
-test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 1179648
-test "$(df -Pm /var/tmp | awk 'END {print $4}')" -ge 1024
+MEM=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+DISK=$(df -Pm /var/tmp | awk 'END {print $4}')
+echo "MEM_AVAILABLE_MIB=$((MEM / 1024)) REQUIRED=1152"
+echo "DISK_AVAILABLE_MIB=$DISK REQUIRED=1024"
+if [ "$MEM" -lt 1179648 ]; then
+  echo "INSUFFICIENT_MEMORY_NO_ACCEPTANCE"
+  exit 1
+fi
+if [ "$DISK" -lt 1024 ]; then
+  echo "=== CLEAN REGENERABLE APT PACKAGE CACHE ==="
+  apt-get clean
+  DISK=$(df -Pm /var/tmp | awk 'END {print $4}')
+  echo "DISK_AVAILABLE_MIB_AFTER_CACHE_CLEAN=$DISK REQUIRED=1024"
+fi
+if [ "$DISK" -lt 1024 ]; then
+  echo "INSUFFICIENT_DISK_NO_ACCEPTANCE"
+  exit 1
+fi
 mapfile -t BENV < <(
   python3 - "$PID" <<'PY'
 import sys
@@ -89,5 +105,6 @@ echo "=== VERIFY PRODUCTION UNCHANGED ==="
 test "$(sudo -u regionalresearch git rev-parse HEAD)" = "$OLD"
 systemctl is-active --quiet regionalresearch
 check_queue
+df -h "$APP" /var/tmp
 echo "CATALOG_ACCEPTANCE_EXIT $rc"
 exit "$rc"

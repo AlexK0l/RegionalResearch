@@ -274,3 +274,59 @@ test("browser: same-region categories keep the region and a killed filtered cata
   const registry=openSabyCompanyRegistry({filename:env.SABY_COMPANY_REGISTRY_PATH,account:sabyRegistryAccount(env.SABY_LOGIN),readOnly:true});
   try{assert.equal(registry.summary().companies,2);}finally{registry.close();}
 });
+
+
+// Fixture derived from the exact 9 December operations-panel log.
+// Both real controls are unlabelled Wasaby div/span, with no role or
+// title. A checked header may select just a page; it must never be
+// treated as proof that the entire filtered list is marked.
+function realOperationsFixture(base64,{mode,partial=false}){
+  const total=partial?3:2;
+  return '<!doctype html><meta charset="utf-8"><style>button,span,div{margin:2px;padding:2px}[hidden]{display:none!important}</style>'+
+    '<div data-qa="ContractorCommon-filterCompany__view"><div data-qa="FilterView__block">'+regionLabel+'</div><div data-qa="FilterView__block">'+category+'</div></div>'+
+    '<div>Найдено '+total+'</div><div data-qa="contractorMain-listBrowser__list"><div data-qa="cell" class="controls-Grid__row-cell-checkbox-default" id="row">□</div></div>'+
+    '<div data-qa="toggleOperationsPanel" title="Отметить" id="toggle">Отметить</div>'+
+    '<div data-qa="controls-operationsPanelV" id="operations" hidden>'+
+    '<div class="controls-operationsPanelV__multiSelector"><div data-qa="controls-CheckboxMarker" class="controls-CheckboxMarker controls-MultiSelector__checkbox controls-CheckboxMarker__state-null" id="header">□</div>'+
+    '<div class="controls-operationsPanelV__container"><span data-qa="controls-operations__simpleMultiSelector" class="controls-BaseButton controls-Button_clickable" id="counter"><span>Отмечено 1</span></span></div></div>'+
+    '<div class="controls-operationsPanelV__actions"><div data-qa="export" data-name="export" title="Выгрузить" id="export"><span class="controls-Button_clickable"><span>Выгрузить</span></span></div></div></div>'+
+    '<div id="selectionMenu" hidden><div role="menuitem" id="all">Отметить всё ('+total+')</div><div role="menuitem" id="none">Снять все отметки</div></div>'+
+    '<div id="formatMenu" hidden><span title="Excel" id="excel"><span>Excel</span></span><span title="PDF" id="pdf">PDF</span></div>'+
+    '<script>'+
+    'window.actions={mark:0,counter:0,header:0,select:0,export:0,excel:0};const $=id=>document.getElementById(id);'+
+    'const full=()=>{$("counter").textContent="Отмечено '+total+'";$("header").className="controls-CheckboxMarker controls-MultiSelector__checkbox controls-CheckboxMarker__state-true";$("selectionMenu").hidden=true;};'+
+    '$("toggle").onclick=()=>{};$("row").onclick=()=>{actions.mark++;$("operations").hidden=false;};'+
+    '$("counter").onclick=()=>{actions.counter++;'+(mode==="direct"?'full();':mode==="menu"?'$("selectionMenu").hidden=false;':'')+'};'+
+    '$("header").onclick=()=>{actions.header++;'+(partial?'$("counter").textContent="Отмечено 2";$("header").className="controls-CheckboxMarker controls-MultiSelector__checkbox controls-CheckboxMarker__state-true";':'full();')+'};'+
+    '$("all").onclick=()=>{actions.select++;full();};$("none").onclick=()=>{throw Error("unexpected unmark");};'+
+    '$("export").onclick=()=>{actions.export++;$("formatMenu").hidden=false;};'+
+    '$("excel").onclick=()=>{actions.excel++;const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xls";document.body.appendChild(a);a.click();};'+
+    '$("pdf").onclick=()=>{throw Error("PDF is not a standard workbook");};</script>';
+}
+async function realOperationsPage(t,options){
+  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();
+  const base64=workbook().toString("base64");
+  await context.route("**/*",route=>route.request().url()===CATALOG?
+    route.fulfill({contentType:"text/html; charset=utf-8",body:realOperationsFixture(base64,options)}):route.abort());
+  await openCatalogDocument(page);return page;
+}
+for(const mode of ["direct","menu","header"])test("browser: real-shaped Wasaby operations count/checkbox, full selection and Excel acquisition; mode="+mode,{skip:!enabled,timeout:90000},async t=>{
+  const page=await realOperationsPage(t,{mode});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-real-operation-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const observed=await observeRegionalCatalogFilter(page,{region,regionLabel,category:{code:"49.41",label:"Деятельность автомобильного грузового транспорта"}});
+  const prepared=await prepareVerifiedCatalogBatch(page,{observed,maxRows:10000});
+  let imports=0;
+  const result=await acquireCatalogBatch({...prepared,account,cycleId,ledgerRoot:fs.realpathSync(dir),allowNewExport:true,
+    registry:{importSource(x){imports++;assert.equal(x.rows.length,2);return {id:"fixture",inserted:2};}}});
+  assert.equal(result.status,"imported");assert.equal(imports,1);
+  assert.deepEqual(await page.evaluate(()=>actions),{mark:1,counter:1,header:mode==="header"?1:0,select:mode==="menu"?1:0,export:1,excel:1});
+});
+test("browser: checked header with only a partial list count cannot order any Excel",{skip:!enabled,timeout:60000},async t=>{
+  const page=await realOperationsPage(t,{mode:"header",partial:true});
+  const observed=await observeRegionalCatalogFilter(page,{region,regionLabel,category:{code:"49.41",label:"Деятельность автомобильного грузового транспорта"}});
+  await assert.rejects(prepareVerifiedCatalogBatch(page,{observed,maxRows:10000}),/SELECT_ALL_CONTROL/);
+  const trace=await page.evaluate(()=>actions);assert.equal(trace.mark,1);assert.equal(trace.header,1);assert.equal(trace.export,0);assert.equal(trace.excel,0);
+});

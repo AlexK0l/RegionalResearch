@@ -299,3 +299,44 @@ switching, recover the actual pending-filter scenario, complete a
 native-shaped Excel download and SQLite import, and prove that the
 original filter returns and no duplicate order is sent. The
 provider's live selection/download controls are still unverified.
+
+## Live 9 December: restored original catalog, verified 4,289 freight companies
+
+The 0bedce6 live acceptance passed 20 tests. Disk space initially
+prevented admission (742 MiB free, 97% used); apt package cache
+cleanup allowed the same guarded run. It restored the previous
+region-only catalog and cleared the pending restore marker. The
+automatic freight filter then returned 4,289 companies. The first
+ordinary row was successfully marked, but no export was ordered:
+the real count link is a Wasaby span with
+data-qa=controls-operations__simpleMultiSelector inside
+controls-operationsPanelV, and the header mark is
+controls-CheckboxMarker with class controls-MultiSelector__checkbox.
+Neither has the generic role/button attributes previously required.
+The export action itself is data-qa=export, data-name=export.
+Restoration passed after the failed selection; no database or
+checkpoint changes occurred.
+
+The consolidated selection state machine now recognizes the observed
+operations-panel controls, handles direct all marking or a count
+link's popup and the header checkbox, and admits only the exact
+complete filtered selected count. A count-bearing "mark all" caption
+must match the filtered total. A checked checkbox with a partial
+count is insufficient. Standard Excel and the provider's documented
+XLS filename variant are accepted only as downloaded bytes; the
+existing strict OOXML parser still verifies the actual content,
+columns, identities and complete row count before import.
+
+The new Chromium fixtures reproduce the observed div/span markup,
+initial single mark, direct marking, counted menu and header
+variants, full standard workbook import, and rejection of a partial
+checked list. No provider quotas or account changes are used by
+these fixtures. The real provider selection and download remain
+unproven until an accepted native workbook is imported.
+
+The acceptance launcher now prints the actual disk and memory gate,
+and, if needed, cleans only the regenerable apt package cache before
+rechecking the same thresholds. It does not lower disk/memory
+requirements, remove database files or backups, or install a release.
+The VPS root filesystem remains capacity-constrained and should be
+expanded or safely maintained independently of Saby tuning.
