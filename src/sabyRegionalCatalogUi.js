@@ -31,6 +31,15 @@ const operation=(p,selector)=>unique(vis(p.locator(q.ops+" "+selector)));
 function menuList(p){
  return vis(p.locator(q.popup+" "+q.menu));
 }
+// 11 Dec live markup: data-qa=item, data-name=menu, inside
+// Controls/menu:Popup. Match the complete row caption and click the
+// actual menu row, not a header or an unrelated "all" label.
+async function menuItem(menu,caption){
+ const rows=vis(menu.locator('[data-qa="item"]').filter({hasText:caption}));
+ const n=await rows.count();
+ if(n)return n===1?rows:null;
+ return uniqueCatalogControl(vis(menu.getByText(caption)));
+}
 // Only bounded captions inside the actual provider menu are logged.
 // Do not dump whole documents or company records.
 async function menuCaptions(p,stage,emit){
@@ -82,7 +91,7 @@ async function chooseAll(p,observed,emit){
  const menu=await until(()=>unique(menuList(p)));
  need(menu,"MARK_MENU");
  await menuCaptions(p,"mark_menu",emit);
- const all=await until(async()=>uniqueCatalogControl(vis(menu.getByText(/^Вс[её]$/iu))));
+ const all=await until(()=>menuItem(menu,/^(?:Отметить\s+)?вс[её]$/iu));
  need(all,"ALL_MENU_ITEM");
  await click(all,"MARK_ALL");
  // A provider-enforced numeric selection limit is recorded as a
@@ -100,7 +109,7 @@ async function excelAction(p){
  if(!menu)return null;
  // Documented Excel format or the account's normal Excel template.
  // No custom template creation, PDF, or unrelated menu option.
- const standard=await uniqueCatalogControl(vis(menu.getByText(/^(?:Excel|В Excel|XLSX?|[*.]*xlsx?)$/iu)));
+ const standard=await menuItem(menu,/^(?:Excel|В Excel|(?:Стандартный )?шаблон Excel|Excel \(стандартный шаблон\)|XLSX?|[*.]*xlsx?)$/iu);
  if(standard)return standard;
  return null;
 }

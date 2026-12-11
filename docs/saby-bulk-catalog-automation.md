@@ -386,3 +386,20 @@ the actual Wasaby popup shape, bare "Все", no header click,
 both numeric and "all" selection counts, and direct or delayed
 Excel download. The Python dependency is checked before a large
 native order. These tests contain no real company data.
+
+### Live 11 December: exact selection menu
+
+The 0f8faee VPS run found 77,211 companies in the region, marked
+one and opened its count menu. The actual four captions are
+"Отметить все", "Снять", "Инвертировать", "Отобрать отмеченные".
+The previous direct adapter incorrectly expected only "Все".
+The live markup confirms the exact clickable menu row is
+data-qa=item, data-name=menu, inside Controls/menu:Popup.
+It did not order a workbook, and the original filter and research
+were restored unchanged. The new adapter selects the unique actual
+menu row with the observed full caption (also accepting bare "Все").
+Standard Excel captions are matched within the same menu, without
+creating a template or clicking other actions. The fixtures now
+reproduce the actual nested row and all four captions, plus
+ambiguous-row rejection and standard Excel name variants. The
+provider's export/download response has not yet been observed.
