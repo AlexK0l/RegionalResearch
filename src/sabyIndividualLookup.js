@@ -11,7 +11,7 @@ import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
  verifySabyPublicNameFallback,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
 import {readDirectSabyCatalog,waitDirectCatalog,prepareUnfilteredSabySearch,
- expandSabyAnyStatus,clickDirectResult,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
+ expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
  constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;}
@@ -22,11 +22,15 @@ const detail=p=>sabyCardRoute(p.url())==="detail";
 function priorKpps(row,inn){
  return [row["КПП"],row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:"",
    row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:""]
-   .map(x=>String(x??"").trim()).filter(Boolean);
+   .map(x=>String(x??"").trim()).filter(k=>/^\d{9}$/.test(k));
 }
 export function classifySabyIndividualOwner({inn,name,kpps=[],card,branch=false}={}){
  if(!card||card.inn!==inn)return "card_render_timeout";
  if(branch||card.branch||branchRE.test(card.title))return "card_branch_scope_unverified";
+ // A ceased label is a review only, not official liquidation proof.
+ // Do not wait for missing KPP or order an irrelevant report from a
+ // visibly inactive own card whose name and INN already agree.
+ if(card.ceased&&sabyNameMatches(name,card.title)&&(!card.kpp||!kpps.some(x=>x!==card.kpp)))return "company_ceased";
  if(!/^\d{9}$/.test(card.kpp||""))return "card_kpp_unverified";
  if(kpps.some(x=>x!==card.kpp))return "card_kpp_conflict";
  if(!sabyNameMatches(name,card.title))return "card_legal_name_unverified";
@@ -56,7 +60,7 @@ async function waitOwner(p,inn,ms){
      await sleep(300);
      const b=await readSabyIndividualOwner(p,inn);
      if(b&&JSON.stringify(a)===JSON.stringify(b)){
-       if(b.kpp||b.branch)return b;
+       if(b.kpp||b.branch||b.ceased)return b;
        last=b; // incomplete requisites can hydrate later
      }
    }
@@ -107,7 +111,12 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(await field.count()!==1||!list(p))fail("search_input_failed","systemic");
    await field.fill(inn,{timeout:5000});await field.press("Enter",{timeout:5000});
    submitted=true;emit({stage:"inn_submitted"});
-   const available=s=>s.inputExact&&!s.busy&&(s.rows.length>0||s.explicitEmpty||s.serviceError||s.capped);
+   const queryStarted=Date.now();
+   // An exact own-INN cell is positive navigation evidence. A blank
+   // banner can be an old render after input.fill, so do not act on it
+   // until the ordinary UI has had a bounded hydration interval.
+   const available=s=>s.inputExact&&!s.busy&&(s.rows.length>0||s.serviceError||s.capped||
+     s.explicitEmpty&&Date.now()-queryStarted>=1200);
    let state=await waitDirectCatalog(p,inn,available,Math.min(18000,settings.timeoutMs||45000));
    if(!state)fail("search_zero_unconfirmed");
    if(state.serviceError)fail("search_service_unavailable","systemic");
@@ -127,12 +136,12 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      // of cessation or a zero fleet, and cannot suppress future work.
      fail(state.explicitEmpty&&!state.activeEmpty?"search_confirmed_empty":"search_zero_unconfirmed");
    }
-   if(state.chips)fail("search_input_failed","systemic");
+   if(!directResultScope(state,expanded))fail("search_input_failed","systemic");
    const index=selectDirectInnRow(state.rows,name);
    if(index<0)fail("search_ambiguous");
    const selected=state.rows[index],origin=p.url();
    emit({stage:"result_selected",exact_rows:state.rows.length,branch: selected.branch,index});
-   await clickDirectResult(p,inn,state,index);
+   await clickDirectResult(p,inn,state,index,{expanded});
    if(timing)timing.search_ms=Math.round(performance.now()-started);
    const cardStarted=performance.now();
    const card=await waitOwner(p,inn,Math.min(18000,settings.timeoutMs||45000));

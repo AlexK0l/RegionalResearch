@@ -119,9 +119,20 @@ export async function expandSabyAnyStatus(p,inn,{settled=()=>false,beforeClick=(
  need(route(p),"ANY_STATUS_ROUTE");
  return true;
 }
-export async function clickDirectResult(p,inn,snapshot,index){
+// The only allowed scope change after a nationwide query is the
+// explicit user-visible "любом" status action. An unfamiliar newly
+// rendered status chip cannot prove absence, but does not prevent
+// navigation to a positively observed exact-INN result. Recheck it
+// unchanged before the click; still reject a reintroduced region.
+export function directResultScope(state,expanded=false){
+ return !!state&&(state.chips===0||expanded===true&&state.chips===1&&
+   state.restrictions.every(x=>(!x.field||/status/i.test(x.field))&&
+     !/область|\bобл\.?\s|республика|край|регион|округ/iu.test(x.label)));
+}
+export async function clickDirectResult(p,inn,snapshot,index,{expanded=false}={}){
  const now=await readDirectSabyCatalog(p,inn);
- need(now?.inputExact&&!now.busy&&!now.chips&&!now.capped&&
+ need(now?.inputExact&&!now.busy&&directResultScope(now,expanded)&&!now.capped&&
+   JSON.stringify(now.restrictions)===JSON.stringify(snapshot.restrictions)&&
    JSON.stringify(now.rows)===JSON.stringify(snapshot.rows),"RESULT_CHANGED");
  const rows=visible(p.locator(DIRECT_CATALOG_LIST+" "+DIRECT_RESULT).filter({has:
    p.locator(DIRECT_RESULT_INN).filter({hasText:new RegExp("^"+inn+"$")})}));

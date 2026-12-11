@@ -75,7 +75,7 @@ async function probe(page,c,settings){
  return {result,verified};
 }
 async function main(){
- need(process.argv.includes("--read-only-probe"),"EXPLICIT");
+ need(process.argv.includes("--accept-native-report"),"EXPLICIT");
  const initial=snapshot(),cases=initial.cases,results=[],controls=[];
  const profile=await fs.mkdtemp(path.join(os.tmpdir(),"rr-saby-direct-inn-"));
  const start=performance.now();
@@ -94,7 +94,10 @@ async function main(){
        global.gc?.();
        if(page.isClosed())break;
      }
-     if(results.length!==cases.length||results.some(x=>x.status==="technical_review"))return;
+     // Complete the positive end-to-end control even if an isolated
+     // diagnostic case remains unresolved. Do not mask failures:
+     // final certification separately requires all eight cases.
+     if(results.length!==cases.length||page.isClosed())return;
      const storeOpts={directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),account:settings.login,sweepId:sweep};
      const local=await readSabyStage12LocalReceipts(storeOpts);
      need(local,"EXISTING_LEDGER");
@@ -140,7 +143,10 @@ async function main(){
              orders===0&&saved?"verified_card_only":"unconfirmed",registry_saved:!!saved};
          }
        }finally{await session.close();}
-       break; // never order another report in this acceptance
+       // A fully verified visible fleet may need no Excel. In that
+       // case we may examine the next already-pending control. Any
+       // potential native order, uncertainty or rotation ends the run.
+       if(native.status!=="verified_card_only"||native.new_exports!==0||native.rotate)break;
      }
    },{env,acceptDownloads:true});
  }finally{await fs.rm(profile,{recursive:true,force:true});}

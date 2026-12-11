@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Stage full bounded individual native acceptance without deploying.
 # Run on an idle VPS as root, outside the production browser profile.
+# One ordinary native report may be ordered and durably recorded.
+# No production code, queue or checkpoint change.
 set -Eeuo pipefail
 umask 077
 APP=/opt/regionalresearch
@@ -104,7 +106,7 @@ systemd-run --unit="$unit" --wait --pipe --collect \
   --property=KillMode=control-group \
   "${BENV[@]}" --setenv=TMPDIR="$STAGE/runtime" \
   "$NODE" --expose-gc --max-old-space-size=384 --env-file="$APP/.env" \
-  "$STAGE/scripts/saby-direct-inn-probe.mjs" --read-only-probe
+  "$STAGE/scripts/saby-direct-inn-probe.mjs" --accept-native-report
 rc=$?
 set -e
 echo "=== VERIFY PRODUCTION UNCHANGED ==="

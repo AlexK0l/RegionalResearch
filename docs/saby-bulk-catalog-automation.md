@@ -523,3 +523,13 @@ applies a verified result only to the separate registry. It leaves
 the latest regional checkpoint byte-identical. Card-only and
 unresolved report outcomes cannot certify the native export route.
 No browser run or production deployment is claimed by this commit.
+
+The normal status-expansion action can introduce a status chip.
+A stable exact-INN positive result remains navigable after that
+one observed action; a newly reintroduced regional filter does
+not. The acceptance command explicitly opts into at most one
+native report. If the selected control's visible data already
+satisfy its fleet gap, it may examine another already-pending
+control (no duplicate Excel order). The individual acceptance
+still fails overall if any required diagnostic or the guarded
+native Excel/registry path remains unverified.

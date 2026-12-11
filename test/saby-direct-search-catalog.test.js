@@ -29,13 +29,13 @@ function fixtureBody(variant="active"){
  '<div id="result" class="company" data-qa="contractorMain-listBrowser__cellMain" hidden><div class="contractor-common-Templates__mainCell_line"><span>'+(variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+' Тестовый регион </span><span class="contractor-common-Templates__mainCell_Inn"><mark>'+inn+'</mark></span></div></div>'+
  '<div id="other" class="company" data-qa="contractorMain-listBrowser__cellMain" hidden><div class="contractor-common-Templates__mainCell_line">Другая, ООО <span class="contractor-common-Templates__mainCell_Inn">'+foreign+'</span></div></div>'+
  '</div></div></div></div>'+
- '<div id="card" data-qa="contractorCard-dialog-Stack" hidden><div data-qa="headersNew-Content"><h1>'+(variant==="name_conflict"?"Другая, ООО":variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+'</h1></div><div data-qa="ContractorCard-About-ИНН"><div class="contractor-Dialog_About-publicINN_label">ИНН</div><div class="contractor-Dialog_INNKPP-pointer">'+inn+'</div></div><div>КПП</div><div>'+kpp+'</div>'+
+ '<div id="card" data-qa="contractorCard-dialog-Stack" hidden><div data-qa="headersNew-Content"><h1>'+(variant==="name_conflict"?"Другая, ООО":variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+'</h1></div><div>Реквизиты</div><div data-qa="ContractorCard-About-ИНН"><div class="contractor-Dialog_About-publicINN_label">ИНН</div><div class="contractor-Dialog_INNKPP-pointer">'+inn+'</div></div><div>КПП</div><div>'+kpp+'</div>'+
  (variant==="ceased"?'<div>Деятельность прекращена</div>':'')+(variant==="branch"?'<div>Филиал</div><div>Головная компания</div>':'')+'</div>'+
  '<script>window.trace=[];const $=id=>document.getElementById(id);$("filter").onclick=()=>{trace.push("filter");$("panel").hidden=false};$("reset").onclick=()=>{trace.push("reset");$("region")?.remove()};$("find").onclick=()=>{trace.push("find");$("chipCloud").remove();$("default").hidden=false;$("count").textContent="Найдено 10 822 185";$("panel").hidden=true};'+
  '$("query").onkeydown=e=>{if(e.key!=="Enter")return;trace.push("search");$("count").textContent="Найдено 1 компания";$("other").hidden=false;'+
  (["ceased","duplicate"].includes(variant)?'$("empty").hidden=false;':'$("result").hidden=false;')+'};'+
- '$("any").onclick=()=>{trace.push("any");$("empty").hidden=true;$("result").hidden=false};'+
- '$("result").onclick=()=>{trace.push("card");history.pushState({}, "", "/page/contractor-info?inn='+inn+'&id=12345678-1234-1234-1234-123456789abc");$("catalog").hidden=true;$("card").hidden=false};$("other").onclick=()=>trace.push("WRONG");</script>';
+ '$("any").onclick=()=>{trace.push("any");$("empty").hidden=true;$("result").hidden=false;const w=$("default").querySelector(".controls-FilterView__text-wrapper");w.className="controls-FilterView__text-wrapper controls-FilterView__text_state_cloud";w.setAttribute("name","Status");w.textContent="В любом статусе"};'+
+ '$("result").onclick=()=>{trace.push("card");history.pushState({}, "", "/page/contractor-info?id=12345678-1234-1234-1234-123456789abc");$("catalog").hidden=true;$("card").hidden=false};$("other").onclick=()=>trace.push("WRONG");</script>';
 }
 async function fixture(t,variant){
  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
@@ -69,4 +69,12 @@ test("a named applied region cannot masquerade as the default enabled block",{sk
  const p=await fixture(t);
  await p.evaluate(()=>{const w=document.querySelector('[name="Region"]');w.className="controls-FilterView__text-wrapper controls-FilterView__text_state_enabled";});
  assert.ok((await readDirectSabyCatalog(p)).chips>0);
+});
+
+test("duplicate any-status actions never receive a click",{skip:!enabled,timeout:30000},async t=>{
+ const p=await fixture(t,"duplicate");
+ await prepareUnfilteredSabySearch(p);
+ const input=p.locator("#query");await input.fill(inn);await input.press("Enter");
+ assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>true}),false);
+ assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find","search"]);
 });
