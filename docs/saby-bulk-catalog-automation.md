@@ -459,3 +459,32 @@ checkpoint. It does not order an Excel, import data, or consume an
 attempt. It reports name/KPP mismatch and real list state; unresolved
 identity cases remain reviews. This candidate is not yet a deployed
 or live-certified individual-search release.
+
+#### Live probe correction: two remembered filter chips and real source names
+
+The first individual acceptance (da70e94) did not submit ANY of eight
+INNs: all eight attempts stopped at FILTER_RESET_CONTROL with two
+visible filter chips. The original fixture had a single always-visible
+reset cross; the account's cloud reset is hover-dependent. Reuse the
+previously live-accepted full panel "Сбросить" / "Найти" sequence, and
+verify the settled catalog has zero chips before proceeding. The fixture
+has two chips and a hidden cloud cross, and also checks the exact panel
+reset caption. The direct search requires current exact query text even
+on cold navigation; the scoped permanent-empty proof is disabled for
+this path until an all-status source is positively established.
+
+The earlier log also establishes a real data discrepancy:
+the saved target name for 6219009206 is ООО «Карьер», whereas the
+operator's actual Saby screenshot is ООО «Дороги 62». This is not a
+legal-form normalization issue. A same-INN navigation may diagnose it,
+but existing independent name/owner proof is mandatory before collection.
+No automatic CRM renaming or branch-to-parent contact transfer is added.
+
+The new native probe stops immediately after a shared preflight error,
+reports safe control diagnostics once, and exits nonzero if the known
+ceased-company lookup is not verified, the documented name-conflict
+case is not examined, fewer than all eight cases are attempted, or a
+systemic search failure occurs. Review cases alone do not prove a
+successful probe. The previous shell's four skipped local Chromium
+tests are no longer presented as acceptance; actual browser regression
+tests run in the CI Chromium job.

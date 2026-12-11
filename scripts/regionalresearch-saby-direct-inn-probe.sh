@@ -68,7 +68,7 @@ for key in ["HOME","DISPLAY","PLAYWRIGHT_BROWSERS_PATH","XDG_CONFIG_HOME","XDG_C
 PY
 )
 test "${#BENV[@]}" = 5
-echo "=== FETCH EXACT CATALOG ACCEPTANCE ==="
+echo "=== FETCH EXACT DIRECT INN PROBE ==="
 sudo -u regionalresearch git fetch --no-tags origin feat/saby-direct-inn-search
 test "$(sudo -u regionalresearch git rev-parse FETCH_HEAD)" = "$REV"
 sudo -u regionalresearch git merge-base --is-ancestor "$OLD" "$REV"
@@ -86,7 +86,12 @@ find "$STAGE/src" "$STAGE/scripts" "$STAGE/test" -type f -exec chmod 644 {} +
 chmod 644 "$STAGE/package.json"
 "$NODE" --check "$STAGE/scripts/saby-direct-inn-probe.mjs"
 "$NODE" --check "$STAGE/src/sabyDirectSearchCatalog.js"
-sudo -u regionalresearch "$NODE" --test "$STAGE/test/saby-direct-search-catalog.test.js"
+# Browser fixtures run with SABY_CATALOG_BROWSER_FIXTURES=1 in CI.
+# Do not present four skipped fixture tests as local acceptance.
+"$NODE" --check "$STAGE/src/sabyBrowser.js"
+"$NODE" --check "$STAGE/src/sabyBulkCatalogUi.js"
+"$NODE" --check "$STAGE/test/saby-direct-search-catalog.test.js"
+echo "PROBE_SOURCE_SYNTAX_VERIFIED; BROWSER_FIXTURES_IN_CI"
 check_queue
 
 echo "=== READ-ONLY EXACT INN SEARCH PROBE ==="

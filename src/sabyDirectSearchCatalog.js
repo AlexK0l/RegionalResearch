@@ -4,10 +4,10 @@
 // lookup must not inherit that filter or mistake the active-only empty
 // result for a missing legal entity.
 import {setTimeout as sleep} from "node:timers/promises";
+import {clearCatalogFiltersForIndividualSearch} from "./sabyBulkCatalogUi.js";
 export const DIRECT_CATALOG_LIST='[data-qa="contractorMain-listBrowser__list"]';
 const FILTER='[data-qa="ContractorCommon-filterCompany__view"]';
-const CHIP='[data-qa="FilterView__block"]';
-const RESET='[data-qa="FilterView__iconReset"]';
+ 
 const EMPTY='[data-qa="contractorMain-listBrowser__listTemplate"]';
 const LINK='[data-qa="hint-Template-Markup__link"]';
 const visible=l=>l.filter({visible:true});
@@ -65,24 +65,20 @@ export async function prepareUnfilteredSabySearch(p,{timeoutMs=8000}={}){
  const initial=await waitFor(p,s=>!s.busy,timeoutMs);
  need(initial,"CATALOG_NOT_READY");
  if(!initial.chips)return {changed:false};
- // Observed cloud-reset icon with exact nested "Сбросить" caption.
- // Deliberately clear catalog filters once BEFORE entering a new INN.
- // Multiple unrelated reset icons or residual chips fail closed.
- const view=visible(p.locator(FILTER));
- need(await view.count()===1,"FILTER_VIEW");
- const chip=visible(view.locator(CHIP));
- if(await chip.count()===1)await chip.hover({timeout:3000});
- const reset=visible(view.locator(RESET).filter({has:p.locator('[title="Сбросить"]')}));
- need(await reset.count()===1,"FILTER_RESET_CONTROL");
- await reset.click({timeout:5000});
- const done=await waitFor(p,s=>!s.busy&&s.chips===0,timeoutMs);
+ // The live probe had TWO chips, not the single hover-visible cross
+ // shown by the first saved HTML. Use the already accepted full
+ // filter panel "Сбросить" -> "Найти" action for all chips.
+ await clearCatalogFiltersForIndividualSearch(p);
+ const done=await waitFor(p,s=>!s.busy&&s.chips===0,Math.max(15000,timeoutMs));
  need(done,"FILTER_NOT_CLEARED");
  return {changed:true};
 }
-export async function expandSabyAnyStatus(p,inn,{settled=()=>false,wait=sleep}={}){
- // A stable explicit empty result and completed exact query, not a
- // missing INN fragment or unrelated global spinner, authorize the
- // ordinary public UI action. The caller allows ONE attempt per search.
+export async function expandSabyAnyStatus(p,inn,{settled=()=>false,beforeClick=()=>{},wait=sleep}={}){
+ // The caller has successfully submitted the exact query and checks
+ // provider errors. Two fresh, stable, scoped explicit empty reads
+ // authorize this reversible status-filter action. No result or
+ // permanent absence proof follows from the click itself. The caller
+ // allows ONE attempt per search.
  const read=()=>readDirectSabyCatalog(p,inn);
  const a=await read();
  const eligible=x=>x?.inputExact===true&&x.activeEmpty===true&&x.busy===false;
@@ -94,6 +90,7 @@ export async function expandSabyAnyStatus(p,inn,{settled=()=>false,wait=sleep}={
  need(await l.count()===1&&route(p),"ANY_STATUS_CONTROL");
  // Recheck the real current query immediately before the single click.
  if(!eligible(await read())||!settled())return false;
+ beforeClick();
  await l.click({timeout:5000});
  need(route(p),"ANY_STATUS_ROUTE");
  return true;

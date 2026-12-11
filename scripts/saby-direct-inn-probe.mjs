@@ -59,7 +59,7 @@ async function main(){
  try{
    await withSabyBrowser(async({page,settings})=>{
      const lookup={...settings,exportFirstResult:true,exportResolveObservedLink:false,
-       exportDetailRecovery:false};
+       exportDetailRecovery:false,directSearchDiagnostics:true};
      for(const c of cases){
        const began=performance.now();
        out("DIRECT_INN_CASE",{inn:c.inn,expected_name:c.name,expected_kpp:c.sourceRow["КПП"]||null});
@@ -78,14 +78,27 @@ async function main(){
          active_empty:list.activeEmpty,other_empty:list.emptyOther,busy:list.busy}:null,
          elapsed_ms:Math.round(performance.now()-began)};
        results.push(result);out("DIRECT_INN_RESULT",result);
+       // A failed shared catalog preflight is systemic, not eight
+       // independent company failures. Do not repeat the same action.
+       if(result.reason==="search_input_failed"&&!result.card&&!result.list?.inputExact){
+         out("DIRECT_INN_SYSTEMIC_STOP",{reason:result.reason,remaining:cases.length-results.length});
+         break;
+       }
        global.gc?.();
      }
    },{env,acceptDownloads:false});
  }finally{await fs.rm(profile,{recursive:true,force:true});}
  const last=snapshot();
  need(JSON.stringify(initial.stamp)===JSON.stringify(last.stamp),"CHECKPOINT_CHANGED");
- out("DIRECT_INN_PROBE_COMPLETE",{cases:results.length,verified:results.filter(x=>x.status==="verified").length,
-   reviews:results.filter(x=>x.status==="review").length,elapsed_ms:Math.round(performance.now()-start),
-   checkpoint_unchanged:true,exports:0,openai_requests:0});
+ const first=results.find(x=>x.inn==="6228050120"),nameConflict=results.find(x=>x.inn==="6219009206");
+ const complete=results.length===cases.length&&first?.status==="verified"&&first.card?.ceased_label===true&&
+   (nameConflict?.status==="verified"||nameConflict?.card?.scoped_owner===true&&nameConflict.card.name_match===false)&&
+   !results.some(x=>["search_input_failed","search_scan_error","search_loading_stalled","search_service_unavailable","PROBE_FAILED"].includes(x.reason));
+ out("DIRECT_INN_PROBE_COMPLETE",{cases:results.length,expected_cases:cases.length,
+   verified:results.filter(x=>x.status==="verified").length,reviews:results.filter(x=>x.status==="review").length,
+   ceased_case_verified:first?.status==="verified"&&first.card?.ceased_label===true,
+   name_conflict_examined:!!nameConflict?.card?.scoped_owner,
+   certified:complete,elapsed_ms:Math.round(performance.now()-start),checkpoint_unchanged:true,exports:0,openai_requests:0});
+ if(!complete){console.log("DIRECT_INN_PROBE_NOT_CERTIFIED");process.exitCode=2;}
 }
 main().catch(e=>{console.error(/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"DIRECT_INN_PROBE_FAILED");process.exitCode=2;});

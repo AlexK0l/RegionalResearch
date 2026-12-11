@@ -21,6 +21,7 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
 import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
 import {prepareUnfilteredSabySearch,readDirectSabyCatalog,expandSabyAnyStatus} from "./sabyDirectSearchCatalog.js";
+import {inspectCatalogSurfaces} from "./sabyBulkCatalogUi.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
@@ -418,7 +419,9 @@ async function openCompany(page, row, settings, timing=null) {
       try{cleared=await prepareUnfilteredSabySearch(page,{timeoutMs:8000});}
       catch(e){
         console.warn("[SABY_DIRECT_SEARCH_FILTER] "+JSON.stringify({
-          status:"unavailable",reason:/^SABY_DIRECT_SEARCH_[A-Z_]+$/.test(e?.message||"")?e.message:"FILTER_ACTION_FAILED"}));
+          status:"unavailable",reason:/^SABY_(?:DIRECT_SEARCH|CATALOG)_[A-Z_]+$/.test(e?.message||"")?e.message:"FILTER_ACTION_FAILED"}));
+        if(settings.directSearchDiagnostics===true)
+          await inspectCatalogSurfaces(page,"individual_filter_failed",x=>console.info("[SABY_DIRECT_SEARCH_SURFACE] "+JSON.stringify(x))).catch(()=>{});
         throw new SabyReview("Saby: фильтр индивидуального поиска не снят",{code:"search_input_failed"});
       }
       if(cleared.changed){
@@ -466,7 +469,7 @@ async function openCompany(page, row, settings, timing=null) {
       beforeSearch=await measure("baseline_ms",()=>readSabySearchState(page,inn).catch(()=>null));
     }
   }
-  let beforeScoped=publicFallback&&settings.scopedSearchEmpty===true?
+  let beforeScoped=publicFallback&&!directSearch&&settings.scopedSearchEmpty===true?
     await readScopedSabyEmpty(page,inn):null;
   let nextScopedProbe=0;
   transport?.arm();
@@ -566,17 +569,19 @@ async function openCompany(page, row, settings, timing=null) {
     // Before clicking, require the exact newly submitted INN to still
     // be visibly entered. Normal full card verification remains mandatory.
     if(rows.length===1){
-      if(!catalog.historyHit||await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))break;
+      if((!catalog.historyHit&&!directSearch)||await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))break;
       rows=[];
     }
     // Actual provider empty-list HTML, not the generic loading wrapper.
     // The operator confirmed the active-only "любом" link reveals a
     // closed legal entity. Expand it once, and continue the SAME query.
+    const statusActionAllowed=()=>Boolean(transport&&[401,403,429,500].every(code=>
+      !transport.summary()["http_"+(code===500?"5xx":code)])&&!transport.summary().failed_requests);
     if(directSearch&&!anyStatusExpanded&&!selected.row&&Date.now()-submissionAt>=1200&&
-      Date.now()>=nextAnyStatusProbe&&transport?.hasSettledExactInnResponse()){
+      Date.now()>=nextAnyStatusProbe&&statusActionAllowed()){
       nextAnyStatusProbe=Date.now()+900;
       let expanded;
-      try{expanded=await expandSabyAnyStatus(page,inn,{settled:()=>transport?.hasSettledExactInnResponse()===true});}
+      try{expanded=await expandSabyAnyStatus(page,inn,{settled:statusActionAllowed,beforeClick:()=>transport.arm()});}
       catch{
         throw new SabyReview("Saby: не удалось открыть компании в любом статусе",{code:"search_input_failed"});
       }
@@ -650,7 +655,7 @@ async function openCompany(page, row, settings, timing=null) {
         }
       }
     }
-    if(publicFallback&&shouldRecoverSilentSabySearch({
+    if(publicFallback&&!anyStatusExpanded&&shouldRecoverSilentSabySearch({
       route:sabyCardRoute(page.url()),reason:selected.reason,
       observed:Number(selected.observed||0),
       elapsedMs:Date.now()-submissionAt,
@@ -684,7 +689,7 @@ async function openCompany(page, row, settings, timing=null) {
         catalog={historyAttempted:false,historyHit:false};
         readiness=await measure("hydration_ms",settleSearch);
         beforeSearch=await measure("baseline_ms",()=>readSabySearchState(page,inn).catch(()=>null));
-        beforeScoped=settings.scopedSearchEmpty===true?await readScopedSabyEmpty(page,inn):null;
+        beforeScoped=!directSearch&&settings.scopedSearchEmpty===true?await readScopedSabyEmpty(page,inn):null;
         nextScopedProbe=0;
         transport.arm();
         const second=await measure("submit_ms",submitSearch);
@@ -724,7 +729,7 @@ async function openCompany(page, row, settings, timing=null) {
           lastSelected=lastRead;selection=lastRead.reason;
           rows=lastRead.row&&!["ambiguous","ambiguous_exact","result_window_full",
             "primary_window_full"].includes(lastRead.reason)&&
-            (!catalog.historyHit||sampleB?.inputExact===true)?[lastRead.row]:[];
+            ((!catalog.historyHit&&!directSearch)||sampleB?.inputExact===true)?[lastRead.row]:[];
           classification=classifySabySearchZeroState(sampleA,sampleB,{
             onListRoute:true,beforeSearch
           });
@@ -810,9 +815,14 @@ async function openCompany(page, row, settings, timing=null) {
       if(classification==="loading_stalled")
         throw new SabyReview("Saby: поиск не завершил загрузку результатов",
           {code:"search_loading_stalled"});
-      if(classification==="confirmed_empty")
+      if(classification==="confirmed_empty"){
+        // In the direct workflow an active-only empty prompt must
+        // never be promoted into an all-status absence.
+        if(directSearch)throw new SabyReview("Saby: область пустого результата не подтверждена",
+          {scope:"company",code:"search_zero_unconfirmed"});
         throw new SabyReview("Saby: явное сообщение об отсутствии результатов",
           {scope:"company",code:"search_confirmed_empty"});
+      }
       if(isUnconfirmedSabyZeroResult(sampleA,sampleB,{
         classification,onListRoute:sabyCardRoute(page.url())==="list"
       })){
