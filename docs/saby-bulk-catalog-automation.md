@@ -430,3 +430,32 @@ The source row_count is the physical workbook count, with accepted
 and excluded counts stored atomically in regional_import_stats.
 The old strict parser and importSource behavior for earlier sources
 remain unchanged. No private workbook or company rows are committed.
+
+### 11 December: individual search separated from regional export
+
+The actual operator-supplied rendered company-list HTML confirms the
+remembered "Рязанская обл" filter, its FilterView__iconReset control
+with nested title "Сбросить", the uniquely scoped search input,
+contractorMain-listBrowser__listTemplate, exact empty caption
+"Не найдено ни одной записи" and hint-Template-Markup__link "любом".
+The controls-LoadingIndicator class is also a normal mounted wrapper;
+it is not by itself proof of ongoing list loading.
+
+The native individual search now explicitly removes the regional
+catalog filter before submitting each new INN, opens the first
+exclusive exact-INN nonbranch candidate without treating the list
+title plus locality as legal-name proof, and follows the exact
+active-only empty result's any-status link once. Card owner and KPP
+checks remain intact, including explicit target KPP when present.
+No activity cessation or absence is inferred solely from missing rows.
+The user showed that the head-company tab on a branch card retains
+the branch title; this does not prove a distinct export owner and
+must not bypass the existing identity gate. A real head-office
+result should be sought nationally first.
+
+The read-only native probe covers the eight completed failed lookups
+from the 11 December retry, using exact CRM names from the immutable
+checkpoint. It does not order an Excel, import data, or consume an
+attempt. It reports name/KPP mismatch and real list state; unresolved
+identity cases remain reviews. This candidate is not yet a deployed
+or live-certified individual-search release.

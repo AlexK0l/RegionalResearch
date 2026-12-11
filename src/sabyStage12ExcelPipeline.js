@@ -224,7 +224,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       try{
         const source=structuredClone(task.row),hint=freshSabyExportSourceRow(row,owner);
         source.__evidence={...source.__evidence,...hint.__evidence};
-        await pace();const c=await openCard(l.page,row,settings,{sourceRow:source,onEvent});
+        await pace();const c=await openCard(l.page,row,lookupSettings,{sourceRow:source,onEvent});
         if(!sameSabyExportVerifiedOwner(c.owner,owner))
           throw new SabyReview("Saby: cached owner changed",{scope:"company",code:"card_changed"});
         return await collectOnCard(l.page,task.row,settings,mask,c);
@@ -239,7 +239,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         const r={inn:task.inn,name:task.row["Организация"]};
         const source=structuredClone(task.row),hint=freshSabyExportSourceRow(r,prepared.owner);
         source.__evidence={...source.__evidence,...hint.__evidence};
-        await pace();const c=await openCard(l.page,r,settings,{sourceRow:source,onEvent});
+        await pace();const c=await openCard(l.page,r,lookupSettings,{sourceRow:source,onEvent});
         if(!sameSabyExportVerifiedOwner(c.owner,prepared.owner))return prepared.cached.record;
         const supplement=await collectOnCard(l.page,task.row,settings,mask,c);
         return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
@@ -265,7 +265,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       // dialog is not a valid contact/fleet scope.
       if(!error&&!prepared?.selection)return collectOnCard(l.page,task.row,settings,mask,l.card);
     }
-    await pace();return collectCard(l.page,task.row,settings,mask);
+    await pace();return collectCard(l.page,task.row,lookupSettings,mask);
   };
   // Resume only previously acknowledged receipt keys using their
   // original pre-Save evidence. A failed/missing history remains blocked;
