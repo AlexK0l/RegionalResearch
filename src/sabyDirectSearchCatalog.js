@@ -22,13 +22,13 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  const root=one(document,'[data-qa="contractorMain-listBrowser__list"]'),
    filter=one(document,'[data-qa="ContractorCommon-filterCompany__view"]'),
    input=one(document,'[data-name="sabyPage-MainLayout__searchTemplate"] .contractor-Main-SearchString__Input input[type="text"]');
- if(!root||!filter||!input||input.disabled||input.readOnly)return null;
+ if(!root||!input||input.disabled||input.readOnly)return null;
  // The actual 11 Dec post-reset screen has ONE standard FilterView__block,
  // not zero. Its text_state_enabled is not a selected cloud filter.
  // Identify an applied filter by its named/titled text wrapper or cloud,
  // not by counting all FilterView__block nodes. Unknown shapes stay
  // restricted. The default block has no named field or title.
- const blocks=[...filter.querySelectorAll('[data-qa="FilterView__block"]')].filter(show);
+ const blocks=filter?[...filter.querySelectorAll('[data-qa="FilterView__block"]')].filter(show):[];
  const restrictions=[],defaults=[];
  for(const b of blocks){
    const wrappers=[...b.querySelectorAll(".controls-FilterView__text-wrapper")].filter(show);
@@ -59,10 +59,14 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  // probe, 8 Dec: the actual company cell, and its own dedicated INN
  // child. No dimensions/ancestor-search/title guessing is necessary.
  const rows=[];
+ const panelOpen=[...document.querySelectorAll('[data-name="controls-FilterPanelPopup"].contractor-FilterCompany__PanelExt')].some(show);
+ let visibleRows=0,innCells=0;
  if(inputExact&&!busy&&!explicitEmpty){
    const nodes=[...root.querySelectorAll('[data-qa="contractorMain-listBrowser__cellMain"]')].filter(show);
+   visibleRows=nodes.length;
    for(const node of nodes.slice(0,200)){
      const id=one(node,".contractor-common-Templates__mainCell_Inn");
+     if(id)innCells++;
      if(!id||clean(id.innerText)!==inn)continue;
      const line=one(node,".contractor-common-Templates__mainCell_line")||node;
      const display=clean(String(line.innerText||"").split(inn,1)[0]);
@@ -71,10 +75,12 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
      rows.push({display,branch});
    }
    if(nodes.length>200)return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
-     restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true};
+     restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true,
+     panelOpen,filterVisible:!!filter,visibleRows,innCells};
  }
  return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
-   restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false};
+   restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
+   panelOpen,filterVisible:!!filter,visibleRows,innCells};
 }
 export async function readDirectSabyCatalog(p,inn=""){
  if(!route(p))return null;
@@ -106,7 +112,7 @@ export async function prepareUnfilteredSabySearch(p,{timeoutMs=8000}={}){
 export async function expandSabyAnyStatus(p,inn,{settled=()=>false,beforeClick=()=>{},wait=sleep}={}){
  const read=()=>readDirectSabyCatalog(p,inn);
  const a=await read();
- const eligible=x=>x?.inputExact===true&&x.activeEmpty===true&&x.busy===false&&!x.serviceError&&!x.chips;
+ const eligible=x=>x?.inputExact===true&&x.activeEmpty===true&&x.busy===false&&!x.serviceError&&!x.panelOpen;
  if(!eligible(a)||!settled())return false;
  await wait(350);
  const b=await read();
@@ -119,19 +125,16 @@ export async function expandSabyAnyStatus(p,inn,{settled=()=>false,beforeClick=(
  need(route(p),"ANY_STATUS_ROUTE");
  return true;
 }
-// The only allowed scope change after a nationwide query is the
-// explicit user-visible "любом" status action. An unfamiliar newly
-// rendered status chip cannot prove absence, but does not prevent
-// navigation to a positively observed exact-INN result. Recheck it
-// unchanged before the click; still reject a reintroduced region.
-export function directResultScope(state,expanded=false){
- return !!state&&(state.chips===0||expanded===true&&state.chips===1&&
-   state.restrictions.every(x=>(!x.field||/status/i.test(x.field))&&
-     !/область|\bобл\.?\s|республика|край|регион|округ/iu.test(x.label)));
+// Scope affects completeness of a list, never the identity of a
+// positively observed dedicated INN cell. Search first even when
+// the provider's default or current filter cannot be classified.
+// A negative under an unknown scope must remain an unresolved review.
+export function directResultScope(state){
+ return !!state&&state.inputExact===true&&state.busy===false&&!state.serviceError&&!state.panelOpen&&!state.capped;
 }
-export async function clickDirectResult(p,inn,snapshot,index,{expanded=false}={}){
+export async function clickDirectResult(p,inn,snapshot,index){
  const now=await readDirectSabyCatalog(p,inn);
- need(now?.inputExact&&!now.busy&&directResultScope(now,expanded)&&!now.capped&&
+ need(directResultScope(now)&&
    JSON.stringify(now.restrictions)===JSON.stringify(snapshot.restrictions)&&
    JSON.stringify(now.rows)===JSON.stringify(snapshot.rows),"RESULT_CHANGED");
  const rows=visible(p.locator(DIRECT_CATALOG_LIST+" "+DIRECT_RESULT).filter({has:
@@ -143,4 +146,21 @@ export async function clickDirectResult(p,inn,snapshot,index,{expanded=false}={}
  // Click the left side of the actual company cell, not its INN-copy
  // widget, financial cells, director link, or header.
  await row.click({position:{x:Math.min(24,box.width/4),y:Math.min(10,box.height/4)},timeout:5000});
+}
+
+// Widening is an optional recovery for an empty/branch-only query,
+// not a precondition for entering the INN. Use the already observed
+// public reset/apply controls, with no taxonomy/activity assumptions.
+// If the account does not expose a reset button, leave the scope
+// uncertain; the caller can still navigate a positive exact-INN row.
+export async function widenDirectSabyCatalog(p){
+ const before=await readDirectSabyCatalog(p);
+ if(!before||before.panelOpen||!before.filterVisible)return {attempted:false,reason:"scope_unavailable"};
+ try{
+   await clearCatalogFiltersForIndividualSearch(p);
+   const after=await waitDirectCatalog(p,"",s=>!s.busy&&!s.panelOpen,8000);
+   return {attempted:true,applied:!!after,reason:after?"applied":"panel_not_settled"};
+ }catch(e){
+   return {attempted:true,applied:false,reason:/^SABY_CATALOG_[A-Z_]+$/.test(e?.message||"")?e.message:"scope_action_failed"};
+ }
 }

@@ -62,7 +62,9 @@ for(const [variant,expected] of [["active","verified"],["ceased","company_ceased
      status=r.identity.verified?"verified":"unexpected";
    }catch(e){status=e.code||e.message;}
    assert.equal(status,expected,JSON.stringify(events));
-   assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find","search",...(variant==="ceased"?["any"]:[]),"card"]);
+   assert.deepEqual(await p.evaluate(()=>trace),variant==="branch"?
+     ["search","filter","reset","find","search","card"]:
+     ["search",...(variant==="ceased"?["any"]:[]),"card"]);
  });
 }
 test("a named applied region cannot masquerade as the default enabled block",{skip:!enabled,timeout:30000},async t=>{
@@ -77,4 +79,41 @@ test("duplicate any-status actions never receive a click",{skip:!enabled,timeout
  const input=p.locator("#query");await input.fill(inn);await input.press("Enter");
  assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>true}),false);
  assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find","search"]);
+});
+
+// Reproduce the actual failed VPS precondition: one visible unknown
+// default block, no available reset action. A positive result must
+// still be reachable; the fixture deliberately disables every filter
+// action so a future preflight regression cannot appear successful.
+test("unknown one-block default never prevents submitting and opening exact INN",{skip:!enabled,timeout:30000},async t=>{
+ const p=await fixture(t,"active");
+ await p.evaluate(()=>{
+   document.getElementById("chipCloud").remove();
+   const b=document.getElementById("default");b.hidden=false;
+   b.querySelector(".controls-FilterView__text-wrapper").setAttribute("title","Неизвестный стандартный фильтр");
+   document.getElementById("reset").remove();
+   document.getElementById("filter").onclick=()=>trace.push("FORBIDDEN_RESET");
+ });
+ assert.equal((await readDirectSabyCatalog(p)).chips,1);
+ const r=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings);
+ assert.equal(r.identity.kpp,kpp);
+ assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
+});
+test("filter view absent does not prevent positive exact-INN navigation",{skip:!enabled,timeout:30000},async t=>{
+ const p=await fixture(t,"active");
+ await p.evaluate(()=>document.querySelector('[data-qa="ContractorCommon-filterCompany__view"]').remove());
+ const r=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings);
+ assert.equal(r.identity.verified,true);
+ assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
+});
+test("active-only empty expands in place despite an unclassified current scope",{skip:!enabled,timeout:30000},async t=>{
+ const p=await fixture(t,"ceased");
+ await p.evaluate(()=>{
+   document.getElementById("chipCloud").remove();
+   const b=document.getElementById("default");b.hidden=false;
+   b.querySelector(".controls-FilterView__text-wrapper").setAttribute("title","Неизвестный фильтр");
+   document.getElementById("reset").remove();
+ });
+ await assert.rejects(openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings),e=>e.code==="company_ceased");
+ assert.deepEqual(await p.evaluate(()=>trace),["search","any","card"]);
 });

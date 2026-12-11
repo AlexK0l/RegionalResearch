@@ -1,8 +1,9 @@
 // One direct individual company lookup. The existing card owner binder
 // and durable native export/receipt/SQLite pipeline remain authoritative.
 // A result-list name is only navigation; verified own card identity is
-// the admission boundary. No repeat search, no guessed routes, no
-// full-body candidate scans, no second browser tab.
+// the admission boundary. One ordinary search first; at most one
+// scope widening and one status expansion per lookup. No guessed
+// routes, full-body candidate scans, or second browser tab.
 import {setTimeout as sleep} from "node:timers/promises";
 import {openSabyCatalog,rememberSabyCatalogOrigin} from "./sabyCatalogNavigation.js";
 import {sabyCardRoute} from "./sabyCard.js";
@@ -10,8 +11,10 @@ import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
  verifySabyPublicNameFallback,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
-import {readDirectSabyCatalog,waitDirectCatalog,prepareUnfilteredSabySearch,
+import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
  expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
+import {submitSabyCompanySearch} from "./sabySearch.js";
+import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
  constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;}
@@ -19,6 +22,19 @@ export class SabyIndividualReview extends Error{
 const fail=(code,scope)=>{throw new SabyIndividualReview(code,scope);};
 const list=p=>sabyCardRoute(p.url())==="list";
 const detail=p=>sabyCardRoute(p.url())==="detail";
+const widenedScopes=new WeakMap();
+function scopeKey(s){
+ return JSON.stringify({visible:s.filterVisible,blocks:s.rawChips,restrictions:s.restrictions});
+}
+function safeListDiag(s){
+ return s?{exact_query:s.inputExact,busy:s.busy,filter_present:s.filterVisible,
+   raw_blocks:s.rawChips,reported_restrictions:s.chips,panel_open:s.panelOpen,
+   explicit_empty:s.explicitEmpty,active_empty:s.activeEmpty,visible_rows:s.visibleRows,
+   dedicated_inn_cells:s.innCells,exact_rows:s.rows.length,capped:s.capped}:null;
+}
+function actionReason(e){
+ return /^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"ui_action_failed";
+}
 function priorKpps(row,inn){
  return [row["КПП"],row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:"",
    row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:""]
@@ -83,70 +99,139 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
  const inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim(),kpps=priorKpps(row,inn);
  if(inn.length!==10||!name)fail("search_no_unique_result");
  if(kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
- const started=performance.now();let submitted=false;
+ const started=performance.now();let submitted=false,stage="catalog";
  try{
-   // Use an already mounted list or verified ordinary browser history.
-   // Always prove the actual scope and current query, never reuse data.
    let mounted=list(p)?await readDirectSabyCatalog(p,inn):null;
-   if(!mounted||mounted.inputExact){
+   if(!mounted||mounted.panelOpen){
      const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
      if(!n.historyHit)await sleep(1400);
    }
    if(!list(p))fail("search_input_failed","systemic");
-   let scope;
-   try{scope=await prepareUnfilteredSabySearch(p);}
-   catch{fail("search_input_failed","systemic");}
-   emit({stage:"catalog_ready",reset:scope.changed,default_blocks:scope.rawChips});
-   const baseline=await waitDirectCatalog(p,inn,s=>!s.busy&&!s.chips);
-   if(!baseline||baseline.serviceError)fail("search_input_failed","systemic");
-   // Exact input only. Reject the old same-INN render rather than
-   // attributing it to a new query. No generic visible-field fallback.
-   const field=p.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
-   if(await field.count()!==1||!await field.isEditable())fail("search_input_failed","systemic");
-   if(baseline.inputExact){
-     await field.fill("",{timeout:5000});
-     await field.press("Enter",{timeout:5000});
-     if(!await waitDirectCatalog(p,inn,s=>!s.inputExact&&!s.busy&&!s.chips))fail("search_input_failed","systemic");
-   }
-   if(await field.count()!==1||!list(p))fail("search_input_failed","systemic");
-   await field.fill(inn,{timeout:5000});await field.press("Enter",{timeout:5000});
-   submitted=true;emit({stage:"inn_submitted"});
-   const queryStarted=Date.now();
-   // An exact own-INN cell is positive navigation evidence. A blank
-   // banner can be an old render after input.fill, so do not act on it
-   // until the ordinary UI has had a bounded hydration interval.
-   const available=s=>s.inputExact&&!s.busy&&(s.rows.length>0||s.serviceError||s.capped||
+   // The real list and the dedicated input are sufficient to start.
+   // The filter's presence, chip labels and count are diagnostics only.
+   const ready=async()=>{
+     const state=await waitDirectCatalog(p,inn,s=>!s.busy&&!s.panelOpen,8000);
+     if(!state||state.serviceError){
+       emit({stage:"catalog_not_ready",list:safeListDiag(await readDirectSabyCatalog(p,inn))});
+       fail("search_input_failed","systemic");
+     }
+     return state;
+   };
+   let baseline=await ready();
+   emit({stage:"catalog_ready",list:safeListDiag(baseline)});
+   const findSearch=async(page,{timeoutMs=5000}={})=>{
+     const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
+     const until=Date.now()+Math.min(8000,timeoutMs);
+     do{
+       if(!list(page))return {field:null,reason:"route_changed"};
+       if(await field.count()===1&&await field.isEditable())return {field,method:"scoped_native_search"};
+       await sleep(250);
+     }while(Date.now()<until);
+     return {field:null,reason:"scoped_search_field_unavailable"};
+   };
+   let queryStarted=0;
+   const submit=async()=>{
+     stage="submit";
+     const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
+       timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:2});
+     if(!r.ok){
+       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason});
+       fail("search_input_failed","systemic");
+     }
+     submitted=true;queryStarted=Date.now();
+     emit({stage:"inn_submitted",attempts:r.attempts});
+   };
+   const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.rows.length>0||s.serviceError||s.capped||
      s.explicitEmpty&&Date.now()-queryStarted>=1200);
-   let state=await waitDirectCatalog(p,inn,available,Math.min(18000,settings.timeoutMs||45000));
-   if(!state)fail("search_zero_unconfirmed");
-   if(state.serviceError)fail("search_service_unavailable","systemic");
-   let expanded=false;
-   if(state.activeEmpty){
-     expanded=await expandSabyAnyStatus(p,inn,{settled:()=>true});
-     if(!expanded)fail("search_zero_unconfirmed");
-     emit({stage:"any_status_expanded"});
-     state=await waitDirectCatalog(p,inn,s=>available(s)&&!s.activeEmpty,Math.min(18000,settings.timeoutMs||45000));
-     if(!state)fail("search_zero_unconfirmed");
+   const waitResult=async(predicate=available)=>{
+     stage="results";
+     const s=await waitDirectCatalog(p,inn,predicate,Math.min(18000,settings.timeoutMs||45000));
+     emit({stage:"query_result",list:safeListDiag(s||await readDirectSabyCatalog(p,inn)),settled:!!s});
+     if(s?.serviceError)fail("search_service_unavailable","systemic");
+     return s;
+   };
+   await submit();
+   let state=await waitResult(),expanded=false,widened=false;
+   const expand=async()=>{
+     if(expanded||!state?.activeEmpty)return;
+     // This is the exact current query's visible ordinary status
+     // link. A regional chip is not a reason to block it.
+     stage="status";
+     try{
+       expanded=await expandSabyAnyStatus(p,inn,{settled:()=>true});
+       emit({stage:"any_status_action",applied:expanded});
+     }catch(e){emit({stage:"any_status_action",applied:false,reason:actionReason(e)});}
+     if(expanded){
+       queryStarted=Date.now();
+       state=await waitResult(s=>available(s)&&!s.activeEmpty);
+     }
+   };
+   await expand();
+   // Only a missing main company can justify expanding the catalogue.
+   // Try one normal filter reset for a previously unseen observed
+   // restricted scope. Do not retry the same unrecognized default
+   // filter for every company or require a zero-chip postcondition.
+   const current=state||await readDirectSabyCatalog(p,inn);
+   const onlyBranches=!!current?.rows.length&&current.rows.every(r=>r.branch);
+   if(current?.inputExact&&!current.serviceError&&!current.capped&&
+      (!state?.rows.length||onlyBranches)&&current.chips>0){
+     let tried=widenedScopes.get(p);
+     if(!tried){tried=new Set();widenedScopes.set(p,tried);}
+     const key=scopeKey(current);
+     if(!tried.has(key)){
+       tried.add(key);
+       if(tried.size>8)tried.delete(tried.values().next().value);
+       stage="scope_widen";
+       const result=await widenDirectSabyCatalog(p);
+       emit({stage:"scope_widen",...result});
+       let after=await readDirectSabyCatalog(p,inn);
+       if(result.applied||after?.panelOpen||!after){
+         // The filter can remount its search control, clear the INN
+         // or leave a dialog open after an unsupported action.
+         if(!after||after.panelOpen){
+           await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
+           await sleep(1400);
+         }
+         baseline=await ready();
+         tried.add(scopeKey(baseline));
+         widened=true;
+         // A reset may restore active-only status. Permit the same
+         // explicit expansion once in the new scope, not a loop.
+         expanded=false;
+         await submit();
+         state=await waitResult();
+         await expand();
+       }
+     }
    }
-   if(state.serviceError)fail("search_service_unavailable","systemic");
-   if(state.capped)fail("search_ambiguous");
-   if(!state.rows.length){
-     emit({stage:"no_result",explicit:state.explicitEmpty,expanded});
-     // Review only: even a genuine explicit empty result is not proof
-     // of cessation or a zero fleet, and cannot suppress future work.
-     fail(state.explicitEmpty&&!state.activeEmpty?"search_confirmed_empty":"search_zero_unconfirmed");
+   if(state?.serviceError)fail("search_service_unavailable","systemic");
+   if(state?.capped)fail("search_ambiguous");
+   if(!state?.rows.length){
+     emit({stage:"no_result",explicit:!!state?.explicitEmpty,expanded,widened,
+       scope_verified:state?.chips===0&&state?.filterVisible===true});
+     // Never convert an active-only, filtered, or otherwise unknown
+     // absence into a durable company absence. No zero-fleet inference.
+     fail(state?.emptyOther&&expanded&&state.chips===0&&state.filterVisible===true?
+       "search_confirmed_empty":"search_zero_unconfirmed");
    }
-   if(!directResultScope(state,expanded))fail("search_input_failed","systemic");
+   if(!directResultScope(state))fail("search_scan_error","systemic");
    const index=selectDirectInnRow(state.rows,name);
    if(index<0)fail("search_ambiguous");
    const selected=state.rows[index],origin=p.url();
-   emit({stage:"result_selected",exact_rows:state.rows.length,branch: selected.branch,index});
-   await clickDirectResult(p,inn,state,index,{expanded});
+   stage="click_result";
+   emit({stage:"result_selected",exact_rows:state.rows.length,branch:selected.branch,index});
+   await clickDirectResult(p,inn,state,index);
    if(timing)timing.search_ms=Math.round(performance.now()-started);
+   stage="card";
    const cardStarted=performance.now();
    const card=await waitOwner(p,inn,Math.min(18000,settings.timeoutMs||45000));
    if(timing)timing.identity_ms=Math.round(performance.now()-cardStarted);
-   if(!card)fail("card_render_timeout");
+   if(!card){
+     emit({stage:"card_unverified",route:detail(p)?"detail":list(p)?"list":"other",
+       ...(detail(p)?{structure:await diagnoseSabyPrivateOwnerStructure(p,inn,selected.display).catch(()=>null)}:
+         {list:safeListDiag(await readDirectSabyCatalog(p,inn))})});
+     fail("card_render_timeout");
+   }
    const code=classifySabyIndividualOwner({inn,name,kpps,card,branch:selected.branch});
    emit({stage:"own_card",status:code,kpp_present:!!card.kpp,ceased:card.ceased,branch:card.branch});
    if(settings.reuseCatalogHistory===true)rememberSabyCatalogOrigin(p,origin,card.route);
@@ -157,9 +242,13 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    // Inactive or branch cards are reviews, not exportable leads.
    if(code==="card_legal_name_unverified"&&!card.ceased&&!card.branch&&!selected.branch&&
       settings.publicIdentityFallback===true){
+     stage="registered_alias";
+     // The actual card title is the positively observed own title.
+     // The result cell also includes the city/activity, and is not
+     // a reliable legal-name string for the independent alias proof.
      const alias=await verifySabyPublicNameFallback(p,inn,name,{
        reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
-     },{selectedSearchTitle:selected.display,maxHydrationPolls:1});
+     },{selectedSearchTitle:card.title,maxHydrationPolls:1});
      if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
        const current=await readSabyIndividualOwner(p,inn);
        if(current&&JSON.stringify(current)===JSON.stringify(card)){
@@ -171,6 +260,8 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    fail(code);
  }catch(e){
    if(e instanceof SabyIndividualReview)throw e;
+   emit({stage:"lookup_action_failed",operation:stage,reason:actionReason(e),
+     route:list(p)?"list":detail(p)?"detail":"other"});
    fail(submitted?"search_scan_error":"search_input_failed","systemic");
  }finally{emit({stage:"lookup_complete",elapsed_ms:Math.round(performance.now()-started)});}
 }

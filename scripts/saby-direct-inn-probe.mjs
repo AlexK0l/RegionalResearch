@@ -49,6 +49,15 @@ function snapshot(){
    for(const row of all)for(const {phone} of parsePhoneEntries(row["Телефон"])){
      if(!phoneOwners.has(phone))phoneOwners.set(phone,new Set());phoneOwners.get(phone).add(row);
    }
+   // Prefer pending positive controls whose source already has a
+   // recent verified Saby navigation/identity, not another municipal
+   // or ambiguous entity. The probe still performs an ordinary query.
+   controls.sort((a,b)=>{
+     const score=c=>Number(c.sourceRow.__evidence?.saby?.inn===c.inn)*4+
+       Number(c.sourceRow.__evidence?.saby_navigation_hint?.inn===c.inn)*2+
+       Number(/^\d{9}$/.test(String(c.sourceRow["КПП"]||"")));
+     return score(b)-score(a);
+   });
    return {cases,controls,phoneOwners,stamp:{id:latest.id,updated_at:latest.updated_at,
       sha256:createHash("sha256").update(latest.payload).digest("hex"),
       original_sha256:createHash("sha256").update(original.payload).digest("hex")}};
@@ -70,7 +79,9 @@ async function probe(page,c,settings){
  const result={...outcome,card:own?{scoped_owner:true,title:own.title,kpp:own.kpp,ceased:own.ceased,
    branch:own.branch,head_tab:own.headTab,name_match:sabyNameMatches(c.name,own.title)}:null,
    list:list?{exact_query:list.inputExact,active_filters:list.chips,raw_blocks:list.rawChips,
-     active_empty:list.activeEmpty,other_empty:list.emptyOther}:null,elapsed_ms:Math.round(performance.now()-began)};
+     active_empty:list.activeEmpty,other_empty:list.emptyOther,visible_rows:list.visibleRows,
+     dedicated_inn_cells:list.innCells,exact_rows:list.rows.length,panel_open:list.panelOpen,
+     busy:list.busy}:null,elapsed_ms:Math.round(performance.now()-began)};
  out("DIRECT_INN_RESULT",result);
  return {result,verified};
 }
@@ -103,8 +114,8 @@ async function main(){
      need(local,"EXISTING_LEDGER");
      const known=new Set(local.items().map(t=>t.owner.inn));
      // Prefer a truly unvisited pending active target, without a prior
-     // native ticket. At most three read-only controls to locate one.
-     for(const c of initial.controls.filter(x=>!known.has(x.inn)).slice(0,3)){
+     // native ticket. At most five read-only controls to locate one.
+     for(const c of initial.controls.filter(x=>!known.has(x.inn)).slice(0,5)){
        const x=await probe(page,c,lookup);controls.push(x.result);
        if(x.result.status!=="verified"||x.result.card?.ceased!==false||x.result.card?.branch!==false)continue;
        const verified=x.verified;let parsed=0,orders=0;

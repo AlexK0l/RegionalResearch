@@ -533,3 +533,27 @@ satisfy its fleet gap, it may examine another already-pending
 control (no duplicate Excel order). The individual acceptance
 still fails overall if any required diagnostic or the guarded
 native Excel/registry path remains unverified.
+
+#### 243053b live failure and scope-independent positive navigation
+
+All four CI jobs passed (26 browser fixtures), but the native probe
+again submitted no INN. The account's one remaining block did not
+match the synthetic default shape. A filter-dependent preflight is
+the wrong invariant for positive identity search. A visible
+authenticated list and its own dedicated search input now authorize
+ordinary exact-INN search. A positively observed own INN cell can
+be opened under any remembered search scope; only the full scoped
+card proof authorizes data collection or a report. A current-query
+active-only empty link can be followed regardless of existing filters.
+A normal filter reset is attempted only for absent/branch-only
+results and never requires a zero-chip result. Unknown or filtered
+absence is not permanent negative evidence. The same unknown scope
+is not reset repeatedly within a browser session. Logs distinguish
+catalog readiness, query submission, result observation, status
+action, optional scope widening, card opening and own requisites.
+The native acceptance retains the existing one-report guard,
+immutable regional checkpoint and separate registry import.
+Three new browser fixtures explicitly forbid a filter preflight
+even if the one default block cannot be classified, the filter
+view is missing, or the inactive search has an unrecognized scope.
+These fixtures do not certify the live service.
