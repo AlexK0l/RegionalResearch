@@ -137,8 +137,9 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
     const stat=fs.statfsSync(dir);
     need(stat.bavail*stat.bsize>768*MIB+MAX_BYTES,"DISK_RESERVE");
+    if(batch.regional)need(typeof registry.importRegionalBulkRows==="function","REGIONAL_WORKBOOK_RUNTIME");
     if(batch.count>10000){
-      need(batch.regional===true&&typeof registry.importBulkStream==="function"&&python,"LARGE_WORKBOOK_RUNTIME");
+      need(batch.regional===true&&python,"LARGE_WORKBOOK_RUNTIME");
       requireSabyBulkPython(python);
     }
     await adapter.select(batch);
@@ -161,26 +162,36 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
   let bytes=readLocal(workbook,MAX_BYTES);
   need(hex(state.digest)&&sha(bytes)===state.digest&&
     typeof state.observedAt==="string"&&Number.isFinite(Date.parse(state.observedAt)),"WORKBOOK_PROOF");
-  // Keep the old exact parser and source schema for ordinary files.
-  // Large regional workbooks are streamed into one atomic source using
-  // the existing openpyxl runtime; never create a giant JS cell graph.
-  if(batch.count>10000){
-    need(batch.regional===true&&python&&typeof registry.importBulkStream==="function","LARGE_WORKBOOK_RUNTIME");
-    bytes=null;
-    const source=state.phase==="imported"?registry.sourceInfo(state.sourceId):null;
+  // Regional row counts describe the actual downloaded file, not the
+  // count of admissible identities. Retain all original bytes and
+  // exact row count; index valid distinct observations atomically.
+  if(batch.regional){
+    need(typeof registry.importRegionalBulkRows==="function","REGIONAL_WORKBOOK_RUNTIME");
+    const source=state.phase==="imported"?registry.sourceInfo?.(state.sourceId):null;
     if(source){
       need(source.kind==="bulk"&&source.scope===batch.scope&&source.region===batch.region&&source.digest===state.digest&&
         source.observed_at===state.observedAt&&source.row_count===batch.count,"SOURCE_RESTORE_MISMATCH");
+      const stats=registry.regionalImportInfo?.(state.sourceId)||null;
       releaseReservation();
-      return {status:"already_imported",rows:batch.count,sourceId:state.sourceId,newExports:0};
+      return {status:"already_imported",rows:batch.count,sourceId:state.sourceId,newExports:0,importStats:stats};
     }
-    const result=await registry.importBulkStream({scope:batch.scope,region:batch.region,digest:state.digest,
-      observedAt:state.observedAt,rowCount:batch.count,rows:streamSabyBulkWorkbook(workbook,{python,expectedRows:batch.count})});
+    let rawRows;
+    if(batch.count>10000){
+      need(python,"LARGE_WORKBOOK_RUNTIME");
+      bytes=null;
+      rawRows=streamSabyBulkWorkbook(workbook,{python,expectedRows:batch.count,rawRows:true});
+    }else{
+      const parsed=parseSabyBulkCompanyWorkbook(bytes,{rawRows:true});
+      need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");
+      rawRows=parsed.rows;
+    }
+    const result=await registry.importRegionalBulkRows({scope:batch.scope,region:batch.region,digest:state.digest,
+      observedAt:state.observedAt,rowCount:batch.count,rows:rawRows});
     if(state.phase==="imported")need(result.id===state.sourceId,"SOURCE_RESTORE_MISMATCH");
     else updateState(file,{...state,phase:"imported",sourceId:result.id});
     releaseReservation();
     return {status:state.phase==="imported"?"restored_import":"imported",rows:batch.count,
-      sourceId:result.id,inserted:result.inserted};
+      sourceId:result.id,inserted:result.inserted,importStats:result.stats};
   }
   const parsed=parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered:batch.scope==="fleet_any"});
   need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");

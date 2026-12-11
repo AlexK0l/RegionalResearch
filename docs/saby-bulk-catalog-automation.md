@@ -403,3 +403,30 @@ creating a template or clicking other actions. The fixtures now
 reproduce the actual nested row and all four captions, plus
 ambiguous-row rejection and standard Excel name variants. The
 provider's export/download response has not yet been observed.
+
+### Real 11 December operator capture and workbook
+
+The manual regional export confirms the complete normal sequence:
+"Отметить все", toolbar "Отмечено все", export item, exact "Excel",
+then the LongOperations-Notifier header "Выгрузка в Excel - Компании"
+and automatic file download. No separate template selection or
+download-ready button appeared in the captured workflow. The direct
+adapter uses the exact Excel row, no speculative save clicks, and
+waits for the actual download event for up to six minutes.
+
+The private supplied workbook contains exactly 77,211 data rows in
+one visible "Таблица" sheet with the expected 21 columns, 54,918
+distinct nonempty INNs, 97 rows without INN, and 12,978 legal-entity
+rows without valid KPP. There are also repeated INN/KPP combinations
+with different raw records, including branch names and addresses.
+Rejecting the entire workbook on such ordinary catalog records
+was incorrect. The raw workbook is retained unchanged; regional
+imports index validated distinct observations, keep differing rows
+separate (the existing strict owner resolver still rejects conflicts),
+and count identity exclusions instead of accepting them as evidence.
+Excluded records still contribute competing phone claims; an unknown
+owner blocks the phone rather than acquiring a fabricated INN.
+The source row_count is the physical workbook count, with accepted
+and excluded counts stored atomically in regional_import_stats.
+The old strict parser and importSource behavior for earlier sources
+remain unchanged. No private workbook or company rows are committed.

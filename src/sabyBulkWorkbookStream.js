@@ -18,7 +18,7 @@ export function requireSabyBulkPython(python){
  const check=spawnSync(python,["-c","import openpyxl"],{timeout:10000,stdio:"ignore",windowsHide:true});
  if(check.status!==0)throw Error("SABY_BULK_STREAM_PYTHON_UNAVAILABLE");
 }
-export async function* streamSabyBulkWorkbook(filename,{python,expectedRows}={}){
+export async function* streamSabyBulkWorkbook(filename,{python,expectedRows,rawRows=false}={}){
  if(!Number.isSafeInteger(expectedRows)||expectedRows<=0||expectedRows>100000)throw Error("SABY_BULK_STREAM_ROWS");
  const script=fileURLToPath(new URL("./sabyBulkWorkbookStream.py",import.meta.url));
  const proc=spawn(python,[script,filename,String(expectedRows)],{stdio:["ignore","pipe","pipe"],windowsHide:true,
@@ -38,7 +38,8 @@ export async function* streamSabyBulkWorkbook(filename,{python,expectedRows}={})
  try{
    for await(const line of lines){
      if(line.length>8*1024*1024||++rows>expectedRows)throw Error("SABY_BULK_STREAM_BOUNDS");
-     yield normalizeSabyBulkRow(JSON.parse(line));
+     const raw=JSON.parse(line);
+     yield rawRows?raw:normalizeSabyBulkRow(raw);
    }
    await done;
    if(failed||code!==0||rows!==expectedRows){

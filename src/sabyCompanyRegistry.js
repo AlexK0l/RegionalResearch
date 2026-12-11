@@ -12,6 +12,8 @@ import {sabyInn,sabyStoredSectionCoverage,sabyStoredVehicleFleet,sabyStoredVehic
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {normalizeEmail,companyEmailCell} from "./emailContact.js";
+import {normalizeSabyBulkRow,bulkContacts} from "./sabyBulkCompanyWorkbook.js";
+import {importRegionalBulkRows,regionalImportInfo} from "./sabyRegionalBulkImport.js";
 
 const need=(ok,c)=>{if(!ok)throw Error("SABY_REGISTRY_"+c);};
 const label=x=>String(x??"").trim(),unique=x=>[...new Set(x)];
@@ -283,7 +285,11 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       if(!hex(id))return null;
       return db.prepare("SELECT id,kind,scope,region,digest,observed_at,row_count FROM sources WHERE account=? AND id=?").get(account,id)||null;
     };
-    return {importSource,importBulkStream,resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
+    return {importSource,importBulkStream,
+      importRegionalBulkRows:input=>importRegionalBulkRows({...input,db,account,filename,readOnly,
+        normalizeRow:normalizeSabyBulkRow,validateRow,contacts:bulkContacts,validInn:verifiedInnChecksum}),
+      regionalImportInfo:id=>regionalImportInfo(db,account,id),
+      resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

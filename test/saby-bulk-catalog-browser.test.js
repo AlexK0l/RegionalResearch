@@ -346,13 +346,13 @@ function directRegionFixture(base64,{allWord=false,delayed=false,matched=2,selec
    '<div data-qa="toggleOperationsPanel" title="Отметить" id="toggle">Отметить</div>'+
    '<div data-qa="controls-operationsPanelV" id="ops" hidden><div data-qa="controls-CheckboxMarker" class="controls-MultiSelector__checkbox" id="header">□</div>'+
    '<span data-qa="controls-operations__simpleMultiSelector" id="counter"><span>Отметить</span></span>'+
-   '<div data-qa="export" data-name="export" title="Выгрузить" id="export" hidden>Выгрузить</div></div>'+
+   '<div data-qa="export" data-name="export" title="Выгрузить" id="export" hidden><span class="controls-Button_clickable">⇩</span></div></div>'+
    '<div class="controls-Popup popup" id="markMenu" hidden><div templateforlog="Controls/menu:Popup" class="controls-Menu__popup"><span title="Отмечено 1">ОТМЕЧЕНО 1</span><div class="controls-Menu__popup-list">'+
    '<div data-qa="cell" data-name="menu" class="controls-GridReact__cell"><div data-qa="item" data-name="menu" class="controls-Menu__row" id="all"><div><div title="'+markCaption+'" class="controls-Menu__content"><div class="controls-Menu__content-wrapper_width">'+markCaption+'</div></div></div></div></div>'+
    (duplicate?'<div data-qa="item" data-name="menu" class="controls-Menu__row">'+markCaption+'</div>':'')+
    '<div data-qa="item" data-name="menu" id="none">Снять</div><div data-qa="item" data-name="menu" id="invert">Инвертировать</div><div data-qa="item" data-name="menu" id="pageOnly">Отобрать отмеченные</div></div></div></div>'+
    '<div class="controls-Popup popup" id="exportMenu" hidden><div templateforlog="Controls/menu:Popup"><div class="controls-Menu__popup-list"><div data-qa="item" data-name="menu" id="excel"><div title="'+excelCaption+'">'+excelCaption+'</div></div><div data-qa="item" data-name="menu">PDF</div><div data-qa="item" data-name="menu">+ Новый шаблон</div></div></div></div>'+
-   '<div class="controls-Popup popup" id="ready" hidden><div>Выгрузка в Excel</div><div>Данные выгружены</div><button id="save">Скачать</button></div>'+
+   '<div class="controls-Popup popup" id="processing" hidden><span class="LongOperations-Notifier__header__title" title=\'Выгрузка в Excel - "Компании"\'>Выгрузка в Excel - "Компании"</span><span data-qa="longOperations_notifier__abort" title="Прервать операцию"></span></div>'+
    '<script>const $=id=>document.getElementById(id);window.trace=[];'+
    'const download=()=>{const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
    '$("toggle").onclick=()=>{trace.push("mode");$("ops").hidden=false;};'+
@@ -361,10 +361,9 @@ function directRegionFixture(base64,{allWord=false,delayed=false,matched=2,selec
    '$("all").onclick=()=>{trace.push("all");$("counter").textContent='+JSON.stringify(allWord?"Отмечено все":"Отмечено "+selected)+';$("markMenu").hidden=true;$("export").hidden=false;};'+
    '$("header").onclick=()=>{trace.push("WRONG-header");};$("pageOnly").onclick=()=>trace.push("WRONG-page");$("none").onclick=()=>trace.push("WRONG-none");$("invert").onclick=()=>trace.push("WRONG-invert");'+
    '$("export").onclick=()=>{trace.push("export");$("exportMenu").hidden=false;};'+
-   '$("excel").onclick=()=>{trace.push("excel");$("exportMenu").hidden=true;'+(delayed?'setTimeout(()=>$("ready").hidden=false,500);':'download();')+'};'+
-   '$("save").onclick=()=>{trace.push("download");$("ready").hidden=true;download();};</script>';
+   '$("excel").onclick=()=>{trace.push("excel");$("exportMenu").hidden=true;'+(delayed?'$("processing").hidden=false;setTimeout(()=>{$("processing").hidden=true;trace.push("download");download();},1200);':'download();')+'};</script>';
 }
-for(const [delayed,markCaption,excelCaption] of [[false,"Отметить все","Excel"],[true,"Отметить всё","Шаблон Excel"],[false,"Все","*.xls"]])test("browser: operator sequence, real Wasaby menu "+markCaption+", standard "+excelCaption+"; delayed="+delayed,{skip:!enabled,timeout:60000},async t=>{
+for(const [delayed,markCaption,excelCaption] of [[false,"Отметить все","Excel"],[true,"Отметить все","Excel"],[false,"Все","Excel"]])test("browser: operator sequence, real Wasaby menu "+markCaption+", standard "+excelCaption+"; delayed="+delayed,{skip:!enabled,timeout:60000},async t=>{
   const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
   const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-direct-regional-"));
@@ -378,7 +377,7 @@ for(const [delayed,markCaption,excelCaption] of [[false,"Отметить все
   const p=await prepareDirectRegionalBatch(page,{observed});
   let imports=0;
   const r=await acquireCatalogBatch({...p,account,cycleId,ledgerRoot:fs.realpathSync(dir),allowNewExport:true,
-    registry:{importSource(x){imports++;assert.equal(x.rows.length,2);return {id:"fixture",inserted:2};}}});
+    registry:{importSource(){throw Error("legacy importer");},async importRegionalBulkRows(x){imports++;assert.equal(x.rows.length,2);assert.equal(x.rowCount,2);return {id:"fixture",inserted:2};}}});
   assert.equal(r.status,"imported");assert.equal(imports,1);
   assert.deepEqual(await page.evaluate(()=>trace),["mode","mark-one","counter","all","export","excel",...(delayed?["download"]:[])]);
 });

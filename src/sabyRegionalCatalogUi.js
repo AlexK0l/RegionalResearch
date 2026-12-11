@@ -2,7 +2,7 @@
 // No OKVED, taxonomy selection, header checkbox fallback or private RPC.
 import fs from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
-import {catalogFilterDigest,waitCatalogState,readCatalogState,isCatalogRoute,catalogErrorCode,
+import {catalogFilterDigest,waitCatalogState,isCatalogRoute,catalogErrorCode,
   uniqueCatalogControl,inspectCatalogSurfaces} from "./sabyBulkCatalogUi.js";
 const q={
  list:'[data-qa="contractorMain-listBrowser__list"]',
@@ -109,17 +109,9 @@ async function excelAction(p){
  if(!menu)return null;
  // Documented Excel format or the account's normal Excel template.
  // No custom template creation, PDF, or unrelated menu option.
- const standard=await menuItem(menu,/^(?:Excel|В Excel|(?:Стандартный )?шаблон Excel|Excel \(стандартный шаблон\)|XLSX?|[*.]*xlsx?)$/iu);
+ const standard=await menuItem(menu,/^Excel$/u);
  if(standard)return standard;
  return null;
-}
-async function saveAction(p){
- // Only the explicit download button inside an export-complete popup.
- const panels=vis(p.locator('.controls-Popup,.controls-Popup__template').filter({
-   hasText:/Выгрузка в Excel|Данные выгружены|Выгрузка завершена|Выполнено успешно/iu
- }));
- const buttons=vis(panels.getByText("Скачать",{exact:true}));
- return uniqueCatalogControl(buttons);
 }
 export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit=null}={}){
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
@@ -133,7 +125,10 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit
    regional:true,matchedCount:observed.count};
  emit?.({stage:"regional_selection",matched:observed.count,selected:count,partial:count!==observed.count});
  const proof=async()=>sameSnapshot(p,observed,s=>directSelectedCount(s)===count);
- const exportButton=async()=>operation(p,q.export);
+ const exportButton=async()=>{
+   const control=await operation(p,q.export);
+   return control&&norm(await control.getAttribute("title"))==="Выгрузить"?control:null;
+ };
  need(await until(exportButton),"EXPORT_CONTROL");
  return {batch,adapter:{
    async select(b){need(b===batch&&await proof(),"SELECTION_CHANGED");},
@@ -161,15 +156,20 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit
          await click(excel,"EXCEL_TEMPLATE");
        }
        emit?.({stage:"excel_requested",selected:count});
-       let saved=false;
+       // The account's actual 11 Dec regional export starts a
+       // LongOperations notification, then downloads automatically.
+       // There is no separate download button in the observed path.
+       // A disappearing notification alone does not certify success.
+       let processingSeen=false;
        const file=await until(async()=>{
          if(downloaded)return downloaded;
-         if(!saved){
-           const download=await saveAction(p);
-           if(download){saved=true;await click(download,"DOWNLOAD_READY");}
+         if(!processingSeen){
+           // Use exact text rather than constructing CSS with embedded quotes.
+           const header=vis(p.locator(".LongOperations-Notifier__header__title").filter({hasText:/^Выгрузка в Excel - "Компании"$/u}));
+           if(await header.count()===1){processingSeen=true;emit?.({stage:"excel_processing"});}
          }
          return null;
-       },240000);
+       },360000);
        await inspectCatalogSurfaces(p,file?"direct_download_observed":"direct_download_unconfirmed",emit);
        need(file&&extra===0&&await file.failure()===null,"DOWNLOAD");
        const filename=await file.path();

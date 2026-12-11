@@ -59,3 +59,31 @@ test("stream failure cannot leave a partial SQLite source",async t=>{
    rowCount:10001,rows:broken()}),/fixture truncated/);
  assert.deepEqual(registry.summary(),{sources:0,observations:0,companies:0});
 });
+
+
+test("actual regional shape: duplicate branches and missing identities do not reject full source or authorize cross-owner fields",async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-region-mixed-")),root=fs.realpathSync(dir);
+ const registry=openSabyCompanyRegistry({filename:path.join(root,"registry.sqlite"),account});
+ t.after(()=>{registry.close();fs.rmSync(dir,{recursive:true,force:true});});
+ const raw=(o)=>({...Object.fromEntries(SABY_BULK_COLUMNS.map(c=>[c,null])),...o});
+ const one=raw({"Название":"Fixture A","ИНН":"0275009544","КПП":"027501001","Телефоны":"74951234567"});
+ const branch=raw({...one,"Название":"Fixture Other Branch","Адрес":"Other address"});
+ const noKpp=raw({"Название":"Fixture B","ИНН":"1000002634","Телефоны":"74951234567"});
+ const noInn=raw({"Название":"Unknown owner","Телефоны":"74951234568"});
+ const other=raw({"Название":"Fixture B","ИНН":"1000002634","КПП":"100001001","Телефоны":"74951234568"});
+ const rows=[one,branch,one,noKpp,noInn,other];
+ const input={scope:"all",region,digest:"c".repeat(64),observedAt:new Date().toISOString(),rowCount:rows.length,rows};
+ const r=await registry.importRegionalBulkRows(input);
+ assert.equal(r.inserted,3);
+ assert.deepEqual(r.stats,{raw_rows:6,accepted_rows:3,excluded_identity_rows:2,missing_inn_rows:1,
+  missing_or_invalid_kpp_rows:1,other_identity_rows:0,duplicate_owner_rows:2,exact_duplicate_rows:1});
+ assert.deepEqual(registry.regionalImportInfo(r.id),r.stats);
+ assert.deepEqual(registry.summary(),{sources:1,observations:3,companies:2});
+ assert.equal(registry.sourceInfo(r.id).row_count,6);
+ assert.equal(registry.resolve({"Организация":"Fixture A","ИНН":"0275009544","КПП":"027501001"}).status,"review");
+ assert.deepEqual(registry.resolve({"Организация":"Fixture B","ИНН":"1000002634","КПП":"100001001"}).phones,[]);
+ assert.equal(registry.hasCompetingPhoneClaim("0275009544","74951234567"),true);
+ assert.equal((await registry.importRegionalBulkRows(input)).inserted,0);
+ await assert.rejects(registry.importRegionalBulkRows({...input,digest:"d".repeat(64),rowCount:7}),/ROW_COUNT/);
+ assert.deepEqual(registry.summary(),{sources:1,observations:3,companies:2});
+});

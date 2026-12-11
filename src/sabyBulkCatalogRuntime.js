@@ -94,7 +94,9 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     maxRows:policy.maxRows,allowNewExport:true,python});
   if(result.status==="pending_reconciliation")return finish(result.status);
   if(result.status==="imported"){summary.ordered=1;summary.rows=result.rows;}
-  emit({stage:"regional_batch_complete",status:result.status,rows:result.rows||0,partial:summary.partial});
+  if(result.importStats)summary.import_stats=result.importStats;
+  emit({stage:"regional_batch_complete",status:result.status,rows:result.rows||0,partial:summary.partial,
+    import_stats:result.importStats??null});
   for(const e of entries)if(registry.resolve(e.row,{navigationOnly:true}).status==="matched")summary.matchedTargets++;
   return finish(summary.partial?"partial_region":"completed");
 }
