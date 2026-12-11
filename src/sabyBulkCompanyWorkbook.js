@@ -45,7 +45,7 @@ export function normalizeSabyBulkRow(raw,{fleetFiltered=false}={}){
     fleet_status:fleetFiltered?"filter_positive":"unknown",fleet_count:null,
     route:null,verified_at:null};
 }
-export function parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered=false}={}){
+export function parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered=false,rawRows=false}={}){
   need(typeof fleetFiltered==="boolean","FILTER");
   checkSabyExportZip(bytes);
   const book=XLSX.read(bytes,{type:"buffer",cellFormula:true,cellHTML:false,cellStyles:false,cellDates:false});
@@ -72,6 +72,7 @@ export function parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered=false}={}){
   for(const [i,cells] of [...rows].sort((a,b)=>a[0]-b[0])){
     if(i===0||cells.every(c=>label(c)===""))continue;
     const raw=Object.fromEntries(header.map((k,j)=>[k,cells[j]]));
+    if(rawRows){result.push(raw);continue;}
     const r=normalizeSabyBulkRow(raw,{fleetFiltered}),key=r.inn+":"+r.kpp;
     need(!seen.has(key),"DUPLICATE_IDENTITY");seen.add(key);result.push(r);
   }

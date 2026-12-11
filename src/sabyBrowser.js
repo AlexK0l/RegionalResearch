@@ -480,6 +480,18 @@ async function openCompany(page, row, settings, timing=null) {
     // classification, then exclude them BEFORE opening any candidate.
     // Strict production search still excludes branches.
     components.candidate_scans++;
+    // The operator confirmed that the exact company is normally the
+    // first INN result. On the native workbook path try that actual
+    // catalog row first, while keeping the full card-owner proof.
+    // A branch or nonmatching name immediately uses the old resolver.
+    if(settings.exportFirstResult===true&&isListRoute()){
+      const first=await measure("candidate_scan_ms",()=>page.evaluate(scanSabyResultDOM,{
+        inn,includeInnOnly:true,includeBranches:false,branchSource:SABY_BRANCH_MARKER_SOURCE,firstOnly:true
+      }));
+      const row=first?.rows?.[0];
+      if(row&&sabySearchResultMatches(name,row.text,inn))
+        return {row,count:1,reason:"strict_name",observed:1,firstResult:true};
+    }
     const all=await measure("candidate_scan_ms",()=>findResultRows(page,inn,{
       includeInnOnly:publicFallback,includeBranches:publicFallback
     }));

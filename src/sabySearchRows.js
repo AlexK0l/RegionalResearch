@@ -101,7 +101,7 @@ export function scanSabyLegacyDOM({inn,branchSource}) {
  * evidence of which text fragments belong to the same card.
  */
 export function scanSabyResultDOM({
-  inn,includeInnOnly=false,includeBranches=false,branchSource
+  inn,includeInnOnly=false,includeBranches=false,branchSource,firstOnly=false
 }) {
   const norm=s=>String(s||"").replace(/\s+/g," ").trim();
   const exactInn=new RegExp("(?:^|\\D)"+inn+"(?!\\d)");
@@ -150,7 +150,9 @@ export function scanSabyResultDOM({
   const legal=/(?:^|\W)(?:ООО|ПАО|АО|ОАО|ЗАО|ИП)(?:\W|$)/iu;
   const rows=[];
   let leafHits=0,rawCapped=false;
-  const leaves=document.querySelectorAll("body *");
+  const catalog=firstOnly?document.querySelectorAll('[data-qa="contractorMain-listBrowser__list"]'):null;
+  if(firstOnly&&catalog.length!==1)return {rows:[],leafHits:0,rawCapped:false};
+  const leaves=firstOnly?catalog[0].querySelectorAll("*"):document.querySelectorAll("body *");
   for(const leaf of leaves) {
     if(!hasInn(leaf))continue;
     if([...leaf.children].some(hasInn))continue;
@@ -174,6 +176,7 @@ export function scanSabyResultDOM({
         w:rect.width,h:rect.height}});
       break;
     }
+    if(firstOnly&&rows.length)break;
     if(rows.length>=320){rawCapped=true;break;}
   }
   return {rows,leafHits,rawCapped};
