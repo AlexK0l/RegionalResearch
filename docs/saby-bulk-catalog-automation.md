@@ -377,3 +377,12 @@ This is a new implementation candidate, not a claim of live success.
 Provider UI, actual maximum selection and large regional file contents
 still require one genuine native acceptance; no rate or fleet-completion
 claim is made from the simulated tests.
+
+The acceptance gate now includes a native-sized 77,193-row synthetic
+standard workbook and real SQLite import in a separate Node process
+limited to 256 MiB V8 heap. It verifies source count, row count,
+idempotent restart and atomic rollback. Browser coverage includes
+the actual Wasaby popup shape, bare "Все", no header click,
+both numeric and "all" selection counts, and direct or delayed
+Excel download. The Python dependency is checked before a large
+native order. These tests contain no real company data.

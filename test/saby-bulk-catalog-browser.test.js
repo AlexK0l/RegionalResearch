@@ -334,3 +334,59 @@ test("browser: checked header with only a partial list count cannot order any Ex
   await assert.rejects(prepareVerifiedCatalogBatch(page,{observed,maxRows:10000}),/SELECT_ALL_CONTROL/);
   const trace=await page.evaluate(()=>actions);assert.equal(trace.mark,1);assert.equal(trace.header,1);assert.equal(trace.export,0);assert.equal(trace.excel,0);
 });
+
+
+// The real 9 December popup occluded the header marker. Reconstruct the
+// operator's exact "one mark -> Отмечено -> Все" path, including a
+// blocking overlay. The older synthetic header shortcut is not used.
+function directRegionFixture(base64,{allWord=false,delayed=false,matched=2,selected=2}={}){
+  return '<!doctype html><meta charset="utf-8"><style>button,span,div{margin:2px;padding:2px}[hidden]{display:none!important}.popup{position:absolute;left:8px;top:100px;background:white;z-index:10;width:250px;min-height:110px;border:1px solid black}.row{height:50px;width:300px}</style>'+
+   '<div data-qa="ContractorCommon-filterCompany__view"><div data-qa="FilterView__block">'+regionLabel+'</div></div>'+
+   '<div>Найдено '+matched+'</div><div data-qa="contractorMain-listBrowser__list"><div class="row"><span data-qa="cell" class="controls-Grid__row-cell-checkbox-default" id="mark">□</span><span>ООО Фикстура А ИНН 0275009544</span></div></div>'+
+   '<div data-qa="toggleOperationsPanel" title="Отметить" id="toggle">Отметить</div>'+
+   '<div data-qa="controls-operationsPanelV" id="ops" hidden><div data-qa="controls-CheckboxMarker" class="controls-MultiSelector__checkbox" id="header">□</div>'+
+   '<span data-qa="controls-operations__simpleMultiSelector" id="counter"><span>Отметить</span></span>'+
+   '<div data-qa="export" data-name="export" title="Выгрузить" id="export" hidden>Выгрузить</div></div>'+
+   '<div class="controls-Popup popup" id="markMenu" hidden><div templateforlog="Controls/menu:Popup" class="controls-Menu__popup"><span title="Отметить">ОТМЕТИТЬ</span><div class="controls-Menu__popup-list"><div data-qa="item"><span id="all">Все</span></div><div data-qa="item" id="pageOnly">На странице</div><div data-qa="item" id="none">Снять отметки</div></div></div></div>'+
+   '<div class="controls-Popup popup" id="exportMenu" hidden><div templateforlog="Controls/menu:Popup"><div class="controls-Menu__popup-list"><div data-qa="item"><span id="excel">Excel</span></div><div data-qa="item">PDF</div></div></div></div>'+
+   '<div class="controls-Popup popup" id="ready" hidden><div>Выгрузка в Excel</div><div>Данные выгружены</div><button id="save">Скачать</button></div>'+
+   '<script>const $=id=>document.getElementById(id);window.trace=[];'+
+   'const download=()=>{const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
+   '$("toggle").onclick=()=>{trace.push("mode");$("ops").hidden=false;};'+
+   '$("mark").onclick=()=>{trace.push("mark-one");$("counter").textContent="Отмечено 1";};'+
+   '$("counter").onclick=()=>{if($("counter").textContent!=="Отмечено 1")throw Error("mark one first");trace.push("counter");$("markMenu").hidden=false;};'+
+   '$("all").onclick=()=>{trace.push("all");$("counter").textContent='+JSON.stringify(allWord?"Отмечено все":"Отмечено "+selected)+';$("markMenu").hidden=true;$("export").hidden=false;};'+
+   '$("header").onclick=()=>{trace.push("WRONG-header");};$("pageOnly").onclick=()=>trace.push("WRONG-page");$("none").onclick=()=>trace.push("WRONG-none");'+
+   '$("export").onclick=()=>{trace.push("export");$("exportMenu").hidden=false;};'+
+   '$("excel").onclick=()=>{trace.push("excel");$("exportMenu").hidden=true;'+(delayed?'setTimeout(()=>$("ready").hidden=false,500);':'download();')+'};'+
+   '$("save").onclick=()=>{trace.push("download");$("ready").hidden=true;download();};</script>';
+}
+for(const delayed of [false,true])test("browser: operator sequence, bare Все menu, exact region and actual Excel bytes; delayed="+delayed,{skip:!enabled,timeout:60000},async t=>{
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-direct-regional-"));
+  t.after(async()=>{try{await browser.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}});
+  const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();
+  const base64=workbook().toString("base64");
+  await context.route("**/*",route=>route.request().url()===CATALOG?
+    route.fulfill({contentType:"text/html; charset=utf-8",body:directRegionFixture(base64,{allWord:delayed,delayed})}):route.abort());
+  await openCatalogDocument(page);
+  const observed=await observeRegionalCatalogFilter(page,{region,regionLabel,category:null});
+  const p=await prepareDirectRegionalBatch(page,{observed});
+  let imports=0;
+  const r=await acquireCatalogBatch({...p,account,cycleId,ledgerRoot:fs.realpathSync(dir),allowNewExport:true,
+    registry:{importSource(x){imports++;assert.equal(x.rows.length,2);return {id:"fixture",inserted:2};}}});
+  assert.equal(r.status,"imported");assert.equal(imports,1);
+  assert.deepEqual(await page.evaluate(()=>trace),["mode","mark-one","counter","all","export","excel",...(delayed?["download"]:[])]);
+});
+test("browser: first exact INN candidate fast path does not scan later cards, original scanner remains available",{skip:!enabled,timeout:15000},async t=>{
+  const {scanSabyResultDOM}=await import("../src/sabySearchRows.js");
+  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent('<div data-qa="contractorMain-listBrowser__list"><div style="width:400px;height:60px">ООО Первый<br>ИНН 0275009544</div><div style="width:400px;height:60px">ООО Второй<br>ИНН 0275009544</div></div>');
+  const args={inn:"0275009544",includeInnOnly:true,includeBranches:false,branchSource:"филиал"};
+  const first=await page.evaluate(scanSabyResultDOM,{...args,firstOnly:true});
+  assert.equal(first.rows.length,1);assert.match(first.rows[0].text,/Первый/);
+  const full=await page.evaluate(scanSabyResultDOM,args);
+  assert.equal(full.rows.length,2);
+});

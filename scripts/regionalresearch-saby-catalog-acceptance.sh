@@ -77,7 +77,7 @@ cleanup(){
   case "$STAGE" in /var/tmp/rr-saby-catalog-acceptance.*) rm -rf -- "$STAGE";; esac
 }
 trap cleanup EXIT
-sudo -u regionalresearch git archive "$REV" src scripts/saby-bulk-catalog-acceptance.mjs package.json test/saby-bulk-catalog-acquisition.test.js test/saby-bulk-catalog-ui.test.js test/saby-bulk-catalog-runtime.test.js | tar -xf - -C "$STAGE"
+sudo -u regionalresearch git archive "$REV" src scripts/saby-bulk-catalog-acceptance.mjs package.json test/saby-bulk-catalog-acquisition.test.js test/saby-bulk-catalog-ui.test.js test/saby-bulk-catalog-runtime.test.js test/saby-bulk-workbook-stream.test.js | tar -xf - -C "$STAGE"
 ln -s "$APP/node_modules" "$STAGE/node_modules"
 mkdir -m 700 "$STAGE/runtime"
 chown regionalresearch:regionalresearch "$STAGE" "$STAGE/runtime"
@@ -86,7 +86,7 @@ find "$STAGE/src" "$STAGE/scripts" "$STAGE/test" -type f -exec chmod 644 {} +
 chmod 644 "$STAGE/package.json"
 "$NODE" --check "$STAGE/scripts/saby-bulk-catalog-acceptance.mjs"
 "$NODE" --check "$STAGE/src/sabyBulkCatalogUi.js"
-sudo -u regionalresearch "$NODE" --test "$STAGE/test/saby-bulk-catalog-acquisition.test.js" "$STAGE/test/saby-bulk-catalog-ui.test.js" "$STAGE/test/saby-bulk-catalog-runtime.test.js"
+sudo -u regionalresearch "$NODE" --test "$STAGE/test/saby-bulk-catalog-acquisition.test.js" "$STAGE/test/saby-bulk-catalog-ui.test.js" "$STAGE/test/saby-bulk-catalog-runtime.test.js" "$STAGE/test/saby-bulk-workbook-stream.test.js"
 check_queue
 
 echo "=== VERIFY EXISTING STREAMING EXCEL RUNTIME ==="

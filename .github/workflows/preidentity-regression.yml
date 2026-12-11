@@ -70,3 +70,21 @@ jobs:
         run: node --test test/saby-bulk-catalog-browser.test.js
         env:
           SABY_CATALOG_BROWSER_FIXTURES: '1'
+
+  catalog-large-workbook:
+    name: 77k regional workbook (bounded heap, offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install openpyxl==3.1.5
+      - run: npm ci --ignore-scripts
+      - name: Native-sized streaming import and atomic rollback
+        run: node --max-old-space-size=256 --test test/saby-bulk-workbook-stream.test.js
+        env:
+          SABY_CATALOG_LARGE_FIXTURE: '1'

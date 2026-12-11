@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {parseSabyBulkCompanyWorkbook} from "./sabyBulkCompanyWorkbook.js";
-import {streamSabyBulkWorkbook} from "./sabyBulkWorkbookStream.js";
+import {streamSabyBulkWorkbook,requireSabyBulkPython} from "./sabyBulkWorkbookStream.js";
 
 const MIB=1024*1024, MAX_BYTES=64*MIB;
 export const SABY_REGION_LOCAL_MAX_ROWS=100000;
@@ -137,7 +137,10 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
     const stat=fs.statfsSync(dir);
     need(stat.bavail*stat.bsize>768*MIB+MAX_BYTES,"DISK_RESERVE");
-    if(batch.count>10000)need(batch.regional===true&&typeof registry.importBulkStream==="function"&&python,"LARGE_WORKBOOK_RUNTIME");
+    if(batch.count>10000){
+      need(batch.regional===true&&typeof registry.importBulkStream==="function"&&python,"LARGE_WORKBOOK_RUNTIME");
+      requireSabyBulkPython(python);
+    }
     await adapter.select(batch);
     const first=await adapter.attest(batch),second=await adapter.attest(batch);
     need(selectionProof(batch,first)&&selectionProof(batch,second),"SELECTION_UNVERIFIED");

@@ -2,6 +2,7 @@
 import sys
 import os
 import json
+import math
 import zipfile
 
 COLUMNS = [
@@ -50,6 +51,8 @@ def run():
         def value(cell):
             v = cell.value
             require(cell.data_type not in ("f", "e", "b", "d"), "CELL")
+            if type(v) is float and math.isfinite(v) and v.is_integer():
+                v = int(v)
             require(v is None or isinstance(v, str) and len(v) <= 32767
                     or type(v) is int and abs(v) <= 9007199254740991, "CELL")
             return v

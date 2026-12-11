@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import readline from "node:readline";
 import {normalizeSabyBulkRow} from "./sabyBulkCompanyWorkbook.js";
 export function sabyBulkPython(env={}){
@@ -12,6 +12,11 @@ export function sabyBulkPython(env={}){
    path.resolve(".venv",process.platform==="win32"?"Scripts/python.exe":"bin/python")];
  return candidates.find(p=>typeof p==="string"&&path.isAbsolute(p)&&fs.existsSync(p))||
    (process.platform==="win32"?"python":"python3");
+}
+// Check the dependency before a large provider order, not after it.
+export function requireSabyBulkPython(python){
+ const check=spawnSync(python,["-c","import openpyxl"],{timeout:10000,stdio:"ignore",windowsHide:true});
+ if(check.status!==0)throw Error("SABY_BULK_STREAM_PYTHON_UNAVAILABLE");
 }
 export async function* streamSabyBulkWorkbook(filename,{python,expectedRows}={}){
  if(!Number.isSafeInteger(expectedRows)||expectedRows<=0||expectedRows>100000)throw Error("SABY_BULK_STREAM_ROWS");
