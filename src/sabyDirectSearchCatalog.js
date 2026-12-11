@@ -1,13 +1,11 @@
-// Public, rendered company-list controls confirmed by the operator's
-// 11 Dec HTML. No provider scripts, hidden state, RPC or guessed URLs.
-// The mass catalog intentionally has a regional filter; individual INN
-// lookup must not inherit that filter or mistake the active-only empty
-// result for a missing legal entity.
+// Real rendered Wasaby company list. No hidden state, RPC, guessed
+// card URL, broad document text scan or required HTTP instrumentation.
 import {setTimeout as sleep} from "node:timers/promises";
 import {clearCatalogFiltersForIndividualSearch} from "./sabyBulkCatalogUi.js";
 export const DIRECT_CATALOG_LIST='[data-qa="contractorMain-listBrowser__list"]';
-const FILTER='[data-qa="ContractorCommon-filterCompany__view"]';
- 
+export const DIRECT_CATALOG_INPUT='[data-name="sabyPage-MainLayout__searchTemplate"] .contractor-Main-SearchString__Input input[type="text"]';
+export const DIRECT_RESULT='[data-qa="contractorMain-listBrowser__cellMain"]';
+export const DIRECT_RESULT_INN='.contractor-common-Templates__mainCell_Inn';
 const EMPTY='[data-qa="contractorMain-listBrowser__listTemplate"]';
 const LINK='[data-qa="hint-Template-Markup__link"]';
 const visible=l=>l.filter({visible:true});
@@ -25,11 +23,26 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    filter=one(document,'[data-qa="ContractorCommon-filterCompany__view"]'),
    input=one(document,'[data-name="sabyPage-MainLayout__searchTemplate"] .contractor-Main-SearchString__Input input[type="text"]');
  if(!root||!filter||!input||input.disabled||input.readOnly)return null;
- const chips=[...filter.querySelectorAll('[data-qa="FilterView__block"]')].filter(show).map(x=>clean(x.innerText));
+ // The actual 11 Dec post-reset screen has ONE standard FilterView__block,
+ // not zero. Its text_state_enabled is not a selected cloud filter.
+ // Identify an applied filter by its named/titled text wrapper or cloud,
+ // not by counting all FilterView__block nodes. Unknown shapes stay
+ // restricted. The default block has no named field or title.
+ const blocks=[...filter.querySelectorAll('[data-qa="FilterView__block"]')].filter(show);
+ const restrictions=[],defaults=[];
+ for(const b of blocks){
+   const wrappers=[...b.querySelectorAll(".controls-FilterView__text-wrapper")].filter(show);
+   const w=wrappers.length===1?wrappers[0]:null;
+   const label=clean(b.innerText);
+   const named=w?.getAttribute("name")||"";
+   const title=w?.getAttribute("title")||"";
+   const cloud=b.closest(".controls-FilterView__cloud")||w?.classList.contains("controls-FilterView__text_state_cloud");
+   const standard=w&&w.classList.contains("controls-FilterView__text_state_enabled")&&!named&&!title&&!cloud;
+   const anyStatus=/^status$/i.test(named)&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
+   if(standard||anyStatus)defaults.push(label);
+   else restrictions.push({field:named.slice(0,40),label:label.slice(0,80)});
+ }
  const scope=root.closest(".controls-Scroll-Container")||root.parentElement;
- // .controls-LoadingIndicator is also the normal mounted list wrapper,
- // as seen in the supplied actual empty-list document. Only visible
- // overlays/aria busy/progress in this list count as loading.
  const busy=!scope||scope.getAttribute("aria-busy")==="true"||root.getAttribute("aria-busy")==="true"||
    [...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(show);
  const empty=one(root,'[data-qa="contractorMain-listBrowser__listTemplate"]');
@@ -40,21 +53,41 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  const activeEmpty=explicitEmpty&&!!link&&clean(link.innerText)==="любом"&&
    caption.includes("среди действующих компаний.")&&caption.includes("Показать компании в любом статусе.");
  const emptyOther=explicitEmpty&&!activeEmpty&&!caption.includes("среди действующих компаний.");
- return {inputExact:/^(?:\d{10}|\d{12})$/.test(inn)&&input.value===inn,
-   chips:chips.length,chipLabels:chips,busy,explicitEmpty,activeEmpty,emptyOther};
+ const serviceError=!!empty&&/сервис временно недоступен|ошибка загрузки|не удалось загрузить|слишком много запросов|попробуйте позже/iu.test(caption);
+ const inputExact=/^(?:\d{10}|\d{12})$/.test(inn)&&input.value===inn;
+ // Both selectors below were recorded in the authenticated catalog
+ // probe, 8 Dec: the actual company cell, and its own dedicated INN
+ // child. No dimensions/ancestor-search/title guessing is necessary.
+ const rows=[];
+ if(inputExact&&!busy&&!explicitEmpty){
+   const nodes=[...root.querySelectorAll('[data-qa="contractorMain-listBrowser__cellMain"]')].filter(show);
+   for(const node of nodes.slice(0,200)){
+     const id=one(node,".contractor-common-Templates__mainCell_Inn");
+     if(!id||clean(id.innerText)!==inn)continue;
+     const line=one(node,".contractor-common-Templates__mainCell_line")||node;
+     const display=clean(String(line.innerText||"").split(inn,1)[0]);
+     if(display.length<2||display.length>300)continue;
+     const branch=/(?:^|[^\p{L}])(?:филиал(?:а|ы|ов|е|у)?|подразделени(?:е|я|й|и|ю|ем)|представительств(?:о|а))(?=$|[^\p{L}])/iu.test(display);
+     rows.push({display,branch});
+   }
+   if(nodes.length>200)return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
+     restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true};
+ }
+ return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
+   restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false};
 }
 export async function readDirectSabyCatalog(p,inn=""){
  if(!route(p))return null;
  const r=await p.evaluate(inspectDirectSabyCatalogDOM,{inn}).catch(()=>null);
  return route(p)?r:null;
 }
-async function waitFor(p,predicate,timeout=8000){
+export async function waitDirectCatalog(p,inn,predicate,timeout=8000){
  const end=Date.now()+timeout;
  do{
-   const a=await readDirectSabyCatalog(p);
+   const a=await readDirectSabyCatalog(p,inn);
    if(a&&predicate(a)){
      await sleep(350);
-     const b=await readDirectSabyCatalog(p);
+     const b=await readDirectSabyCatalog(p,inn);
      if(b&&predicate(b)&&JSON.stringify(a)===JSON.stringify(b))return b;
    }
    if(Date.now()>=end)return null;
@@ -62,36 +95,41 @@ async function waitFor(p,predicate,timeout=8000){
  }while(true);
 }
 export async function prepareUnfilteredSabySearch(p,{timeoutMs=8000}={}){
- const initial=await waitFor(p,s=>!s.busy,timeoutMs);
+ const initial=await waitDirectCatalog(p,"",s=>!s.busy,timeoutMs);
  need(initial,"CATALOG_NOT_READY");
- if(!initial.chips)return {changed:false};
- // The live probe had TWO chips, not the single hover-visible cross
- // shown by the first saved HTML. Use the already accepted full
- // filter panel "Сбросить" -> "Найти" action for all chips.
+ if(!initial.chips)return {changed:false,rawChips:initial.rawChips};
  await clearCatalogFiltersForIndividualSearch(p);
- const done=await waitFor(p,s=>!s.busy&&s.chips===0,Math.max(15000,timeoutMs));
+ const done=await waitDirectCatalog(p,"",s=>!s.busy&&s.chips===0,Math.max(15000,timeoutMs));
  need(done,"FILTER_NOT_CLEARED");
- return {changed:true};
+ return {changed:true,rawChips:done.rawChips};
 }
 export async function expandSabyAnyStatus(p,inn,{settled=()=>false,beforeClick=()=>{},wait=sleep}={}){
- // The caller has successfully submitted the exact query and checks
- // provider errors. Two fresh, stable, scoped explicit empty reads
- // authorize this reversible status-filter action. No result or
- // permanent absence proof follows from the click itself. The caller
- // allows ONE attempt per search.
  const read=()=>readDirectSabyCatalog(p,inn);
  const a=await read();
- const eligible=x=>x?.inputExact===true&&x.activeEmpty===true&&x.busy===false;
+ const eligible=x=>x?.inputExact===true&&x.activeEmpty===true&&x.busy===false&&!x.serviceError&&!x.chips;
  if(!eligible(a)||!settled())return false;
- await wait(650);
+ await wait(350);
  const b=await read();
  if(!eligible(b)||JSON.stringify(a)!==JSON.stringify(b)||!settled())return false;
  const l=visible(p.locator(DIRECT_CATALOG_LIST+" "+EMPTY+" "+LINK).filter({hasText:/^любом$/u}));
  need(await l.count()===1&&route(p),"ANY_STATUS_CONTROL");
- // Recheck the real current query immediately before the single click.
  if(!eligible(await read())||!settled())return false;
  beforeClick();
  await l.click({timeout:5000});
  need(route(p),"ANY_STATUS_ROUTE");
  return true;
+}
+export async function clickDirectResult(p,inn,snapshot,index){
+ const now=await readDirectSabyCatalog(p,inn);
+ need(now?.inputExact&&!now.busy&&!now.chips&&!now.capped&&
+   JSON.stringify(now.rows)===JSON.stringify(snapshot.rows),"RESULT_CHANGED");
+ const rows=visible(p.locator(DIRECT_CATALOG_LIST+" "+DIRECT_RESULT).filter({has:
+   p.locator(DIRECT_RESULT_INN).filter({hasText:new RegExp("^"+inn+"$")})}));
+ need(await rows.count()===snapshot.rows.length&&index>=0&&index<snapshot.rows.length,"RESULT_CONTROL");
+ const row=rows.nth(index);
+ const box=await row.boundingBox();
+ need(box&&box.width>60&&box.height>12,"RESULT_GEOMETRY");
+ // Click the left side of the actual company cell, not its INN-copy
+ // widget, financial cells, director link, or header.
+ await row.click({position:{x:Math.min(24,box.width/4),y:Math.min(10,box.height/4)},timeout:5000});
 }

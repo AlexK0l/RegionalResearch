@@ -488,3 +488,38 @@ systemic search failure occurs. Review cases alone do not prove a
 successful probe. The previous shell's four skipped local Chromium
 tests are no longer presented as acceptance; actual browser regression
 tests run in the CI Chromium job.
+
+#### Standalone individual lookup
+
+The dcacf4b live run successfully reset the catalog (10,822,185
+records), then rejected the normal one remaining FilterView__block.
+The actual post-reset block is controls-FilterView__text_state_enabled
+without a named/titled cloud field. Only actual applied filters are
+now restrictions; the native browser fixture retains that default
+block. The earlier real authenticated log also records both
+contractorMain-listBrowser__cellMain and its dedicated
+contractor-common-Templates__mainCell_Inn child. Use those exact
+rendered controls for navigation, rather than broad geometric
+search heuristics.
+
+The new sabyIndividualLookup.js is the ordinary sequential native
+legal-entity lookup, separate from the previous legacy resolver.
+It verifies the national scope, enters one INN, follows the explicit
+active-only status link if needed, selects an exact dedicated INN
+cell, opens the card and verifies its own title, INN and KPP.
+A stable real card with a name conflict, incompatible KPP, branch
+scope or cessation is a distinct company review, not a systemic
+browser failure. A Saby cessation label is not an official EGRUL
+proof and does not erase the CRM row. Only a genuinely independently
+verified registered alias may bridge a name difference. The existing
+durable report owner binder and receipt pipeline remain unchanged.
+
+The isolated VPS acceptance examines all eight known failures and,
+if they are classified without technical failure, selects up to
+three pending active controls with a genuine fleet gap and no
+existing ticket in the current sweep. It permits at most one
+native report through the production receipt/account guard, and
+applies a verified result only to the separate registry. It leaves
+the latest regional checkpoint byte-identical. Card-only and
+unresolved report outcomes cannot certify the native export route.
+No browser run or production deployment is claimed by this commit.

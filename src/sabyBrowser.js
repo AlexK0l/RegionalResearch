@@ -20,8 +20,7 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
   rememberSabyResolvedCatalog,noteSabyCatalogColdFallback} from "./sabyCatalogNavigation.js";
 import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
-import {prepareUnfilteredSabySearch,readDirectSabyCatalog,expandSabyAnyStatus} from "./sabyDirectSearchCatalog.js";
-import {inspectCatalogSurfaces} from "./sabyBulkCatalogUi.js";
+import {openSabyIndividualCard,SabyIndividualReview} from "./sabyIndividualLookup.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
@@ -32,7 +31,7 @@ import { authenticateSaby, sabyCredentials,sabyProfileSessionReady } from "./sab
 import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
-import {selectSabyInnCandidate,sabySearchRowInnEvidence,verifySabyPublicNameFallback,
+import {selectSabyInnCandidate,verifySabyPublicNameFallback,
   safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair,scanSabyPrivateRegistryOwner} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
   consolidateSabyResultRows} from "./sabySearchRows.js";
@@ -83,7 +82,8 @@ export class SabyReview extends Error {
       "search_ambiguous","card_render_timeout","card_changed",
       "search_input_failed","search_confirmed_empty",
       "search_service_unavailable","search_loading_stalled",
-      "search_zero_unconfirmed","card_legal_name_unverified"]).has(code)?code:"review";
+      "search_zero_unconfirmed","card_legal_name_unverified","card_kpp_unverified","card_kpp_conflict",
+      "card_branch_scope_unverified","company_ceased"]).has(code)?code:"review";
     this.scopedEmptyVerified=this.code==="search_confirmed_empty"&&this.scope==="company"&&scopedEmptyVerified===true;
   }
 }
@@ -320,6 +320,16 @@ export async function findResultRows(page, inn, {
 }
 
 async function openCompany(page, row, settings, timing=null) {
+  // Native legal-entity lookup now has its own small sequential adapter.
+  // The card-only collector, IP path and explicit legacy opt-out remain.
+  if(settings.exportFirstResult===true&&settings.publicIdentityFallback===true&&sabyInn(row?.["ИНН"]).length===10){
+    try{return await openSabyIndividualCard(page,row,settings,{timing,
+      emit:e=>console.info("[SABY_INDIVIDUAL_LOOKUP] "+JSON.stringify(e))});}
+    catch(e){
+      if(e instanceof SabyIndividualReview)throw new SabyReview("Saby: "+e.code,{scope:e.scope,code:e.code});
+      throw e;
+    }
+  }
   const searchStarted=performance.now();
   // Component measurements are nested inside search_card_ms. Log only
   // elapsed times/counts; never include page text, routes or credentials.
@@ -351,7 +361,6 @@ async function openCompany(page, row, settings, timing=null) {
   // Install the observer before the navigation that may open a durable
   // WebSocket. Arm it only immediately before submitting this exact INN.
   const publicFallback=settings.publicIdentityFallback===true;
-  const directSearch=publicFallback&&settings.exportFirstResult===true;
   let transport=publicFallback?observeSabySearchTransport(page,inn,{armed:false}):null;
   try{
   // Wait for navigation commit, NOT every subresource/SPA script. The
@@ -414,28 +423,6 @@ async function openCompany(page, row, settings, timing=null) {
       throw new SabyReview("Saby: поле поиска ещё не готово",
         {code:"search_input_failed"});
     }
-    if(directSearch){
-      let cleared;
-      try{cleared=await prepareUnfilteredSabySearch(page,{timeoutMs:8000});}
-      catch(e){
-        console.warn("[SABY_DIRECT_SEARCH_FILTER] "+JSON.stringify({
-          status:"unavailable",reason:/^SABY_(?:DIRECT_SEARCH|CATALOG)_[A-Z_]+$/.test(e?.message||"")?e.message:"FILTER_ACTION_FAILED"}));
-        if(settings.directSearchDiagnostics===true)
-          await inspectCatalogSurfaces(page,"individual_filter_failed",x=>console.info("[SABY_DIRECT_SEARCH_SURFACE] "+JSON.stringify(x))).catch(()=>{});
-        throw new SabyReview("Saby: фильтр индивидуального поиска не снят",{code:"search_input_failed"});
-      }
-      if(cleared.changed){
-        console.info("[SABY_DIRECT_SEARCH_FILTER] cleared");
-        if(catalog.historyHit){
-          forgetSabyCatalogOrigin(page);
-          components.catalog_history_hit=0;components.catalog_history_fallback=1;
-          components.catalog_mounted_hit=0;
-          catalog={historyAttempted:true,historyHit:false};
-        }
-        state=await probe();
-        if(!state.ok)throw new SabyReview("Saby: поиск после сброса фильтра не готов",{code:"search_input_failed"});
-      }
-    }
     console.info("[SABY_SEARCH_HYDRATION_DIAG] initial_ready");
     return state;
   };
@@ -469,7 +456,7 @@ async function openCompany(page, row, settings, timing=null) {
       beforeSearch=await measure("baseline_ms",()=>readSabySearchState(page,inn).catch(()=>null));
     }
   }
-  let beforeScoped=publicFallback&&!directSearch&&settings.scopedSearchEmpty===true?
+  let beforeScoped=publicFallback&&settings.scopedSearchEmpty===true?
     await readScopedSabyEmpty(page,inn):null;
   let nextScopedProbe=0;
   transport?.arm();
@@ -492,7 +479,7 @@ async function openCompany(page, row, settings, timing=null) {
   }
   console.info("[SABY_SEARCH] "+submitted.method);
   let until=Date.now()+Math.min(18000,settings.timeoutMs);
-  let submissionAt=Date.now(),transportRecoveryUsed=false,anyStatusExpanded=false,nextAnyStatusProbe=0;
+  let submissionAt=Date.now(),transportRecoveryUsed=false;
   // Do not abbreviate a search for a company with a trusted saved-card
   // hint, or any production/legacy search. The experimental defer is a
   // review result and must still pass the independent matched quality gate.
@@ -509,17 +496,13 @@ async function openCompany(page, row, settings, timing=null) {
     // first INN result. On the native workbook path try that actual
     // catalog row first, while keeping the full card-owner proof.
     // A branch or nonmatching name immediately uses the old resolver.
-    if(directSearch&&isListRoute()){
+    if(settings.exportFirstResult===true&&isListRoute()){
       const first=await measure("candidate_scan_ms",()=>page.evaluate(scanSabyResultDOM,{
         inn,includeInnOnly:true,includeBranches:false,branchSource:SABY_BRANCH_MARKER_SOURCE,firstOnly:true
       }));
-      const candidate=first?.rows?.[0];
-      // The visible list title includes geography (confirmed by the
-      // operator screenshot). It must not be used as registered-name
-      // proof. The first exclusive exact INN is for navigation ONLY;
-      // existing strict card-name and KPP checks still bind the owner.
-      if(candidate&&sabySearchRowInnEvidence(candidate.text,inn).exclusiveExpected)
-        return {row:candidate,count:1,reason:"first_exact_inn",observed:1,primaryCandidates:1,firstResult:true};
+      const row=first?.rows?.[0];
+      if(row&&sabySearchResultMatches(name,row.text,inn))
+        return {row,count:1,reason:"strict_name",observed:1,firstResult:true};
     }
     const all=await measure("candidate_scan_ms",()=>findResultRows(page,inn,{
       includeInnOnly:publicFallback,includeBranches:publicFallback
@@ -569,44 +552,8 @@ async function openCompany(page, row, settings, timing=null) {
     // Before clicking, require the exact newly submitted INN to still
     // be visibly entered. Normal full card verification remains mandatory.
     if(rows.length===1){
-      if((!catalog.historyHit&&!directSearch)||await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))break;
+      if(!catalog.historyHit||await readSabySearchState(page,inn).then(x=>x.inputExact===true).catch(()=>false))break;
       rows=[];
-    }
-    // Actual provider empty-list HTML, not the generic loading wrapper.
-    // The operator confirmed the active-only "любом" link reveals a
-    // closed legal entity. Expand it once, and continue the SAME query.
-    const statusActionAllowed=()=>Boolean(transport&&[401,403,429,500].every(code=>
-      !transport.summary()["http_"+(code===500?"5xx":code)])&&!transport.summary().failed_requests);
-    if(directSearch&&!anyStatusExpanded&&!selected.row&&Date.now()-submissionAt>=1200&&
-      Date.now()>=nextAnyStatusProbe&&statusActionAllowed()){
-      nextAnyStatusProbe=Date.now()+900;
-      let expanded;
-      try{expanded=await expandSabyAnyStatus(page,inn,{settled:statusActionAllowed,beforeClick:()=>transport.arm()});}
-      catch{
-        throw new SabyReview("Saby: не удалось открыть компании в любом статусе",{code:"search_input_failed"});
-      }
-      if(expanded){
-        anyStatusExpanded=true;
-        console.info("[SABY_DIRECT_SEARCH_STATUS] any_status_expanded");
-        // New status scope must not inherit a prior scoped-empty proof.
-        beforeScoped=null;zeroWatch?.reset();nextZeroProbe=0;
-        until=Date.now()+Math.min(18000,settings.timeoutMs);
-        submissionAt=Date.now();lastSelected=null;selection="not_found";
-        continue;
-      }
-    }
-    // A real empty after the status expansion is a company review, not
-    // permanent proof that the entity or its fleet does not exist.
-    if(directSearch&&anyStatusExpanded&&!selected.row&&
-      Date.now()-submissionAt>=2500&&transport?.hasSettledExactInnResponse()){
-      const a=await readDirectSabyCatalog(page,inn);
-      if(a?.inputExact&&a.emptyOther&&!a.busy){
-        await delay(650);
-        const b=await readDirectSabyCatalog(page,inn);
-        if(b?.inputExact&&b.emptyOther&&!b.busy&&JSON.stringify(a)===JSON.stringify(b)&&
-          transport.hasSettledExactInnResponse())
-          throw new SabyReview("Saby: нет записи после расширения статуса",{scope:"company",code:"search_confirmed_empty"});
-      }
     }
     // Do not wait the entire 18s when a newly appeared, query-scoped
     // empty result is stable and all exact-INN HTTP requests finished.
@@ -655,7 +602,7 @@ async function openCompany(page, row, settings, timing=null) {
         }
       }
     }
-    if(publicFallback&&!anyStatusExpanded&&shouldRecoverSilentSabySearch({
+    if(publicFallback&&shouldRecoverSilentSabySearch({
       route:sabyCardRoute(page.url()),reason:selected.reason,
       observed:Number(selected.observed||0),
       elapsedMs:Date.now()-submissionAt,
@@ -689,7 +636,7 @@ async function openCompany(page, row, settings, timing=null) {
         catalog={historyAttempted:false,historyHit:false};
         readiness=await measure("hydration_ms",settleSearch);
         beforeSearch=await measure("baseline_ms",()=>readSabySearchState(page,inn).catch(()=>null));
-        beforeScoped=!directSearch&&settings.scopedSearchEmpty===true?await readScopedSabyEmpty(page,inn):null;
+        beforeScoped=settings.scopedSearchEmpty===true?await readScopedSabyEmpty(page,inn):null;
         nextScopedProbe=0;
         transport.arm();
         const second=await measure("submit_ms",submitSearch);
@@ -729,7 +676,7 @@ async function openCompany(page, row, settings, timing=null) {
           lastSelected=lastRead;selection=lastRead.reason;
           rows=lastRead.row&&!["ambiguous","ambiguous_exact","result_window_full",
             "primary_window_full"].includes(lastRead.reason)&&
-            ((!catalog.historyHit&&!directSearch)||sampleB?.inputExact===true)?[lastRead.row]:[];
+            (!catalog.historyHit||sampleB?.inputExact===true)?[lastRead.row]:[];
           classification=classifySabySearchZeroState(sampleA,sampleB,{
             onListRoute:true,beforeSearch
           });
@@ -815,14 +762,9 @@ async function openCompany(page, row, settings, timing=null) {
       if(classification==="loading_stalled")
         throw new SabyReview("Saby: поиск не завершил загрузку результатов",
           {code:"search_loading_stalled"});
-      if(classification==="confirmed_empty"){
-        // In the direct workflow an active-only empty prompt must
-        // never be promoted into an all-status absence.
-        if(directSearch)throw new SabyReview("Saby: область пустого результата не подтверждена",
-          {scope:"company",code:"search_zero_unconfirmed"});
+      if(classification==="confirmed_empty")
         throw new SabyReview("Saby: явное сообщение об отсутствии результатов",
           {scope:"company",code:"search_confirmed_empty"});
-      }
       if(isUnconfirmedSabyZeroResult(sampleA,sampleB,{
         classification,onListRoute:sabyCardRoute(page.url())==="list"
       })){

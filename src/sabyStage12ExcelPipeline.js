@@ -68,7 +68,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // lane. Only the owner engine can opt in. Never start a lookup during
   // an outstanding receipt or unsafe session.
   let catalogPage=null,stopCatalogTracker=null,catalogRetired=false;
-  const catalogEnabled=ownerEngine&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
+  const catalogEnabled=ownerEngine&&!lookupSettings.exportFirstResult&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
   const retireCatalog=async(reason)=>{
     catalogRetired=true;
     if(catalogPage){

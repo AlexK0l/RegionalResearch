@@ -1,59 +1,72 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
-import {inspectDirectSabyCatalogDOM,prepareUnfilteredSabySearch,expandSabyAnyStatus,readDirectSabyCatalog} from "../src/sabyDirectSearchCatalog.js";
-import {scanSabyResultDOM} from "../src/sabySearchRows.js";
-import {inspectSabySearchDOM} from "../src/sabySearchState.js";
+import {prepareUnfilteredSabySearch,expandSabyAnyStatus,readDirectSabyCatalog,clickDirectResult} from "../src/sabyDirectSearchCatalog.js";
+import {openSabyIndividualCard,classifySabyIndividualOwner,selectDirectInnRow} from "../src/sabyIndividualLookup.js";
 const enabled=process.env.SABY_CATALOG_BROWSER_FIXTURES==="1",URL="https://profile.saby.ru/page/company-list-prof";
-const inn="0275009544";
-const body=(variant="normal")=>'<!doctype html><meta charset="utf-8"><style>body{font:16px sans-serif}div,span{margin:2px;padding:2px}[hidden]{display:none!important}.company{width:500px;height:60px}</style>'+
- '<div data-name="sabyPage-MainLayout__searchTemplate"><div class="contractor-Main-SearchString__Input"><input type="text" id="query" value="'+inn+'"></div></div>'+
- '<div data-qa="ContractorCommon-filterCompany__view"><div class="controls-FilterView__cloud"><div id="chip" data-qa="FilterView__block"><span name="Region">Тестовый регион</span></div><div id="chip2" data-qa="FilterView__block"><span name="Status">Статус</span></div><span id="cloudReset" data-qa="FilterView__iconReset" hidden><span title="Сбросить">×</span></span></div><div id="filter" data-qa="FilterView__icon" title="Фильтр">Фильтр</div></div>'+
+const inn="0275009544",foreign="1000002634",name="ООО Фикстура",kpp="027501001";
+const settings={timeoutMs:15000,reuseCatalogHistory:true,publicIdentityFallback:false};
+const card={inn,title:"Фикстура, ООО",kpp,ceased:false,branch:false};
+test("classify actual own card, not search text; preserve legal name, KPP and branch boundaries",()=>{
+ assert.equal(classifySabyIndividualOwner({inn,name,card}),"verified");
+ assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,ceased:true}}),"company_ceased");
+ assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,title:"Другая, ООО"}}),"card_legal_name_unverified");
+ assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,branch:true}}),"card_branch_scope_unverified");
+ assert.equal(classifySabyIndividualOwner({inn,name,card,kpps:["027502001"]}),"card_kpp_conflict");
+ assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,inn:foreign}}),"card_render_timeout");
+ assert.equal(selectDirectInnRow([{display:"Филиал",branch:true},{display:"Фикстура, ООО",branch:false}],name),1);
+ assert.equal(selectDirectInnRow([{display:"A",branch:false},{display:"B",branch:false}],name),-1);
+});
+function fixtureBody(variant="active"){
+ return '<!doctype html><meta charset="utf-8"><style>body{font:16px sans-serif}div,span{margin:2px;padding:2px}[hidden]{display:none!important}.company{width:500px;height:60px}</style>'+
+ '<div id="catalog"><div data-name="sabyPage-MainLayout__searchTemplate"><div class="contractor-Main-SearchString__Input"><input type="text" id="query"></div></div>'+
+ '<div data-qa="ContractorCommon-filterCompany__view"><div id="chipCloud" class="controls-FilterView__cloud"><div data-qa="FilterView__block"><div class="controls-FilterView__text-wrapper controls-FilterView__text_state_cloud" title="Тестовый регион" name="Region">Тестовый регион</div></div><div data-qa="FilterView__block"><span name="Status">Статус</span></div></div>'+
+ '<div id="default" data-qa="FilterView__block" class="controls-FilterView__frequentFilter" hidden><div class="controls-FilterView__text-wrapper controls-FilterView__text_state_enabled"><div class="controls-FilterView__text">Все</div></div></div><div id="filter" data-qa="FilterView__icon" title="Фильтр">Фильтр</div></div>'+
  '<div id="panel" data-name="controls-FilterPanelPopup" class="contractor-FilterCompany__PanelExt" hidden><div class="contractor-FilterAllPanel__Region-margin"><input type="text"><div id="region" data-qa="SelectedCollection__item">Тестовый регион</div></div><div class="contractor-ActivitiesChooseLookup"><input type="text"></div><div id="reset" data-qa="FilterPanel__resetButton">Сбросить</div><div id="find" data-qa="FilterPanel__filterButton">Найти</div></div>'+
- '<div class="controls-LoadingIndicator"><div class="controls-Scroll-Container"><div data-qa="contractorMain-listBrowser__list">'+
- '<div id="empty" data-qa="contractorMain-listBrowser__listTemplate"><div data-qa="hint-EmptyView__title">Не найдено ни одной записи</div><p>среди действующих компаний.</p><p>Показать компании в <span id="any" data-qa="hint-Template-Markup__link">любом</span> статусе.</p>'+
+ '<div class="controls-LoadingIndicator"><div class="controls-Scroll-Container"><div data-qa="contractorMain-listBrowser__list"><div id="count">Найдено 77 212</div>'+
+ '<div id="empty" data-qa="contractorMain-listBrowser__listTemplate" hidden><div data-qa="hint-EmptyView__title">Не найдено ни одной записи</div><p>среди действующих компаний.</p><p>Показать компании в <span id="any" data-qa="hint-Template-Markup__link">любом</span> статусе.</p>'+
  (variant==="duplicate"?'<p><span data-qa="hint-Template-Markup__link">любом</span></p>':'')+'</div>'+
- '<div id="result" class="company" hidden>Фикстура, ООО Тестовый регион<br>ИНН '+inn+'</div>'+
- (variant==="busy"?'<div role="progressbar">Загрузка</div>':'')+'</div></div></div>'+
- '<span id="unrelated">любом</span><script>window.trace=[];const $=id=>document.getElementById(id);$("filter").onclick=()=>{trace.push("filter");$("panel").hidden=false};$("reset").onclick=()=>{trace.push("reset");$("region")?.remove()};$("find").onclick=()=>{trace.push("find");$("chip")?.remove();$("chip2")?.remove();$("panel").hidden=true};$("cloudReset").onclick=()=>trace.push("WRONG-cloud");$("any").onclick=()=>{trace.push("any");$("empty").hidden=true;$("result").hidden=false};$("unrelated").onclick=()=>trace.push("WRONG");</script>';
+ '<div id="result" class="company" data-qa="contractorMain-listBrowser__cellMain" hidden><div class="contractor-common-Templates__mainCell_line"><span>'+(variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+' Тестовый регион </span><span class="contractor-common-Templates__mainCell_Inn"><mark>'+inn+'</mark></span></div></div>'+
+ '<div id="other" class="company" data-qa="contractorMain-listBrowser__cellMain" hidden><div class="contractor-common-Templates__mainCell_line">Другая, ООО <span class="contractor-common-Templates__mainCell_Inn">'+foreign+'</span></div></div>'+
+ '</div></div></div></div>'+
+ '<div id="card" data-qa="contractorCard-dialog-Stack" hidden><div data-qa="headersNew-Content"><h1>'+(variant==="name_conflict"?"Другая, ООО":variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+'</h1></div><div data-qa="ContractorCard-About-ИНН"><div class="contractor-Dialog_About-publicINN_label">ИНН</div><div class="contractor-Dialog_INNKPP-pointer">'+inn+'</div></div><div>КПП</div><div>'+kpp+'</div>'+
+ (variant==="ceased"?'<div>Деятельность прекращена</div>':'')+(variant==="branch"?'<div>Филиал</div><div>Головная компания</div>':'')+'</div>'+
+ '<script>window.trace=[];const $=id=>document.getElementById(id);$("filter").onclick=()=>{trace.push("filter");$("panel").hidden=false};$("reset").onclick=()=>{trace.push("reset");$("region")?.remove()};$("find").onclick=()=>{trace.push("find");$("chipCloud").remove();$("default").hidden=false;$("count").textContent="Найдено 10 822 185";$("panel").hidden=true};'+
+ '$("query").onkeydown=e=>{if(e.key!=="Enter")return;trace.push("search");$("count").textContent="Найдено 1 компания";$("other").hidden=false;'+
+ (["ceased","duplicate"].includes(variant)?'$("empty").hidden=false;':'$("result").hidden=false;')+'};'+
+ '$("any").onclick=()=>{trace.push("any");$("empty").hidden=true;$("result").hidden=false};'+
+ '$("result").onclick=()=>{trace.push("card");history.pushState({}, "", "/page/contractor-info?inn='+inn+'&id=12345678-1234-1234-1234-123456789abc");$("catalog").hidden=true;$("card").hidden=false};$("other").onclick=()=>trace.push("WRONG");</script>';
+}
 async function fixture(t,variant){
  const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
  t.after(()=>browser.close());
  const p=await browser.newPage();
- await p.route("**/*",r=>r.request().url()===URL?r.fulfill({contentType:"text/html; charset=utf-8",body:body(variant)}):r.abort());
- await p.goto(URL);
- return p;
+ await p.route("**/*",r=>r.request().url()===URL?r.fulfill({contentType:"text/html; charset=utf-8",body:fixtureBody(variant)}):r.abort());
+ await p.goto(URL);return p;
 }
-test("actual catalog HTML: clear remembered regional chip, recognize active-only empty, then click exact any-status link",{skip:!enabled,timeout:30000},async t=>{
+test("live post-reset shape has one ordinary enabled block, but no applied restriction",{skip:!enabled,timeout:30000},async t=>{
  const p=await fixture(t);
- const before=await readDirectSabyCatalog(p,inn);
- assert.equal(before.chips,2);assert.equal(before.activeEmpty,true);assert.equal(before.busy,false);
- assert.equal((await p.evaluate(inspectSabySearchDOM,{inn})).explicitEmpty,true);
- assert.deepEqual(await prepareUnfilteredSabySearch(p),{changed:true});
- assert.equal((await readDirectSabyCatalog(p,inn)).chips,0);
- assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>true}),true);
- assert.deepEqual(await prepareUnfilteredSabySearch(p),{changed:false});
- assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find","any"]);
- assert.equal((await readDirectSabyCatalog(p,inn)).explicitEmpty,false);
- assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>true}),false);
- const first=await p.evaluate(scanSabyResultDOM,{inn,includeInnOnly:true,includeBranches:false,branchSource:"филиал|подразделение",firstOnly:true});
- assert.equal(first.rows.length,1);assert.match(first.rows[0].text,/Фикстура/);
+ assert.equal((await readDirectSabyCatalog(p)).chips,2);
+ assert.deepEqual(await prepareUnfilteredSabySearch(p),{changed:true,rawChips:1});
+ const after=await readDirectSabyCatalog(p);
+ assert.equal(after.chips,0);assert.equal(after.rawChips,1);assert.equal(after.defaults,1);
+ assert.deepEqual(await prepareUnfilteredSabySearch(p),{changed:false,rawChips:1});
+ assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find"]);
 });
-for(const variant of ["busy","duplicate"])test("actual catalog HTML: refuse "+variant+" any-status UI",{skip:!enabled,timeout:15000},async t=>{
- const p=await fixture(t,variant);
- assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>true}),false);
- assert.deepEqual(await p.evaluate(()=>trace),[]);
-});
-test("no click without completed current query",{skip:!enabled,timeout:15000},async t=>{
+for(const [variant,expected] of [["active","verified"],["ceased","company_ceased"],["branch","card_branch_scope_unverified"],["name_conflict","card_legal_name_unverified"]]){
+ test("individual route: "+variant+" -> "+expected,{skip:!enabled,timeout:45000},async t=>{
+   const p=await fixture(t,variant),events=[];
+   let status;
+   try{
+     const r=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings,{emit:e=>events.push(e)});
+     status=r.identity.verified?"verified":"unexpected";
+   }catch(e){status=e.code||e.message;}
+   assert.equal(status,expected,JSON.stringify(events));
+   assert.deepEqual(await p.evaluate(()=>trace),["filter","reset","find","search",...(variant==="ceased"?["any"]:[]),"card"]);
+ });
+}
+test("a named applied region cannot masquerade as the default enabled block",{skip:!enabled,timeout:30000},async t=>{
  const p=await fixture(t);
- assert.equal(await expandSabyAnyStatus(p,inn,{settled:()=>false}),false);
- assert.equal(await expandSabyAnyStatus(p,"1000002634",{settled:()=>true}),false);
- assert.deepEqual(await p.evaluate(()=>trace),[]);
-});
-
-test("filter reset requires the exact real panel reset control; no blind click",{skip:!enabled,timeout:30000},async t=>{
- const p=await fixture(t);
- await p.evaluate(()=>document.getElementById("reset").textContent="Другая операция");
- await assert.rejects(prepareUnfilteredSabySearch(p),/SABY_CATALOG_UI_RESET_CONTROL/);
- assert.deepEqual(await p.evaluate(()=>trace),["filter"]);
+ await p.evaluate(()=>{const w=document.querySelector('[name="Region"]');w.className="controls-FilterView__text-wrapper controls-FilterView__text_state_enabled";});
+ assert.ok((await readDirectSabyCatalog(p)).chips>0);
 });

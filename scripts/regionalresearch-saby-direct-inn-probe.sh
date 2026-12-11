@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage read-only native card identity probes without deploying.
+# Stage full bounded individual native acceptance without deploying.
 # Run on an idle VPS as root, outside the production browser profile.
 set -Eeuo pipefail
 umask 077
@@ -89,17 +89,18 @@ chmod 644 "$STAGE/package.json"
 # Browser fixtures run with SABY_CATALOG_BROWSER_FIXTURES=1 in CI.
 # Do not present four skipped fixture tests as local acceptance.
 "$NODE" --check "$STAGE/src/sabyBrowser.js"
+"$NODE" --check "$STAGE/src/sabyIndividualLookup.js"
 "$NODE" --check "$STAGE/src/sabyBulkCatalogUi.js"
 "$NODE" --check "$STAGE/test/saby-direct-search-catalog.test.js"
 echo "PROBE_SOURCE_SYNTAX_VERIFIED; BROWSER_FIXTURES_IN_CI"
 check_queue
 
-echo "=== READ-ONLY EXACT INN SEARCH PROBE ==="
+echo "=== DIRECT INN LOOKUP AND ONE GUARDED NATIVE REPORT ==="
 unit="regionalresearch-saby-inn-probe-$(date +%s)-$$"
 set +e
 systemd-run --unit="$unit" --wait --pipe --collect \
   --uid=regionalresearch --gid=regionalresearch \
-  --working-directory="$APP" --property=RuntimeMaxSec=900 \
+  --working-directory="$APP" --property=RuntimeMaxSec=1200 \
   --property=KillMode=control-group \
   "${BENV[@]}" --setenv=TMPDIR="$STAGE/runtime" \
   "$NODE" --expose-gc --max-old-space-size=384 --env-file="$APP/.env" \
