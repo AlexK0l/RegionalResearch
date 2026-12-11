@@ -68,7 +68,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // lane. Only the owner engine can opt in. Never start a lookup during
   // an outstanding receipt or unsafe session.
   let catalogPage=null,stopCatalogTracker=null,catalogRetired=false;
-  const catalogEnabled=ownerEngine&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
+  const catalogEnabled=ownerEngine&&!lookupSettings.exportFirstResult&&String(env.SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED??"false").toLowerCase()==="true";
   const retireCatalog=async(reason)=>{
     catalogRetired=true;
     if(catalogPage){
@@ -224,7 +224,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       try{
         const source=structuredClone(task.row),hint=freshSabyExportSourceRow(row,owner);
         source.__evidence={...source.__evidence,...hint.__evidence};
-        await pace();const c=await openCard(l.page,row,settings,{sourceRow:source,onEvent});
+        await pace();const c=await openCard(l.page,row,lookupSettings,{sourceRow:source,onEvent});
         if(!sameSabyExportVerifiedOwner(c.owner,owner))
           throw new SabyReview("Saby: cached owner changed",{scope:"company",code:"card_changed"});
         return await collectOnCard(l.page,task.row,settings,mask,c);
@@ -239,7 +239,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         const r={inn:task.inn,name:task.row["Организация"]};
         const source=structuredClone(task.row),hint=freshSabyExportSourceRow(r,prepared.owner);
         source.__evidence={...source.__evidence,...hint.__evidence};
-        await pace();const c=await openCard(l.page,r,settings,{sourceRow:source,onEvent});
+        await pace();const c=await openCard(l.page,r,lookupSettings,{sourceRow:source,onEvent});
         if(!sameSabyExportVerifiedOwner(c.owner,prepared.owner))return prepared.cached.record;
         const supplement=await collectOnCard(l.page,task.row,settings,mask,c);
         return mergeSabyWorkbookCardFallback({row:task.row,owner:prepared.owner,plan:prepared.cached,card:supplement}).record;
@@ -265,7 +265,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       // dialog is not a valid contact/fleet scope.
       if(!error&&!prepared?.selection)return collectOnCard(l.page,task.row,settings,mask,l.card);
     }
-    await pace();return collectCard(l.page,task.row,settings,mask);
+    await pace();return collectCard(l.page,task.row,lookupSettings,mask);
   };
   // Resume only previously acknowledged receipt keys using their
   // original pre-Save evidence. A failed/missing history remains blocked;
@@ -317,7 +317,17 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   }
   if(requestedOverlap==="cycle")emit("stage12_lookup_overlap_rejected",{
     requested:"cycle",effective:overlap,reason:"live_acceptance_failed_20261204"});
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap});
+  // Expose the actual reason a safe account cannot order a report.
+  // Never weaken or override the existing receipt reservation guard.
+  const exportGuard=()=>{
+    const enabled=authenticated&&!closed&&!unsafe&&transferReady&&!!store?.canSave();
+    const reason=enabled?"ready":!authenticated?"session_not_ready":!store?"account_lock_unavailable":
+      unsafe?"recovery_rotation":!store.canSave()?"receipt_guard_blocked":!transferReady?"transfer_not_ready":"session_closed";
+    return {enabled,reason,authenticated,store_open:!!store,transfer_ready:transferReady,
+      ...(typeof store?.guardSummary==="function"?{ledger:store.guardSummary()}:{})};
+  };
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap,
+    export_guard:exportGuard()});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
     // Recovery may have left an unsettled history in this tab. The
@@ -419,7 +429,27 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         }
         if(direct)owner=await l.adapter.openVerified(row);
         l.modalAttempted=true;
-        const selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);
+        let selection;
+        try{selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);}
+        catch(error){
+          // An unrecognized pre-Save layout is a company data-route
+          // limitation, not an uncertain order. Only use the existing
+          // verified reset/card path before any durable reservation.
+          // All other owner/notification/transport errors still rotate.
+          if(error?.message==="SABY_EXPORT_UI_STATE_UNVERIFIED"&&
+            !active.size&&store?.canSave()&&ownerEngine){
+            emit("stage12_export_layout_card_fallback",{inn:task.inn,new_save:false});
+            return {kind:"card",preError:error,mask:task.sections};
+          }
+          throw error;
+        }
+        // An About-only workbook cannot fill a fleet-only gap. Do not
+        // spend a report on it just to prove the export button works.
+        // Never translate a disabled Fleet checkbox into zero vehicles.
+        if(ownerEngine&&selection?.fleet_unavailable===true&&!task.sections.contacts&&!task.sections.financials){
+          emit("stage12_fleet_only_no_useful_export",{inn:task.inn,new_save:false,absence_verified:false});
+          return {kind:"card",selection,mask:task.sections};
+        }
         return {kind:"export",owner,selection,evidence:l.evidence};
       },
       async submit(prepared,task,i){
@@ -508,7 +538,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // An unsafe recovery can require exactly the existing fresh-context
     // rotation. A globally disabled account journal is NOT permission
     // for the regional caller to silently consume card-only visits.
-    exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,
+    exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,exportGuard,
     async close(){
     if(closed)return;closed=true;
     try{

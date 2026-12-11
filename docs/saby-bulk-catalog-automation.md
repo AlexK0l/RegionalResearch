@@ -430,3 +430,211 @@ The source row_count is the physical workbook count, with accepted
 and excluded counts stored atomically in regional_import_stats.
 The old strict parser and importSource behavior for earlier sources
 remain unchanged. No private workbook or company rows are committed.
+
+### 11 December: individual search separated from regional export
+
+The actual operator-supplied rendered company-list HTML confirms the
+remembered "Рязанская обл" filter, its FilterView__iconReset control
+with nested title "Сбросить", the uniquely scoped search input,
+contractorMain-listBrowser__listTemplate, exact empty caption
+"Не найдено ни одной записи" and hint-Template-Markup__link "любом".
+The controls-LoadingIndicator class is also a normal mounted wrapper;
+it is not by itself proof of ongoing list loading.
+
+The native individual search now explicitly removes the regional
+catalog filter before submitting each new INN, opens the first
+exclusive exact-INN nonbranch candidate without treating the list
+title plus locality as legal-name proof, and follows the exact
+active-only empty result's any-status link once. Card owner and KPP
+checks remain intact, including explicit target KPP when present.
+No activity cessation or absence is inferred solely from missing rows.
+The user showed that the head-company tab on a branch card retains
+the branch title; this does not prove a distinct export owner and
+must not bypass the existing identity gate. A real head-office
+result should be sought nationally first.
+
+The read-only native probe covers the eight completed failed lookups
+from the 11 December retry, using exact CRM names from the immutable
+checkpoint. It does not order an Excel, import data, or consume an
+attempt. It reports name/KPP mismatch and real list state; unresolved
+identity cases remain reviews. This candidate is not yet a deployed
+or live-certified individual-search release.
+
+#### Live probe correction: two remembered filter chips and real source names
+
+The first individual acceptance (da70e94) did not submit ANY of eight
+INNs: all eight attempts stopped at FILTER_RESET_CONTROL with two
+visible filter chips. The original fixture had a single always-visible
+reset cross; the account's cloud reset is hover-dependent. Reuse the
+previously live-accepted full panel "Сбросить" / "Найти" sequence, and
+verify the settled catalog has zero chips before proceeding. The fixture
+has two chips and a hidden cloud cross, and also checks the exact panel
+reset caption. The direct search requires current exact query text even
+on cold navigation; the scoped permanent-empty proof is disabled for
+this path until an all-status source is positively established.
+
+The earlier log also establishes a real data discrepancy:
+the saved target name for 6219009206 is ООО «Карьер», whereas the
+operator's actual Saby screenshot is ООО «Дороги 62». This is not a
+legal-form normalization issue. A same-INN navigation may diagnose it,
+but existing independent name/owner proof is mandatory before collection.
+No automatic CRM renaming or branch-to-parent contact transfer is added.
+
+The new native probe stops immediately after a shared preflight error,
+reports safe control diagnostics once, and exits nonzero if the known
+ceased-company lookup is not verified, the documented name-conflict
+case is not examined, fewer than all eight cases are attempted, or a
+systemic search failure occurs. Review cases alone do not prove a
+successful probe. The previous shell's four skipped local Chromium
+tests are no longer presented as acceptance; actual browser regression
+tests run in the CI Chromium job.
+
+#### Standalone individual lookup
+
+The dcacf4b live run successfully reset the catalog (10,822,185
+records), then rejected the normal one remaining FilterView__block.
+The actual post-reset block is controls-FilterView__text_state_enabled
+without a named/titled cloud field. Only actual applied filters are
+now restrictions; the native browser fixture retains that default
+block. The earlier real authenticated log also records both
+contractorMain-listBrowser__cellMain and its dedicated
+contractor-common-Templates__mainCell_Inn child. Use those exact
+rendered controls for navigation, rather than broad geometric
+search heuristics.
+
+The new sabyIndividualLookup.js is the ordinary sequential native
+legal-entity lookup, separate from the previous legacy resolver.
+It verifies the national scope, enters one INN, follows the explicit
+active-only status link if needed, selects an exact dedicated INN
+cell, opens the card and verifies its own title, INN and KPP.
+A stable real card with a name conflict, incompatible KPP, branch
+scope or cessation is a distinct company review, not a systemic
+browser failure. A Saby cessation label is not an official EGRUL
+proof and does not erase the CRM row. Only a genuinely independently
+verified registered alias may bridge a name difference. The existing
+durable report owner binder and receipt pipeline remain unchanged.
+
+The isolated VPS acceptance examines all eight known failures and,
+if they are classified without technical failure, selects up to
+three pending active controls with a genuine fleet gap and no
+existing ticket in the current sweep. It permits at most one
+native report through the production receipt/account guard, and
+applies a verified result only to the separate registry. It leaves
+the latest regional checkpoint byte-identical. Card-only and
+unresolved report outcomes cannot certify the native export route.
+No browser run or production deployment is claimed by this commit.
+
+The normal status-expansion action can introduce a status chip.
+A stable exact-INN positive result remains navigable after that
+one observed action; a newly reintroduced regional filter does
+not. The acceptance command explicitly opts into at most one
+native report. If the selected control's visible data already
+satisfy its fleet gap, it may examine another already-pending
+control (no duplicate Excel order). The individual acceptance
+still fails overall if any required diagnostic or the guarded
+native Excel/registry path remains unverified.
+
+#### 243053b live failure and scope-independent positive navigation
+
+All four CI jobs passed (26 browser fixtures), but the native probe
+again submitted no INN. The account's one remaining block did not
+match the synthetic default shape. A filter-dependent preflight is
+the wrong invariant for positive identity search. A visible
+authenticated list and its own dedicated search input now authorize
+ordinary exact-INN search. A positively observed own INN cell can
+be opened under any remembered search scope; only the full scoped
+card proof authorizes data collection or a report. A current-query
+active-only empty link can be followed regardless of existing filters.
+A normal filter reset is attempted only for absent/branch-only
+results and never requires a zero-chip result. Unknown or filtered
+absence is not permanent negative evidence. The same unknown scope
+is not reset repeatedly within a browser session. Logs distinguish
+catalog readiness, query submission, result observation, status
+action, optional scope widening, card opening and own requisites.
+The native acceptance retains the existing one-report guard,
+immutable regional checkpoint and separate registry import.
+Three new browser fixtures explicitly forbid a filter preflight
+even if the one default block cannot be classified, the filter
+view is missing, or the inactive search has an unrecognized scope.
+These fixtures do not certify the live service.
+
+#### Native 62c7221 result and integrated production acceptance
+
+The 62c7221 VPS log now shows two verified owners out of eight, three
+actual card-name conflicts, one ambiguous same-INN list, and two
+unresolved queries with 40 visible foreign/unchanged rows. The
+additional positive control 6211008747 opened and bound its exact
+owner in 11.716 seconds. No native report was ordered. The isolated
+acceptance created its Excel session only AFTER the control detail
+had opened. sabyProfileSessionReady's catalog readiness proof cannot
+be established from an arbitrary detail; the session emitted
+exports_enabled=false and the test aborted. This is a test-lifecycle
+defect, not evidence that the Saby export button is broken, and the
+ledger guard must not be bypassed.
+
+The integrated acceptance now executes the actual production path:
+read-only audit of all outstanding registry work, authenticated
+catalog startup, exclusive receipt store and transfer preflight,
+one bounded real pending owner through collectWindow, durable
+ticket/parse validation, standard record application and separate
+registry save. It logs the actual guard reason, distinguishing
+authentication, account lock, unresolved receipts and transfer
+readiness. At most one newly reserved native ticket is allowed,
+and no further UI work follows an uncertain receipt. The verified
+control from the real log is prioritized if it is still pending.
+Only after a positive native report are the unresolved lookup
+cases and the inactive-status discrepancy re-examined. Previously
+verified and actual legal-name-conflict cases are not replayed.
+A missing cessation label is explicitly unknown, not evidence of
+active status. A first exact-INN result is navigation even with
+multiple candidates; the existing own-card/KPP/legal-name gate
+still controls every data transfer. The two unresolved result
+queries use the existing bounded silent-dispatch recovery and
+transport observer, not repeated speculative filter resets.
+Nothing automatically corrects the CRM's name, merges branch
+contacts, drops a lead, or changes the checkpoint.
+
+#### 692700b live result: complete dialog inventory and real pending work
+
+The actual 11 Dec acceptance initialized authentication, the
+account ledger (211 known receipts, zero outstanding) and both
+download probes correctly. The selected company 6211008747 had
+no observed fleet index, and its actual export dialog contained
+17+19 controls with Fleet positively disabled. All 36 control
+states were decoded, but the historical 16+19 count rejected
+the dialog. No reservation or Save was made. This is not a
+reason to hardcode 36 instead of 35.
+
+The visible UI reader now proves that every control, marker,
+wrapper and native/ARIA state belongs to exactly one recognized
+section or master, that the two actual groups and one master
+are unique, and that all checkboxes have a decoded state. A
+bounded variable number of fully enumerated sections is allowed.
+Every unrequested section must remain unchecked and every actual
+selection is reverified before reservation and Save. Two stable
+snapshots establish readiness. Unknown or unaccounted controls
+fail closed. An unsupported pre-Save layout may use the existing
+verified reset/card route, never replay a Save. For fleet-only
+work, a disabled Fleet checkbox cannot justify an About-only
+order and does not prove a zero fleet.
+
+The real pending workload was 225 visits (84 searches, 167 fleet
+sections), with 0 additional visits avoided by bulk replay. The
+registry now resolves navigation using independently verified
+historical card observations separately from bulk field resolution.
+Conflicting bulk records still block field import. A new read-only
+head-owner projection calculates the actual upper-bound savings
+if uniquely matching native main-office KPP candidates receive
+independent verification. The projection uses a clone only,
+requires exact names and a consistent validated OGRN, excludes
+branch codes and conflicting identity, and never modifies a
+checkpoint or imports candidate KPP. This is not proven savings.
+
+The integrated acceptance now selects actual pending tasks with
+their original per-section cursor budgets; it prefers positive
+fleet history and excludes the specifically observed disabled-
+fleet control. It does not repeat the fixed eight-case suite.
+It retains a single newly reserved report limit and exact
+receipt/owner/registry validation, and reports About-only and
+fleet reports separately. It does not certify full-region speed
+or repair the already documented identity conflicts.

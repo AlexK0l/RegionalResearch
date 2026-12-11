@@ -213,3 +213,41 @@ test("audit uses outstanding full-card cursor and distinguishes new routes from 
   assert.equal(a2.before.trucks,1);assert.equal(a2.after.trucks,1);
   assert.equal(a2.after.visits,1);assert.equal(a2.navigation.new_routes_for_pending,1);
 });
+
+
+test("a conflicting bulk display name does not erase the only verified native route or authorize bulk fields",t=>{
+  const {registry}=fixture(t),history=target();
+  history.__evidence={saby_navigation_hint:{inn,name,kpp,source_url:route,verified_at:at}};
+  const p=projectSabyRegistryCheckpointRow(history);
+  registry.importSource({kind:"checkpoint",scope:"verified_saby",sourceRef:"native-route",
+    digest:sabyRegistryDigest(JSON.stringify(p)),rows:[p]});
+  bulkSource(registry,[raw({"Название":"Другое подразделение, АО"})]);
+  const dest={"ИНН":inn,"Организация":name};
+  assert.equal(registry.resolve(dest).status,"review");
+  assert.equal(registry.resolve(dest,{navigationOnly:true}).hint.source_url,route);
+  assert.equal(applySabyRegistryNavigation(registry,[{row:dest}]).applied,1);
+  assert.equal(dest["Телефон"],undefined);
+  assert.equal(registry.resolve(dest).status,"review");
+});
+test("head-owner projection is read-only and uses actual remaining sections rather than total catalog size",async t=>{
+  const {registry}=fixture(t);
+  const {auditSabyRegistryHeadOwnerCandidates}=await import("../src/sabyCompanyRegistryOptimizationAudit.js");
+  const prefix="102620000000",ogrn=prefix+String(BigInt(prefix)%11n%10n);
+  const native=raw({"ОГРН":ogrn,"Код филиала":null});
+  await registry.importRegionalBulkRows({scope:"all",region:"Рязанская область",
+    digest:sabyRegistryDigest(JSON.stringify(native)),observedAt:at,rowCount:1,rows:[native]});
+  const result={direct_buyers:[{"ИНН":inn,"Организация":name,"ОГРН":ogrn}],
+    intermediaries:[],leasing:[]};
+  const cursor={version:1,strategy:"full_card_v3",fleet_scope:"all_commercial_v1",fleet_categories:"all_vehicle_categories_v1",
+    planned_inns:[inn],attempted:["full:"+inn],full_card_attempts:{["full:"+inn]:{contacts:true,financials:true,trucks:true}},
+    combined_detail_attempts:{},phase_index:1};
+  const original=structuredClone({result,cursor});
+  const projection=auditSabyRegistryHeadOwnerCandidates(registry,result,cursor,
+    {policy:bulkPolicy(),now:Date.parse("2026-12-11T12:00:00Z")});
+  assert.equal(projection.candidate_heads,1);
+  assert.equal(projection.candidates_with_matching_source_ogrn,1);
+  assert.equal(projection.potential_additional_savings.contacts,1);
+  assert.equal(projection.potential_additional_savings.trucks,0);
+  assert.equal(projection.independent_owner_proof_required,true);
+  assert.deepEqual({result,cursor},original);
+});

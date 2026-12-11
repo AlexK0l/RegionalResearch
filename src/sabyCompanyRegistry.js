@@ -245,7 +245,15 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       const kp=unique([label(row["КПП"]),old?.inn===inn?label(old.kpp):"",h?.inn===inn?label(h.kpp):""].filter(Boolean));
       if(kp.length>1)return {status:"review",reason:"target_kpp_conflict"};
       const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,payload_hash:x.payload_hash,kind:x.kind,scope:x.scope,region:x.region,source_ref:x.source_ref,observed_at:x.observed_at}}));
-      const candidates=kp.length?all.filter(x=>x.kpp===kp[0]):all;
+      // A bulk list can contain branch names or changed administrative
+      // details. It must not erase a previously verified exact card
+      // route. Navigation is NOT permission to import facts: preserve
+      // all strict target/KPP/OGRN/route checks over verified sources,
+      // and the live owner binder still verifies the actual card.
+      // General-field resolution below continues to consider ALL sources.
+      const native=all.filter(x=>x.source.kind!=="bulk"&&safeSabyNavigationUrl(x.route)===x.route&&date(x.verified_at));
+      const basis=navigationOnly&&native.length?native:all;
+      const candidates=kp.length?basis.filter(x=>x.kpp===kp[0]):basis;
       if(!candidates.length||unique(candidates.map(x=>x.kpp)).length!==1||
         candidates.some(x=>!sameRegisteredName(name,x.name)))
         return {status:"review",reason:"owner_conflict"};

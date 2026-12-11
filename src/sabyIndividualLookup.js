@@ -1,0 +1,296 @@
+// One direct individual company lookup. The existing card owner binder
+// and durable native export/receipt/SQLite pipeline remain authoritative.
+// A result-list name is only navigation; verified own card identity is
+// the admission boundary. One ordinary search first; at most one
+// scope widening and one status expansion per lookup. No guessed
+// routes, full-body candidate scans, or second browser tab.
+import {setTimeout as sleep} from "node:timers/promises";
+import {openSabyCatalog,rememberSabyCatalogOrigin} from "./sabyCatalogNavigation.js";
+import {sabyCardRoute} from "./sabyCard.js";
+import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
+import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
+import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
+ verifySabyPublicNameFallback,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
+import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
+ expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
+import {submitSabyCompanySearch} from "./sabySearch.js";
+import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
+import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js";
+const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
+export class SabyIndividualReview extends Error{
+ constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;}
+}
+const fail=(code,scope)=>{throw new SabyIndividualReview(code,scope);};
+const list=p=>sabyCardRoute(p.url())==="list";
+const detail=p=>sabyCardRoute(p.url())==="detail";
+const widenedScopes=new WeakMap();
+function scopeKey(s){
+ return JSON.stringify({visible:s.filterVisible,blocks:s.rawChips,restrictions:s.restrictions});
+}
+function safeListDiag(s){
+ return s?{exact_query:s.inputExact,busy:s.busy,filter_present:s.filterVisible,
+   raw_blocks:s.rawChips,reported_restrictions:s.chips,panel_open:s.panelOpen,
+   explicit_empty:s.explicitEmpty,active_empty:s.activeEmpty,visible_rows:s.visibleRows,
+   dedicated_inn_cells:s.innCells,exact_rows:s.rows.length,capped:s.capped}:null;
+}
+function actionReason(e){
+ return /^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"ui_action_failed";
+}
+function priorKpps(row,inn){
+ return [row["КПП"],row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:"",
+   row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:""]
+   .map(x=>String(x??"").trim()).filter(k=>/^\d{9}$/.test(k));
+}
+export function classifySabyIndividualOwner({inn,name,kpps=[],card,branch=false}={}){
+ if(!card||card.inn!==inn)return "card_render_timeout";
+ if(branch||card.branch||branchRE.test(card.title))return "card_branch_scope_unverified";
+ // A ceased label is a review only, not official liquidation proof.
+ // Do not wait for missing KPP or order an irrelevant report from a
+ // visibly inactive own card whose name and INN already agree.
+ if(card.ceased&&sabyNameMatches(name,card.title)&&(!card.kpp||!kpps.some(x=>x!==card.kpp)))return "company_ceased";
+ if(!/^\d{9}$/.test(card.kpp||""))return "card_kpp_unverified";
+ if(kpps.some(x=>x!==card.kpp))return "card_kpp_conflict";
+ if(!sabyNameMatches(name,card.title))return "card_legal_name_unverified";
+ if(card.ceased)return "company_ceased";
+ return "verified";
+}
+export async function readSabyIndividualOwner(p,inn){
+ const url=p.url();
+ if(!detail(p)||safeSabyNavigationUrl(url)!==url||new URL(url).searchParams.has("v"))return null;
+ const x=await p.evaluate(scanSabyPrivateRegistryOwner,{inn}).catch(()=>null);
+ if(!x||p.url()!==url)return null;
+ const pair=recoverSabyDetailRequisitePair(x.text,inn);
+ // Read only the header/requisites area, prior to contact/related panels.
+ // Inactive status on some other company is not own legal status.
+ const top=x.text.split(/(?:^|\n)\s*(?:Контакты(?: и телефоны)?|Контакты связанных компаний|Владельцы|Связанные компании|Автопарк компании)\s*(?:\n|$)/u,1)[0].slice(0,4500);
+ return {inn,title:x.title,kpp:pair.kpp||null,pairReason:pair.reason,
+   ceased:/(?:^|\n)[ \t]*Деятельность прекращена(?:[ \t]+(?:с[ \t]+)?\d[^\r\n]{0,80})?[ \t]*(?:\n|$)/u.test(top),
+   branch:branchRE.test(x.title),
+   headTab:/(?:^|\n)\s*Головная компания\s*(?:\n|$)/u.test(top),
+   route:url};
+}
+async function waitOwner(p,inn,ms){
+ const end=Date.now()+ms;let last=null;
+ do{
+   const a=await readSabyIndividualOwner(p,inn);
+   if(a){
+     await sleep(300);
+     const b=await readSabyIndividualOwner(p,inn);
+     if(b&&JSON.stringify(a)===JSON.stringify(b)){
+       if(b.kpp||b.branch||b.ceased)return b;
+       last=b; // incomplete requisites can hydrate later
+     }
+   }
+   if(Date.now()>=end)return last;
+   await sleep(250);
+ }while(true);
+}
+export function selectDirectInnRow(rows){
+ // The operator confirmed that the intended INN appears first.
+ // Navigate to the first actual exact-INN cell, even with multiple
+ // branches. This is not a legal-name/KPP/owner proof; a conflicting
+ // first card remains a review. Never copy data from another row.
+ return Array.isArray(rows)&&rows.length?0:-1;
+}
+export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=null}={}){
+ const inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim(),kpps=priorKpps(row,inn);
+ if(inn.length!==10||!name)fail("search_no_unique_result");
+ if(kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
+ const started=performance.now();let submitted=false,stage="catalog",silentRecovered=false;
+ // Reuse the production transport observer, before navigation. Only
+ // counts are recorded; no new API call or hidden provider state.
+ const transport=observeSabySearchTransport(p,inn,{armed:false});
+ try{
+   let mounted=list(p)?await readDirectSabyCatalog(p,inn):null;
+   if(!mounted||mounted.panelOpen){
+     const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
+     if(!n.historyHit)await sleep(1400);
+   }
+   if(!list(p))fail("search_input_failed","systemic");
+   // The real list and the dedicated input are sufficient to start.
+   // The filter's presence, chip labels and count are diagnostics only.
+   const ready=async()=>{
+     const state=await waitDirectCatalog(p,inn,s=>!s.busy&&!s.panelOpen,8000);
+     if(!state||state.serviceError){
+       emit({stage:"catalog_not_ready",list:safeListDiag(await readDirectSabyCatalog(p,inn))});
+       fail("search_input_failed","systemic");
+     }
+     return state;
+   };
+   let baseline=await ready();
+   emit({stage:"catalog_ready",list:safeListDiag(baseline)});
+   const findSearch=async(page,{timeoutMs=5000}={})=>{
+     const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
+     const until=Date.now()+Math.min(8000,timeoutMs);
+     do{
+       if(!list(page))return {field:null,reason:"route_changed"};
+       if(await field.count()===1&&await field.isEditable())return {field,method:"scoped_native_search"};
+       await sleep(250);
+     }while(Date.now()<until);
+     return {field:null,reason:"scoped_search_field_unavailable"};
+   };
+   let queryStarted=0;
+   const submit=async()=>{
+     stage="submit";
+     transport.arm();
+     const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
+       timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:2});
+     if(!r.ok){
+       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason});
+       fail("search_input_failed","systemic");
+     }
+     submitted=true;queryStarted=Date.now();
+     emit({stage:"inn_submitted",attempts:r.attempts});
+   };
+   const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.rows.length>0||s.serviceError||s.capped||
+     s.explicitEmpty&&Date.now()-queryStarted>=1200);
+   const blocked=()=>{
+     const x=transport.summary();
+     return Boolean(x.http_401||x.http_403||x.http_429||x.http_5xx);
+   };
+   const silent=s=>s?.inputExact&&!s.busy&&!s.panelOpen&&!s.explicitEmpty&&!s.serviceError&&!s.capped&&
+     shouldRecoverSilentSabySearch({route:list(p)?"list":"other",reason:"not_found",
+       observed:s.rows.length,elapsedMs:Date.now()-queryStarted,alreadyRecovered:silentRecovered,
+       exactTransportEvidence:transport.hasExactInnEvidence(),serviceBlocked:blocked()});
+   const waitResult=async(predicate=available)=>{
+     stage="results";
+     const s=await waitDirectCatalog(p,inn,predicate,Math.min(18000,settings.timeoutMs||45000));
+     const latest=s||await readDirectSabyCatalog(p,inn);
+     emit({stage:"query_result",list:safeListDiag(latest),settled:!!s&&available(s),
+       grid_unchanged:!!latest&&latest.gridStamp===baseline.gridStamp,
+       transport:transport.summary()});
+     if(latest?.serviceError||blocked())fail("search_service_unavailable","systemic");
+     return s;
+   };
+   await submit();
+   let state=await waitResult(s=>available(s)||silent(s)),expanded=false,widened=false;
+   // Actual 62c7221 trace showed two inputs filled correctly with an
+   // unchanged/foreign 40-row grid and no exact candidate. Reuse the
+   // already proven bounded cold search recovery, NOT another filter
+   // reset. Never repeat an observed dispatched query or a positive
+   // result. The ordinary search is read-only.
+   if(silent(state||await readDirectSabyCatalog(p,inn))){
+     silentRecovered=true;stage="silent_query_recovery";
+     emit({stage:"silent_query_recovery",mode:"fresh_catalog",new_export:false});
+     await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
+     await sleep(1400);baseline=await ready();
+     await submit();state=await waitResult();
+   }
+   const expand=async()=>{
+     if(expanded||!state?.activeEmpty)return;
+     // This is the exact current query's visible ordinary status
+     // link. A regional chip is not a reason to block it.
+     stage="status";
+     try{
+       expanded=await expandSabyAnyStatus(p,inn,{settled:()=>!blocked(),beforeClick:()=>transport.arm()});
+       emit({stage:"any_status_action",applied:expanded});
+     }catch(e){emit({stage:"any_status_action",applied:false,reason:actionReason(e)});}
+     if(expanded){
+       queryStarted=Date.now();
+       state=await waitResult(s=>available(s)&&!s.activeEmpty);
+     }
+   };
+   await expand();
+   // Only a missing main company can justify expanding the catalogue.
+   // Try one normal filter reset for a previously unseen observed
+   // restricted scope. Do not retry the same unrecognized default
+   // filter for every company or require a zero-chip postcondition.
+   const current=state||await readDirectSabyCatalog(p,inn);
+   const onlyBranches=!!current?.rows.length&&current.rows.every(r=>r.branch);
+   if(current?.inputExact&&!current.serviceError&&!current.capped&&
+      (current.explicitEmpty||onlyBranches)&&current.chips>0){
+     let tried=widenedScopes.get(p);
+     if(!tried){tried=new Set();widenedScopes.set(p,tried);}
+     const key=scopeKey(current);
+     if(!tried.has(key)){
+       tried.add(key);
+       if(tried.size>8)tried.delete(tried.values().next().value);
+       stage="scope_widen";
+       const result=await widenDirectSabyCatalog(p);
+       emit({stage:"scope_widen",...result});
+       let after=await readDirectSabyCatalog(p,inn);
+       if(result.applied||after?.panelOpen||!after){
+         // The filter can remount its search control, clear the INN
+         // or leave a dialog open after an unsupported action.
+         if(!after||after.panelOpen){
+           await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
+           await sleep(1400);
+         }
+         baseline=await ready();
+         tried.add(scopeKey(baseline));
+         widened=true;
+         // A reset may restore active-only status. Permit the same
+         // explicit expansion once in the new scope, not a loop.
+         expanded=false;
+         await submit();
+         state=await waitResult();
+         await expand();
+       }
+     }
+   }
+   if(state?.serviceError)fail("search_service_unavailable","systemic");
+   if(state?.capped)fail("search_ambiguous");
+   if(!state?.rows.length){
+     emit({stage:"no_result",explicit:!!state?.explicitEmpty,expanded,widened,
+       scope_verified:state?.chips===0&&state?.filterVisible===true});
+     // Never convert an active-only, filtered, or otherwise unknown
+     // absence into a durable company absence. No zero-fleet inference.
+     fail(state?.emptyOther&&expanded&&state.chips===0&&state.filterVisible===true?
+       "search_confirmed_empty":"search_zero_unconfirmed");
+   }
+   if(!directResultScope(state))fail("search_scan_error","systemic");
+   const index=selectDirectInnRow(state.rows);
+   if(index<0)fail("search_ambiguous");
+   const selected=state.rows[index],origin=p.url();
+   stage="click_result";
+   emit({stage:"result_selected",exact_rows:state.rows.length,branch:selected.branch,index});
+   await clickDirectResult(p,inn,state,index);
+   transport.stop();
+   if(timing)timing.search_ms=Math.round(performance.now()-started);
+   stage="card";
+   const cardStarted=performance.now();
+   const card=await waitOwner(p,inn,Math.min(18000,settings.timeoutMs||45000));
+   if(timing)timing.identity_ms=Math.round(performance.now()-cardStarted);
+   if(!card){
+     emit({stage:"card_unverified",route:detail(p)?"detail":list(p)?"list":"other",
+       ...(detail(p)?{structure:await diagnoseSabyPrivateOwnerStructure(p,inn,selected.display).catch(()=>null)}:
+         {list:safeListDiag(await readDirectSabyCatalog(p,inn))})});
+     fail("card_render_timeout");
+   }
+   const code=classifySabyIndividualOwner({inn,name,kpps,card,branch:selected.branch});
+   emit({stage:"own_card",status:code,kpp_present:!!card.kpp,
+     legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});
+   if(settings.reuseCatalogHistory===true)rememberSabyCatalogOrigin(p,origin,card.route);
+   if(code==="verified")return {identity:{inn,name:card.title,kpp:card.kpp,verified:true},verifiedRoute:card.route};
+   // Preserve the established independent registered full/short-name
+   // proof for genuine aliases, once only after the actual card has
+   // settled. A different name is never accepted just because INN matches.
+   // Inactive or branch cards are reviews, not exportable leads.
+   if(code==="card_legal_name_unverified"&&!card.ceased&&!card.branch&&!selected.branch&&
+      settings.publicIdentityFallback===true){
+     stage="registered_alias";
+     // The actual card title is the positively observed own title.
+     // The result cell also includes the city/activity, and is not
+     // a reliable legal-name string for the independent alias proof.
+     const alias=await verifySabyPublicNameFallback(p,inn,name,{
+       reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
+     },{selectedSearchTitle:card.title,maxHydrationPolls:1});
+     if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
+       const current=await readSabyIndividualOwner(p,inn);
+       if(current&&JSON.stringify(current)===JSON.stringify(card)){
+         emit({stage:"registered_alias_verified"});
+         return {identity:alias.identity,verifiedRoute:card.route};
+       }
+     }
+   }
+   fail(code);
+ }catch(e){
+   if(e instanceof SabyIndividualReview)throw e;
+   emit({stage:"lookup_action_failed",operation:stage,reason:actionReason(e),
+     route:list(p)?"list":detail(p)?"detail":"other"});
+   fail(submitted?"search_scan_error":"search_input_failed","systemic");
+ }finally{
+   transport.stop();
+   emit({stage:"lookup_complete",elapsed_ms:Math.round(performance.now()-started)});
+ }
+}

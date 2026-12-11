@@ -46,6 +46,8 @@ test("account journal excludes interrupted Saves across sweep IDs and reloads ex
   try{
     s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
     assert.equal(s.canSave(),true);
+    assert.deepEqual(s.guardSummary(),{closed:false,blocked:false,known_receipts:0,receipt_limit:false,
+      queue_recovery_required:false,outstanding:0,states:{}});
     assert.equal(await openSabyStage12ExportStore({directory,account:"test",sweepId}),null);
     const t=await s.queue.reserve(owner(0),SABY_EXPORT_REQUEST);
     const a=await s.queue.submitted(t.id,"a".repeat(64)),b=await s.queue.ready(a.id,a.receipt_key);
@@ -55,6 +57,8 @@ test("account journal excludes interrupted Saves across sweep IDs and reloads ex
     await s.close();s=null;
     s=await openSabyStage12ExportStore({directory,account:"test",sweepId});
     assert.equal(s.canSave(),false);assert.equal((await s.cached(ids[0])).observation.file_sha256,o.file_sha256);
+    assert.equal(s.guardSummary().outstanding,1);
+    assert.deepEqual(s.guardSummary().states,{reserved:1});
     await s.close();s=null;
     s=await openSabyStage12ExportStore({directory,account:"test",sweepId:randomUUID()});
     assert.equal(s.canSave(),false);assert.ok(s.excludedKeys().includes("a".repeat(64)));

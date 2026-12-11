@@ -160,6 +160,7 @@ export function scanSabyResultDOM({
     leafHits++;
     let node=leaf;
     for(let depth=0;node&&depth<12;depth++,node=node.parentElement) {
+      if(firstOnly&&(node===catalog[0]||!catalog[0].contains(node)))break;
       if(!visible(node))continue;
       const rect=geometry(node).rect;
       const raw=rawText(node);

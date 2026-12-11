@@ -188,3 +188,26 @@ test("changed verified card or canonical route blocks the sibling toolbar before
   },timeout:100}),/TOOLBAR_ROUTE_CHANGED/);
   assert.deepEqual(g.clicks,[]);
 });
+
+
+test("observed 17+19 dialog uses a complete independently enumerated control inventory",()=>{
+  const s=snapshot();
+  s.group_counts=[17,19];s.sections.push({name:"Новый раздел",checked:false,disabled:false});
+  s.coverage={complete:true,grouped_controls:36,master_controls:1,total_controls:37,
+    uncovered_controls:0,unbound_state_controls:0};
+  assert.deepEqual(attestSabyExportDialog(s),{format:"xlsx",sections:["О компании","Автопарк компании"]});
+  s.sections[1].disabled=true;s.sections[1].checked=false;
+  assert.deepEqual(attestSabyExportDialog(s),{format:"xlsx",sections:["О компании"],fleet_unavailable:true});
+  for(const mutate of [
+    x=>{x.coverage.complete=false;},x=>{x.coverage.uncovered_controls=1;},
+    x=>{x.coverage.unbound_state_controls=1;},x=>{x.coverage.total_controls++;},
+    x=>{x.sections.pop();},x=>{x.sections[35].checked=true;},
+    x=>{x.sections[35].name="О компании";}
+  ]){
+    const t=structuredClone(s);mutate(t);assert.equal(attestSabyExportDialog(t),null);
+  }
+  const future=structuredClone(s);
+  future.group_counts=[18,19];future.sections.push({name:"Ещё раздел",checked:false,disabled:false});
+  future.coverage.grouped_controls++;future.coverage.total_controls++;
+  assert.equal(attestSabyExportDialog(future).fleet_unavailable,true);
+});

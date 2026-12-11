@@ -20,6 +20,7 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
   rememberSabyResolvedCatalog,noteSabyCatalogColdFallback} from "./sabyCatalogNavigation.js";
 import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
+import {openSabyIndividualCard,SabyIndividualReview} from "./sabyIndividualLookup.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
@@ -81,7 +82,8 @@ export class SabyReview extends Error {
       "search_ambiguous","card_render_timeout","card_changed",
       "search_input_failed","search_confirmed_empty",
       "search_service_unavailable","search_loading_stalled",
-      "search_zero_unconfirmed","card_legal_name_unverified"]).has(code)?code:"review";
+      "search_zero_unconfirmed","card_legal_name_unverified","card_kpp_unverified","card_kpp_conflict",
+      "card_branch_scope_unverified","company_ceased"]).has(code)?code:"review";
     this.scopedEmptyVerified=this.code==="search_confirmed_empty"&&this.scope==="company"&&scopedEmptyVerified===true;
   }
 }
@@ -318,6 +320,16 @@ export async function findResultRows(page, inn, {
 }
 
 async function openCompany(page, row, settings, timing=null) {
+  // Native legal-entity lookup now has its own small sequential adapter.
+  // The card-only collector, IP path and explicit legacy opt-out remain.
+  if(settings.exportFirstResult===true&&settings.publicIdentityFallback===true&&sabyInn(row?.["ИНН"]).length===10){
+    try{return await openSabyIndividualCard(page,row,settings,{timing,
+      emit:e=>console.info("[SABY_INDIVIDUAL_LOOKUP] "+JSON.stringify(e))});}
+    catch(e){
+      if(e instanceof SabyIndividualReview)throw new SabyReview("Saby: "+e.code,{scope:e.scope,code:e.code});
+      throw e;
+    }
+  }
   const searchStarted=performance.now();
   // Component measurements are nested inside search_card_ms. Log only
   // elapsed times/counts; never include page text, routes or credentials.
@@ -1051,6 +1063,7 @@ export async function openSabyExportCard(page,row,settings=sabyBrowserSettings()
     onEvent({stage:"export_full_search",elapsed_ms:Math.round(performance.now()-start)});
   }
   const priorKpps=sourceMatches?[
+    String(sourceRow["КПП"]??"").trim(),
     sourceRow.__evidence?.saby?.inn===inn?sourceRow.__evidence.saby.kpp:null,
     sourceRow.__evidence?.saby_navigation_hint?.inn===inn?sourceRow.__evidence.saby_navigation_hint.kpp:null
   ].filter(k=>/^\d{9}$/.test(k||"")):[];

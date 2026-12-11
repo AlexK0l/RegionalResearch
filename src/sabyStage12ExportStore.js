@@ -188,6 +188,13 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
     return {
       queue,close,canSave:()=>!closed&&!blocked&&excluded.size<=9000&&!queue.recoveryRequired()&&
         initialOutstanding.every(r=>terminal(outstandingTicket(r))),
+      guardSummary:()=>{
+        const pending=initialOutstanding.map(outstandingTicket).filter(t=>!terminal(t));
+        const states={};
+        for(const t of pending)states[t.state]=(states[t.state]||0)+1;
+        return {closed,blocked,known_receipts:excluded.size,receipt_limit:excluded.size>9000,
+          queue_recovery_required:queue.recoveryRequired(),outstanding:pending.length,states};
+      },
       recoverable:()=>initialOutstanding.flatMap(r=>{
         const t=outstandingTicket(r);
         return !terminal(t)&&["submitted","ready","uncertain"].includes(t.state)&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")?

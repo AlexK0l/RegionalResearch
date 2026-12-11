@@ -484,6 +484,16 @@ async function resetPanel(p){
   need(await selectedLabel(f.region)===""&&await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))==="","RESET_UNCONFIRMED");
   return f;
 }
+// The full filter panel reset/apply sequence was exercised on the real
+// account during regional acquisition and restore. Reuse that exact
+// control path for individual INN searches, even with multiple chips.
+// Do not use the cloud's hover-dependent reset cross.
+export async function clearCatalogFiltersForIndividualSearch(p){
+  requireRoute(p);
+  const f=await action("INDIVIDUAL_RESET",()=>resetPanel(p));
+  need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
+  await action("INDIVIDUAL_APPLY",()=>f.find.click({timeout:5000}));
+}
 // Only remove the existing category when the region and all existing
 // visible filters are independently accounted for. A full reset is
 // the fallback for a different region or an unfamiliar filter state.
