@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Native acceptance: all eight reported cases, then ONE genuinely needed
-// active-company report via the existing durable production receipt store.
-// No checkpoint/CRM mutation, no repeated order, no paid AI calls.
+// Integrated native acceptance of the REAL production Stage12 path.
+// Initialize the receipt/account session on the authenticated list
+// before navigating any company. First verify one genuinely needed
+// report; only then examine the residual unresolved lookup cases.
+// No checkpoint/CRM mutation, repeated order or paid AI calls.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,14 +13,27 @@ import {withSabyBrowser,openSabyExportCard,SabyReview} from "../src/sabyBrowser.
 import {readSabyIndividualOwner} from "../src/sabyIndividualLookup.js";
 import {readDirectSabyCatalog} from "../src/sabyDirectSearchCatalog.js";
 import {sabyInn,sabyNameMatches,sabyEligibleRows,sabyWorkGaps,applySabyEnrichment} from "../src/sabyEnrichment.js";
-import {createSabyStage12ExcelSession} from "../src/sabyStage12ExcelPipeline.js";
+import {createSabyStage12ExcelSession,sabyStage12ExcelEnabled} from "../src/sabyStage12ExcelPipeline.js";
 import {readSabyStage12LocalReceipts} from "../src/sabyStage12ExportStore.js";
-import {saveSabyRegistryRow} from "../src/sabyCompanyRegistryRuntime.js";
+import {saveSabyRegistryRow,sabyRegistryRuntimeConfig} from "../src/sabyCompanyRegistryRuntime.js";
+import {openSabyCompanyRegistry} from "../src/sabyCompanyRegistry.js";
+import {sabyRegistryBulkPolicy} from "../src/sabyCompanyRegistryBulk.js";
+import {auditSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimizationAudit.js";
+import {sabyProfileSessionReady} from "../src/sabyAuth.js";
+import {sabyCardRoute} from "../src/sabyCard.js";
 import {acceptedLegalStatusProof} from "../src/qualificationSafety.js";
 import {parsePhoneEntries} from "../src/phoneExport.js";
 const dbPath="/opt/regionalresearch/data/checkpoints.sqlite",source="fa909203-f44f-45e0-934f-7aa8b6cd3ba4";
 const sweep="d902599a-3838-4beb-bdf7-2dd77cbbba31",region="Рязанская область";
-const targets=["6228050120","6219009206","4811024948","6208010746","6214007773","6225005658","6229069211","6208009349"];
+// 62c7221 actually opened five of the eight problem-company cards.
+// Do not repeat the successful searches or the observed real name
+// conflicts. Re-examine the two technical failures, the ambiguous
+// same-INN list and the status-label discrepancy only after native
+// export works. The previously verified positive control has an
+// outstanding real gap, not an artificial order.
+const targets=["6208010746","6225005658","6208009349","6228050120"];
+const knownControl="6211008747";
+const excludedAnomalies=new Set([...targets,"6219009206","4811024948","6214007773","6229069211"]);
 const need=(x,c)=>{if(!x)throw Error("SABY_DIRECT_ACCEPTANCE_"+c);};
 const out=(kind,value)=>console.log(kind+" "+JSON.stringify(value));
 function snapshot(){
@@ -42,7 +57,7 @@ function snapshot(){
    const controls=sabyEligibleRows(result,{includeAll:true,allCompanyFleets:true}).eligible.flatMap(entry=>{
      const row=entry.row,inn=sabyInn(row["ИНН"]);
      const gaps=sabyWorkGaps(entry,{allVehicleCategories:true});
-     if(inn.length!==10||!planned.has(inn)||attempted.has("retry:"+inn)||!gaps.trucks||acceptedLegalStatusProof(row)||targets.includes(inn))return [];
+     if(inn.length!==10||!planned.has(inn)||attempted.has("retry:"+inn)||!gaps.trucks||acceptedLegalStatusProof(row)||excludedAnomalies.has(inn))return [];
      return [{inn,name:String(row["Организация"]||"").trim(),sourceRow:row,entry,gaps}];
    });
    const phoneOwners=new Map();
@@ -55,10 +70,10 @@ function snapshot(){
    controls.sort((a,b)=>{
      const score=c=>Number(c.sourceRow.__evidence?.saby?.inn===c.inn)*4+
        Number(c.sourceRow.__evidence?.saby_navigation_hint?.inn===c.inn)*2+
-       Number(/^\d{9}$/.test(String(c.sourceRow["КПП"]||"")));
+       Number(/^\d{9}$/.test(String(c.sourceRow["КПП"]||"")))+Number(c.inn===knownControl)*100;
      return score(b)-score(a);
    });
-   return {cases,controls,phoneOwners,stamp:{id:latest.id,updated_at:latest.updated_at,
+   return {cases,controls,phoneOwners,result,cursor,stamp:{id:latest.id,updated_at:latest.updated_at,
       sha256:createHash("sha256").update(latest.payload).digest("hex"),
       original_sha256:createHash("sha256").update(original.payload).digest("hex")}};
  }finally{db.close();}
@@ -77,13 +92,25 @@ async function probe(page,c,settings){
  const own=await readSabyIndividualOwner(page,c.inn);
  const list=await readDirectSabyCatalog(page,c.inn);
  const result={...outcome,card:own?{scoped_owner:true,title:own.title,kpp:own.kpp,ceased:own.ceased,
-   branch:own.branch,head_tab:own.headTab,name_match:sabyNameMatches(c.name,own.title)}:null,
+   branch:own.branch,head_tab:own.headTab,name_match:sabyNameMatches(c.name,own.title),
+   legal_status:own.ceased?"ceased_label_observed":"not_established"}:null,
    list:list?{exact_query:list.inputExact,active_filters:list.chips,raw_blocks:list.rawChips,
      active_empty:list.activeEmpty,other_empty:list.emptyOther,visible_rows:list.visibleRows,
      dedicated_inn_cells:list.innCells,exact_rows:list.rows.length,panel_open:list.panelOpen,
      busy:list.busy}:null,elapsed_ms:Math.round(performance.now()-began)};
  out("DIRECT_INN_RESULT",result);
  return {result,verified};
+}
+
+function auditLocal(initial,env){
+ const cfg=sabyRegistryRuntimeConfig(env);
+ need(cfg&&sabyStage12ExcelEnabled(env),"PRODUCTION_DATA_PLANE_DISABLED");
+ const registry=openSabyCompanyRegistry({...cfg,readOnly:true});
+ try{
+   const audit=auditSabyRegistryOptimization(registry,initial.result,initial.cursor,
+     {policy:sabyRegistryBulkPolicy(env)});
+   out("DIRECT_LOCAL_WORKLOAD",{registry:registry.summary(),...audit});
+ }finally{registry.close();}
 }
 async function main(){
  need(process.argv.includes("--accept-native-report"),"EXPLICIT");
@@ -92,88 +119,119 @@ async function main(){
  const start=performance.now();
  const env={...process.env,SABY_PROFILE_DIR:profile,SABY_PUBLIC_IDENTITY_FALLBACK_ENABLED:"true",
    SABY_STAGE12_FIRST_RESULT_ENABLED:"true",SABY_STAGE12_LOOKUP_OVERLAP:"owner",
-   SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED:"false"};
- let native={status:"not_run",new_exports:0,parsed:0};
+   SABY_STAGE12_CATALOG_LINK_RESOLVER_ENABLED:"false",SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"};
+ let native={status:"not_run",new_tickets:0,parsed:0},guard=null,runError=null;
  try{
+   auditLocal(initial,env);
    await withSabyBrowser(async({page,context,settings})=>{
      const lookup={...settings,exportFirstResult:true,exportResolveObservedLink:false,
        exportDetailRecovery:false,reuseCatalogHistory:true};
-     for(const c of cases){
-       // Even a single-company failure does not hide the rest of the
-       // batch. A shared authentication/browser loss ends the run only.
-       const x=await probe(page,c,lookup);results.push(x.result);
-       global.gc?.();
-       if(page.isClosed())break;
-     }
-     // Complete the positive end-to-end control even if an isolated
-     // diagnostic case remains unresolved. Do not mask failures:
-     // final certification separately requires all eight cases.
-     if(results.length!==cases.length||page.isClosed())return;
+     // This is the same startup boundary as runSession in production.
+     // A pre-opened detail cannot authenticate the catalog-based guard.
+     const listReady=sabyCardRoute(page.url())==="list"&&await sabyProfileSessionReady(page);
+     out("DIRECT_NATIVE_PREFLIGHT",{catalog_ready:listReady,production_excel_enabled:sabyStage12ExcelEnabled(env)});
+     if(!listReady){native.status="catalog_auth_not_ready";return;}
      const storeOpts={directory:path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports"),account:settings.login,sweepId:sweep};
-     const local=await readSabyStage12LocalReceipts(storeOpts);
+     let local=await readSabyStage12LocalReceipts(storeOpts);
      need(local,"EXISTING_LEDGER");
-     const known=new Set(local.items().map(t=>t.owner.inn));
-     // Prefer a truly unvisited pending active target, without a prior
-     // native ticket. At most five read-only controls to locate one.
-     for(const c of initial.controls.filter(x=>!known.has(x.inn)).slice(0,5)){
-       const x=await probe(page,c,lookup);controls.push(x.result);
-       if(x.result.status!=="verified"||x.result.card?.ceased!==false||x.result.card?.branch!==false)continue;
-       const verified=x.verified;let parsed=0,orders=0;
-       const session=await createSabyStage12ExcelSession({page,context,settings:lookup,env,sweepId:sweep,
+     let current=null,currentOwner=null,events=[],session;
+     try{
+       // Open once, on the authenticated LIST, before any company search.
+       // Do not simulate authorization, replace the owner binder, or
+       // use a separate export implementation in the acceptance.
+       session=await createSabyStage12ExcelSession({page,context,settings:lookup,env,sweepId:sweep,
          phoneOwners:initial.phoneOwners,
-         // Reuse only the fresh independently checked actual control
-         // card; the real owner/receipt pipeline controls every Save.
          openCard:async(p,r,s,o)=>{
-           if(p===page&&r.inn===c.inn&&p.url()===verified.owner.source_url&&await verified.verifyOwner())return verified;
-           return openSabyExportCard(p,r,s,o);
+           const began=performance.now(),card=await openSabyExportCard(p,r,s,o);
+           if(current?.inn===r.inn){
+             need(await card.verifyOwner(),"OWNER_CHANGED");
+             currentOwner=structuredClone(card.owner);
+             out("DIRECT_NATIVE_OWNER",{inn:r.inn,verified:true,kpp:card.owner.kpp,
+               elapsed_ms:Math.round(performance.now()-began)});
+           }
+           return card;
          },
          onEvent:e=>{
-           if(e.stage==="stage12_export_in_flight")orders++;
-           if(e.stage==="stage12_export_parsed")parsed++;
+           events.push({stage:e.stage,inn:e.inn});
            out("DIRECT_NATIVE_EVENT",e);
          }});
-       try{
-         need(session.authenticated&&session.exportsEnabled&&!session.recoveryRotation,"EXPORT_GUARD");
+       guard=session.exportGuard();
+       out("DIRECT_NATIVE_GUARD",guard);
+       if(!session.authenticated||!session.exportsEnabled||session.recoveryRotation||!guard.enabled){
+         native={...native,status:"guard_blocked",guard_reason:guard.reason};
+         return; // do not navigate over unresolved receipt/recovery UI
+       }
+       local=await readSabyStage12LocalReceipts(storeOpts);
+       const known=new Set(local.items().map(t=>t.owner.inn));
+       const existing=new Set(local.items().map(t=>t.id));
+       const candidates=initial.controls.filter(x=>!known.has(x.inn)).slice(0,5);
+       out("DIRECT_NATIVE_CONTROL_PLAN",{eligible:candidates.length,known_control_pending:candidates.some(c=>c.inn===knownControl)});
+       for(const c of candidates){
+         current=c;currentOwner=null;events=[];
+         const began=performance.now();
+         out("DIRECT_NATIVE_CASE",{inn:c.inn,name:c.name,sections:{contacts:c.gaps.contacts,financials:c.gaps.financials,trucks:true}});
          const task={entry:c.entry,row:c.sourceRow,inn:c.inn,key:"retry:"+c.inn,
-           sections:{contacts:c.gaps.contacts,financials:c.gaps.financials,trucks:true,
-             fullCard:true,combinedDetails:true}};
+           sections:{contacts:c.gaps.contacts,financials:c.gaps.financials,trucks:true,fullCard:true,combinedDetails:true}};
+         // The real pipeline performs search/card binding, passive
+         // evidence, export selection, durable intent and receipt,
+         // parsing, and a same-card gap supplement as needed.
          const report=await session.collectWindow([task]);
          const result=report.outcomes.find(o=>o.key===task.key);
-         native={status:"unconfirmed",inn:c.inn,new_exports:orders,parsed,rotate:!!report.rotate,
-           outcome_error:result?.error?safeReason(result.error):null};
-         if(result?.record?.identity?.verified===true&&result.record.identity.inn===c.inn&&
-            result.record.identity.kpp===verified.owner.kpp&&sabyNameMatches(c.name,result.record.identity.name)){
-           // Same strict importer and registry projection as production.
-           // Write only the separate registry and the already durable
-           // native receipt; the original checkpoint remains byte-identical.
+         const fresh=(await readSabyStage12LocalReceipts(storeOpts)).items().filter(t=>!existing.has(t.id));
+         need(fresh.length<=1,"MORE_THAN_ONE_NEW_TICKET");
+         const ticket=fresh[0]||null,parsed=Number(ticket?.state==="parsed");
+         const parsedEvent=events.some(e=>e.stage==="stage12_export_parsed"&&e.inn===c.inn);
+         native={status:"unconfirmed",inn:c.inn,new_tickets:fresh.length,parsed,
+           ticket_state:ticket?.state||null,rotate:!!report.rotate,
+           outcome_error:result?.error?safeReason(result.error):null,
+           elapsed_ms:Math.round(performance.now()-began)};
+         if(result?.record?.identity?.verified===true&&currentOwner&&
+            result.record.identity.inn===c.inn&&result.record.identity.kpp===currentOwner.kpp&&
+            sabyNameMatches(c.name,result.record.identity.name)){
            const clone=structuredClone(c.sourceRow);
            const applied=applySabyEnrichment(clone,result.record,{phoneOwners:initial.phoneOwners,transport:c.entry.transport});
            need(applied.status==="ok","RECORD_OWNER");
            const saved=saveSabyRegistryRow(env,clone,{sweepId:sweep,region});
-           native={...native,status:parsed===1&&orders===1&&saved?"verified_native":
-             orders===0&&saved?"verified_card_only":"unconfirmed",registry_saved:!!saved};
+           const nativeVerified=parsed===1&&parsedEvent&&ticket.owner.inn===c.inn&&ticket.owner.kpp===currentOwner.kpp&&!!saved;
+           native={...native,status:nativeVerified?"verified_native":
+             fresh.length===0&&saved?"verified_card_only":"unconfirmed",registry_saved:!!saved,
+             phone_added:!!applied.phoneAdded,email_added:!!applied.emailAdded,
+             employees_added:!!applied.employeesAdded,revenue_added:!!applied.revenueAdded,
+             workbook_fleet:!!clone.__evidence?.saby?.workbook_fleet};
          }
-       }finally{await session.close();}
-       // A fully verified visible fleet may need no Excel. In that
-       // case we may examine the next already-pending control. Any
-       // potential native order, uncertainty or rotation ends the run.
-       if(native.status!=="verified_card_only"||native.new_exports!==0||native.rotate)break;
+         controls.push(structuredClone(native));
+         out("DIRECT_NATIVE_RESULT",native);
+         // A real/uncertain reservation, disabled account guard, or
+         // rotation ends the export portion immediately. Only a
+         // demonstrably no-order outcome may try a further control.
+         if(fresh.length||report.rotate||!session.exportGuard().enabled)break;
+       }
+     }finally{await session?.close();}
+     // Do not turn a blocked or uncertain transaction into more
+     // diagnostic searches. The native report must pass FIRST.
+     if(native.status!=="verified_native"||native.rotate||page.isClosed())return;
+     for(const c of cases){
+       const x=await probe(page,c,lookup);results.push(x.result);
+       global.gc?.();if(page.isClosed())break;
      }
    },{env,acceptDownloads:true});
- }finally{await fs.rm(profile,{recursive:true,force:true});}
+ }catch(e){runError=safeReason(e);out("DIRECT_ACCEPTANCE_ERROR",{reason:runError});}
+ finally{await fs.rm(profile,{recursive:true,force:true});}
  const last=snapshot();
  need(JSON.stringify(initial.stamp)===JSON.stringify(last.stamp),"CHECKPOINT_CHANGED");
- const first=results.find(x=>x.inn==="6228050120"),conflict=results.find(x=>x.inn==="6219009206"),branch=results.find(x=>x.inn==="4811024948");
- const lookupCertified=results.length===cases.length&&first?.card?.ceased===true&&first.card.name_match===true&&
-   conflict?.card?.scoped_owner===true&&!!branch?.card?.scoped_owner&&
-   results.every(x=>x.status!=="technical_review");
- const certified=lookupCertified&&native.status==="verified_native";
- out("DIRECT_INN_ACCEPTANCE_COMPLETE",{cases:results.length,expected_cases:cases.length,
-   verified:results.filter(x=>x.status==="verified").length,
-   business_reviews:results.filter(x=>x.status==="business_review").length,
-   technical_reviews:results.filter(x=>x.status==="technical_review").length,
-   controls:controls.length,lookup_certified:lookupCertified,native,certified,
-   elapsed_ms:Math.round(performance.now()-start),checkpoint_unchanged:true,openai_requests:0});
+ const status=results.find(x=>x.inn==="6228050120");
+ const unresolved=results.filter(x=>x.status==="technical_review");
+ const lookupCertified=results.length===cases.length&&unresolved.length===0;
+ // Unknown status on a known inactive company is a separate quality
+ // discrepancy, not an assertion that the company is active.
+ const statusVerified=status?.card?.ceased===true&&status?.card?.name_match===true;
+ const certified=!runError&&native.status==="verified_native"&&!native.rotate&&lookupCertified&&statusVerified;
+ out("DIRECT_INN_ACCEPTANCE_COMPLETE",{previous_62c7221:{cases:8,verified:2,business_reviews:4,technical_reviews:2},
+   cases:results.length,expected_cases:cases.length,verified:results.filter(x=>x.status==="verified").length,
+   business_reviews:results.filter(x=>x.status==="business_review").length,technical_reviews:unresolved.length,
+   status_label_verified:statusVerified,controls:controls.length,lookup_certified:lookupCertified,
+   native,guard,run_error:runError,certified,elapsed_ms:Math.round(performance.now()-start),
+   checkpoint_unchanged:true,openai_requests:0});
  if(!certified)process.exitCode=2;
 }
 main().catch(e=>{console.error(/^SABY_[A-Z0-9_]+$/.test(e?.message||"")?e.message:"DIRECT_INN_ACCEPTANCE_FAILED");process.exitCode=2;});

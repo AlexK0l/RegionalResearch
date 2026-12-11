@@ -61,13 +61,19 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  const rows=[];
  const panelOpen=[...document.querySelectorAll('[data-name="controls-FilterPanelPopup"].contractor-FilterCompany__PanelExt')].some(show);
  let visibleRows=0,innCells=0;
- if(inputExact&&!busy&&!explicitEmpty){
+ // An ephemeral non-authoritative grid signature distinguishes an
+ // unchanged foreign result page from a remounted exact result. It
+ // contains no raw identifiers in the returned diagnostics.
+ let gridHash=2166136261;
+ if(!busy&&!explicitEmpty){
    const nodes=[...root.querySelectorAll('[data-qa="contractorMain-listBrowser__cellMain"]')].filter(show);
    visibleRows=nodes.length;
    for(const node of nodes.slice(0,200)){
      const id=one(node,".contractor-common-Templates__mainCell_Inn");
+     const value=id?clean(id.innerText):"";
      if(id)innCells++;
-     if(!id||clean(id.innerText)!==inn)continue;
+     for(const c of value+";"){gridHash=Math.imul(gridHash^c.charCodeAt(0),16777619)>>>0;}
+     if(!inputExact||!id||value!==inn)continue;
      const line=one(node,".contractor-common-Templates__mainCell_line")||node;
      const display=clean(String(line.innerText||"").split(inn,1)[0]);
      if(display.length<2||display.length>300)continue;
@@ -76,11 +82,11 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    }
    if(nodes.length>200)return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
      restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true,
-     panelOpen,filterVisible:!!filter,visibleRows,innCells};
+     panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
  }
  return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
    restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
-   panelOpen,filterVisible:!!filter,visibleRows,innCells};
+   panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
 }
 export async function readDirectSabyCatalog(p,inn=""){
  if(!route(p))return null;

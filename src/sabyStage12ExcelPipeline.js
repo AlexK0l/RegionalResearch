@@ -317,7 +317,17 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   }
   if(requestedOverlap==="cycle")emit("stage12_lookup_overlap_rejected",{
     requested:"cycle",effective:overlap,reason:"live_acceptance_failed_20261204"});
-  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap});
+  // Expose the actual reason a safe account cannot order a report.
+  // Never weaken or override the existing receipt reservation guard.
+  const exportGuard=()=>{
+    const enabled=authenticated&&!closed&&!unsafe&&transferReady&&!!store?.canSave();
+    const reason=enabled?"ready":!authenticated?"session_not_ready":!store?"account_lock_unavailable":
+      unsafe?"recovery_rotation":!store.canSave()?"receipt_guard_blocked":!transferReady?"transfer_not_ready":"session_closed";
+    return {enabled,reason,authenticated,store_open:!!store,transfer_ready:transferReady,
+      ...(typeof store?.guardSummary==="function"?{ledger:store.guardSummary()}:{})};
+  };
+  emit("stage12_xlsx_session",{exports_enabled:!!store?.canSave(),server_slots:capacity,ui_lanes:ownerEngine?1:2,lookup_overlap:overlap,
+    export_guard:exportGuard()});
   async function collectWindow(tasks,options={}){
     need(!closed&&!active.size&&Array.isArray(tasks)&&tasks.length<=200,"WINDOW");
     // Recovery may have left an unsettled history in this tab. The
@@ -508,7 +518,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     // An unsafe recovery can require exactly the existing fresh-context
     // rotation. A globally disabled account journal is NOT permission
     // for the regional caller to silently consume card-only visits.
-    exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,
+    exportsEnabled:Boolean(store?.canSave()),recoveryRotation:unsafe,exportGuard,
     async close(){
     if(closed)return;closed=true;
     try{

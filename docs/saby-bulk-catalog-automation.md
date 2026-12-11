@@ -557,3 +557,39 @@ Three new browser fixtures explicitly forbid a filter preflight
 even if the one default block cannot be classified, the filter
 view is missing, or the inactive search has an unrecognized scope.
 These fixtures do not certify the live service.
+
+#### Native 62c7221 result and integrated production acceptance
+
+The 62c7221 VPS log now shows two verified owners out of eight, three
+actual card-name conflicts, one ambiguous same-INN list, and two
+unresolved queries with 40 visible foreign/unchanged rows. The
+additional positive control 6211008747 opened and bound its exact
+owner in 11.716 seconds. No native report was ordered. The isolated
+acceptance created its Excel session only AFTER the control detail
+had opened. sabyProfileSessionReady's catalog readiness proof cannot
+be established from an arbitrary detail; the session emitted
+exports_enabled=false and the test aborted. This is a test-lifecycle
+defect, not evidence that the Saby export button is broken, and the
+ledger guard must not be bypassed.
+
+The integrated acceptance now executes the actual production path:
+read-only audit of all outstanding registry work, authenticated
+catalog startup, exclusive receipt store and transfer preflight,
+one bounded real pending owner through collectWindow, durable
+ticket/parse validation, standard record application and separate
+registry save. It logs the actual guard reason, distinguishing
+authentication, account lock, unresolved receipts and transfer
+readiness. At most one newly reserved native ticket is allowed,
+and no further UI work follows an uncertain receipt. The verified
+control from the real log is prioritized if it is still pending.
+Only after a positive native report are the unresolved lookup
+cases and the inactive-status discrepancy re-examined. Previously
+verified and actual legal-name-conflict cases are not replayed.
+A missing cessation label is explicitly unknown, not evidence of
+active status. A first exact-INN result is navigation even with
+multiple candidates; the existing own-card/KPP/legal-name gate
+still controls every data transfer. The two unresolved result
+queries use the existing bounded silent-dispatch recovery and
+transport observer, not repeated speculative filter resets.
+Nothing automatically corrects the CRM's name, merges branch
+contacts, drops a lead, or changes the checkpoint.

@@ -14,8 +14,9 @@ test("classify actual own card, not search text; preserve legal name, KPP and br
  assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,branch:true}}),"card_branch_scope_unverified");
  assert.equal(classifySabyIndividualOwner({inn,name,card,kpps:["027502001"]}),"card_kpp_conflict");
  assert.equal(classifySabyIndividualOwner({inn,name,card:{...card,inn:foreign}}),"card_render_timeout");
- assert.equal(selectDirectInnRow([{display:"Филиал",branch:true},{display:"Фикстура, ООО",branch:false}],name),1);
- assert.equal(selectDirectInnRow([{display:"A",branch:false},{display:"B",branch:false}],name),-1);
+ assert.equal(selectDirectInnRow([{display:"Филиал",branch:true},{display:"Фикстура, ООО",branch:false}],name),0);
+ assert.equal(selectDirectInnRow([{display:"A",branch:false},{display:"B",branch:false}],name),0);
+ assert.equal(selectDirectInnRow([]),-1);
 });
 function fixtureBody(variant="active"){
  return '<!doctype html><meta charset="utf-8"><style>body{font:16px sans-serif}div,span{margin:2px;padding:2px}[hidden]{display:none!important}.company{width:500px;height:60px}</style>'+
@@ -30,7 +31,7 @@ function fixtureBody(variant="active"){
  '<div id="other" class="company" data-qa="contractorMain-listBrowser__cellMain" hidden><div class="contractor-common-Templates__mainCell_line">Другая, ООО <span class="contractor-common-Templates__mainCell_Inn">'+foreign+'</span></div></div>'+
  '</div></div></div></div>'+
  '<div id="card" data-qa="contractorCard-dialog-Stack" hidden><div data-qa="headersNew-Content"><h1>'+(variant==="name_conflict"?"Другая, ООО":variant==="branch"?"Фикстура, подразделение":"Фикстура, ООО")+'</h1></div><div>Реквизиты</div><div data-qa="ContractorCard-About-ИНН"><div class="contractor-Dialog_About-publicINN_label">ИНН</div><div class="contractor-Dialog_INNKPP-pointer">'+inn+'</div></div><div>КПП</div><div>'+kpp+'</div>'+
- (variant==="ceased"?'<div>Деятельность прекращена</div>':'')+(variant==="branch"?'<div>Филиал</div><div>Головная компания</div>':'')+'</div>'+
+ (variant==="ceased"?'<div>Деятельность прекращена с 12.12.2017</div>':'')+(variant==="branch"?'<div>Филиал</div><div>Головная компания</div>':'')+'</div>'+
  '<script>window.trace=[];const $=id=>document.getElementById(id);$("filter").onclick=()=>{trace.push("filter");$("panel").hidden=false};$("reset").onclick=()=>{trace.push("reset");$("region")?.remove()};$("find").onclick=()=>{trace.push("find");$("chipCloud").remove();$("default").hidden=false;$("count").textContent="Найдено 10 822 185";$("panel").hidden=true};'+
  '$("query").onkeydown=e=>{if(e.key!=="Enter")return;trace.push("search");$("count").textContent="Найдено 1 компания";$("other").hidden=false;'+
  (["ceased","duplicate"].includes(variant)?'$("empty").hidden=false;':'$("result").hidden=false;')+'};'+
@@ -116,4 +117,38 @@ test("active-only empty expands in place despite an unclassified current scope",
  });
  await assert.rejects(openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings),e=>e.code==="company_ceased");
  assert.deepEqual(await p.evaluate(()=>trace),["search","any","card"]);
+});
+
+
+test("silent input dispatch is recovered once by a fresh native catalog, without filter actions",{skip:!enabled,timeout:40000},async t=>{
+ const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+ t.after(()=>browser.close());
+ const p=await browser.newPage();let loads=0;
+ await p.route("**/*",r=>{
+   if(r.request().url()!==URL)return r.abort();
+   loads++;
+   const html=loads===1?fixtureBody("active").replace("</script>",
+     '$("query").onkeydown=e=>{if(e.key==="Enter"){$("other").hidden=false;trace.push("silent")}};</script>'):fixtureBody("active");
+   return r.fulfill({contentType:"text/html; charset=utf-8",body:html});
+ });
+ await p.goto(URL);
+ const events=[];
+ const verified=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings,{emit:e=>events.push(e)});
+ assert.equal(verified.identity.kpp,kpp);
+ assert.equal(loads,2);
+ assert.equal(events.filter(x=>x.stage==="silent_query_recovery").length,1);
+ assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
+});
+test("multiple exact-INN list results open the first card and still require own strict identity",{skip:!enabled,timeout:30000},async t=>{
+ const p=await fixture(t,"active");
+ await p.evaluate(()=>{
+   const row=document.getElementById("other");
+   row.querySelector(".contractor-common-Templates__mainCell_Inn").textContent=
+     document.querySelector("#result .contractor-common-Templates__mainCell_Inn").textContent;
+ });
+ const events=[];
+ const result=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings,{emit:e=>events.push(e)});
+ assert.equal(result.identity.verified,true);
+ assert.equal(events.find(x=>x.stage==="result_selected").exact_rows,2);
+ assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
 });
