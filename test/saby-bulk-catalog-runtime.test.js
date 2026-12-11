@@ -27,8 +27,8 @@ function fixture(t){
  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Таблица");
  const bytes=XLSX.write(wb,{type:"buffer",bookType:"xlsx"});
  const provider={
-   async observe({region,category}){calls.observe++;return {region,scope:"all",count:category?2:10001,observed:true,filterDigest:category?.code==="49.41"?"a".repeat(64):"c".repeat(64)};},
-   async prepare({observed}){const batch={region:observed.region,scope:observed.scope,count:observed.count,filterDigest:observed.filterDigest};
+   async observe({region,category}){calls.observe++;assert.equal(category,null);return {region,scope:"all",category:null,count:2,observed:true,filterDigest:"a".repeat(64)};},
+   async prepare({observed}){const batch={region:observed.region,scope:observed.scope,count:observed.count,filterDigest:observed.filterDigest,regional:true,matchedCount:observed.count};
      return {batch,adapter:{async select(){calls.select++},async attest(){return {...batch,settled:true,exactFilters:true,allSelected:true,matchedCount:batch.count,selectedCount:batch.count}},async exportSelected(){calls.export++;return bytes}}};},
    async reset(){calls.reset++}
  };
@@ -39,35 +39,25 @@ test("automatic policy is opt-in and does not change owner acceptance",()=>{
  const env={SABY_CATALOG_AUTO_ENABLED:"true",SABY_COMPANY_REGISTRY_ENABLED:"true",SABY_COMPANY_REGISTRY_BULK_ENABLED:"true"};
  assert.ok(sabyCatalogAutoPolicy(env));assert.equal(sabyCatalogAutoPolicy({...env,SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"registry_retry"}),null);
  assert.equal(sabyCatalogAutoPolicy({}),null);
- assert.throws(()=>sabyCatalogAutoPolicy({...env,SABY_CATALOG_AUTO_ROW_BUDGET:"10001"}));
+ assert.equal(sabyCatalogAutoPolicy(env).maxRows,100000);
+ assert.throws(()=>sabyCatalogAutoPolicy({...env,SABY_CATALOG_AUTO_MAX_ROWS:"100001"}));
 });
-test("target grouping is a scheduling hint from actual CRM rows",()=>{
+test("regional target plan does not classify companies by activity",()=>{
  const p=catalogTargetPlan(entries,null,{minTargets:1});
- assert.deepEqual(p.groups.map(g=>g.category.code).sort(),["02","49.41"]);
+ assert.deepEqual(p.groups,[]);
  assert.deepEqual(p.pendingInns,rows.map(r=>r["ИНН"]));
 });
-test("oversized region -> observed target partitions -> one native workbook -> real registry -> no duplicate in same sweep",async t=>{
+test("one region-only export imports into SQLite; next regional cycle reuses it without a browser request",async t=>{
  const {opts,calls}=fixture(t);
  const result=await runCatalogAcquisitionCycle(opts);
- assert.equal(result.ordered,1);
- assert.equal(result.rows,2);
+ assert.equal(result.ordered,1);assert.equal(result.rows,2);
  assert.equal(opts.registry.summary().companies,2);
  assert.equal(opts.registry.resolve(rows[0]).fleet,"unknown");
- assert.equal(calls.export,1);
+ assert.equal(calls.observe,1);assert.equal(calls.export,1);
  const resumed=await runCatalogAcquisitionCycle(opts);
- assert.equal(resumed.status,"cycle_budget_used");
- assert.equal(calls.export,1);
- // A fresh exact source is not re-exported by a new regional cycle.
- const firstCode=opts.registry.summary().sources===1?"02":"49.41";
- const exported=opts.registry.summary();
- assert.equal(exported.sources,1);
- // Tie order is deterministic by filter digest in the planner: "a" and
- // "c" are both possible inputs; read actual ledger to identify it.
- const saved=fs.readdirSync(opts.root).filter(x=>/^[a-f0-9]{64}$/.test(x)).map(x=>JSON.parse(fs.readFileSync(path.join(opts.root,x,"state.json"),"utf8"))).find(x=>x.phase==="imported");
- const chosen=saved.filterDigest==="a".repeat(64)?0:1;
- const fresh=await runCatalogAcquisitionCycle({...opts,entries:[entries[chosen]],cycleId:"22345678-1234-1234-1234-123456789abc"});
- assert.equal(fresh.freshSkipped,1);
- assert.equal(calls.export,1);
+ assert.equal(resumed.status,"fresh_region");assert.equal(calls.export,1);assert.equal(calls.observe,1);
+ const fresh=await runCatalogAcquisitionCycle({...opts,cycleId:"22345678-1234-1234-1234-123456789abc"});
+ assert.equal(fresh.freshSkipped,1);assert.equal(calls.export,1);assert.equal(calls.observe,1);
 });
 test("ambiguous request survives across different research cycles",async t=>{
  const {opts,calls}=fixture(t);
@@ -130,25 +120,19 @@ test("provider exception classification preserves exact safe errors without DOM,
 });
 
 
-test("a proven partition is acquired before optional category failures, with no second observation of it",async t=>{
- const {opts,calls}=fixture(t),trace=[];
- opts.policy.maxBatches=3;
+test("provider's partial selection remains partial and is never automatically ordered again",async t=>{
+ const {opts,calls}=fixture(t);
  const origObserve=opts.provider.observe,origPrepare=opts.provider.prepare;
- opts.provider.observe=async spec=>{
-   trace.push(spec.category?.code||"region");
-   if(spec.category?.code==="49.41")throw Error("SABY_CATALOG_UI_CATEGORY_OPTION");
-   return origObserve(spec);
- };
+ opts.provider.observe=async spec=>({...await origObserve(spec),count:77193});
  opts.provider.prepare=async input=>{
-   trace.push("prepare");assert.equal(input.observed.category.code,"02");
-   assert.deepEqual(trace,["region","02","prepare"]);
-   return origPrepare(input);
+   const p=await origPrepare({...input,observed:{...input.observed,count:2}});
+   p.batch.matchedCount=77193;
+   const attest=p.adapter.attest;p.adapter.attest=async()=>({...await attest(),matchedCount:77193});
+   return p;
  };
  const result=await runCatalogAcquisitionCycle(opts);
- assert.equal(result.ordered,1);
- assert.equal(result.rows,2);
- assert.equal(result.partitionFailures,1);
- assert.deepEqual(trace,["region","02","prepare","49.41"]);
- assert.equal(calls.export,1);
- assert.equal(opts.registry.summary().companies,2);
+ assert.equal(result.status,"partial_region");assert.equal(result.rows,2);
+ assert.equal(calls.export,1);assert.equal(calls.observe,1);
+ const again=await runCatalogAcquisitionCycle({...opts,cycleId:"32345678-1234-1234-1234-123456789abc"});
+ assert.equal(again.status,"fresh_partial_region");assert.equal(calls.export,1);
 });

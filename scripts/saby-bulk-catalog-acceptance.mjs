@@ -22,8 +22,8 @@ import {fullCardLedger,fullCardNeeds} from "../src/sabyFullCardPolicy.js";
 import {SABY_FULL_CARD_STRATEGY} from "../src/sabyPassCursor.js";
 import {acceptedLegalStatusProof} from "../src/qualificationSafety.js";
 const region="Рязанская область",child="fa909203-f44f-45e0-934f-7aa8b6cd3ba4";
-const env={...process.env,SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MAX_ROWS:"10000",
-  SABY_CATALOG_AUTO_ROW_BUDGET:"10000",SABY_CATALOG_AUTO_MAX_BATCHES:"3",
+const env={...process.env,SABY_CATALOG_AUTO_ENABLED:"true",SABY_CATALOG_AUTO_MAX_ROWS:"100000",
+  SABY_CATALOG_AUTO_ROW_BUDGET:"100000",SABY_CATALOG_AUTO_MAX_BATCHES:"1",
   SABY_CATALOG_AUTO_MIN_TARGETS:"12",SABY_CATALOG_AUTO_BUDGET_MS:"180000",
   SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"false",SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"",
   SABY_CATALOG_AUTO_STATE_DIR:"/opt/regionalresearch/data/saby-catalog-acquisition",
@@ -107,7 +107,7 @@ async function main(){
     checkpoint_unchanged:true,openai_requests:0,browser_card_visits:0,restore_pending:catalogRestorePending(env)});
   need(after.audit.after.trucks===before.audit.after.trucks,"FLEET_CHANGED");
   need(!catalogRestorePending(env),"RESTORE_REQUIRED");
-  if(error||!result||!["completed","time_budget_used"].includes(result.status)||!(result.ordered>0)){
+  if(error||!result||!["completed","partial_region"].includes(result.status)||!(result.ordered>0||result.restored>0)){
     console.log("CATALOG_ACCEPTANCE_NOT_CERTIFIED");
     process.exitCode=2;
   }else console.log("CATALOG_ACCEPTANCE_NATIVE_IMPORTED");

@@ -89,14 +89,18 @@ chmod 644 "$STAGE/package.json"
 sudo -u regionalresearch "$NODE" --test "$STAGE/test/saby-bulk-catalog-acquisition.test.js" "$STAGE/test/saby-bulk-catalog-ui.test.js" "$STAGE/test/saby-bulk-catalog-runtime.test.js"
 check_queue
 
-echo "=== RUN BOUNDED CATALOG ACCEPTANCE ==="
+echo "=== VERIFY EXISTING STREAMING EXCEL RUNTIME ==="
+PYTHON="$APP/.venv/bin/python"
+test -x "$PYTHON"
+sudo -u regionalresearch "$PYTHON" -c 'import openpyxl; print("OPENPYXL",openpyxl.__version__)'
+echo "=== RUN DIRECT REGIONAL CATALOG ACCEPTANCE ==="
 unit="regionalresearch-saby-catalog-acceptance-$(date +%s)-$$"
 set +e
 systemd-run --unit="$unit" --wait --pipe --collect \
   --uid=regionalresearch --gid=regionalresearch \
-  --working-directory="$APP" --property=RuntimeMaxSec=600 \
+  --working-directory="$APP" --property=RuntimeMaxSec=900 \
   --property=KillMode=control-group \
-  "${BENV[@]}" --setenv=TMPDIR="$STAGE/runtime" \
+  "${BENV[@]}" --setenv=TMPDIR="$STAGE/runtime" --setenv=SABY_CATALOG_PYTHON="$PYTHON" \
   "$NODE" --expose-gc --max-old-space-size=384 --env-file="$APP/.env" \
   "$STAGE/scripts/saby-bulk-catalog-acceptance.mjs" --accept-native-export
 rc=$?

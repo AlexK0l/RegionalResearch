@@ -340,3 +340,40 @@ rechecking the same thresholds. It does not lower disk/memory
 requirements, remove database files or backups, or install a release.
 The VPS root filesystem remains capacity-constrained and should be
 expanded or safely maintained independently of Saby tuning.
+
+## 11 December: direct operator workflow supersedes the experimental planner
+
+The live 9 December journal confirms the exact selection dropdown
+opened, but the prior generic adapter failed to identify its option
+and then tried to click the obscured header checkbox. No export or
+checkpoint update occurred. The account operator explicitly described
+the correct sequence: Companies, region, mark one company, selected
+count, All, Export, Excel template, wait for the workbook.
+
+The production acquisition path now uses sabyRegionalCatalogUi.js.
+The former category planner is no longer used. One normal regional
+order, exact original workbook and SQLite source, no speculative
+category filters, no repeated same-region order or guessed quota.
+The local 100,000-row cap is a resource bound, not an assertion about
+Saby's limit. If the provider marks fewer than the filtered total, the
+exact selected count and actual file must agree; the source is partial,
+never coverage proof. A fresh partial source does not trigger a repeat
+order. A file with an unexplained count mismatch remains unresolved.
+
+For a native workbook exceeding 10,000 rows, the original immutable
+source digest is retained and the existing Python openpyxl read-only
+runtime streams rows to a single SQLite transaction. Existing identity,
+column, duplicate, count and disk-reserve checks remain. No entire
+large workbook is converted to a JavaScript cell graph. Large-file
+failures retain the original download for local replay. A prior
+download and the account restore guard take precedence over new orders.
+
+The individual workbook path tries the first exact-INN, exact-name
+catalog candidate before the general scanner. The existing card
+owner / KPP verification and fallback remain in force. The
+card-only collector and previous branch remain available.
+
+This is a new implementation candidate, not a claim of live success.
+Provider UI, actual maximum selection and large regional file contents
+still require one genuine native acceptance; no rate or fleet-completion
+claim is made from the simulated tests.

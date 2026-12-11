@@ -178,7 +178,9 @@ async function state(p){
       const busy=!scope||[...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(visible);
       const chips=[...document.querySelectorAll(selectors.chips)].filter(visible).map(e=>String(e.innerText||"").replace(/\s+/gu," ").trim());
       const search=[...document.querySelectorAll(".contractor-Main-SearchString__Input input")].filter(visible);
-      return {chips,body:String(document.body.innerText||"").slice(0,100000),settled:!busy,
+      const counter=[...document.querySelectorAll(selectors.operations+" "+selectors.counter)].filter(visible);
+      const counterText=counter.length===1?String(counter[0].innerText||"").replace(/\s+/gu," ").trim():"";
+      return {chips,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
         searchEmpty:search.length===0||search.length===1&&String(search[0].value||"").trim()==="",
         documentStamp:performance.timeOrigin};
     },{selectors:S});
@@ -747,3 +749,7 @@ export async function prepareRegionalCatalogPilot(p,{region,regionLabel,maxRows=
   const observed=await observeRegionalCatalogFilter(p,{region,regionLabel,category:{code:"49.41",label:"Деятельность автомобильного грузового транспорта"},emit});
   return prepareVerifiedCatalogBatch(p,{observed,maxRows,emit});
 }
+
+// Shared low-level readiness and restore helpers. The direct regional
+// adapter deliberately does not use the former category/selection planner.
+export {state as readCatalogState,stable as waitCatalogState};

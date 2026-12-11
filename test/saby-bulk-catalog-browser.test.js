@@ -115,7 +115,7 @@ function persistentCatalog(bytes){
   const base64=bytes.toString("base64");
   return '<!doctype html><meta charset="utf-8"><style>button,span,div,input{margin:2px;padding:2px;}[hidden]{display:none!important}</style>'+
     '<div data-qa="ContractorCommon-filterCompany__view"><div id="chips"></div><button data-qa="FilterView__icon" title="Фильтр">Фильтр</button></div>'+
-    '<div id="found"></div><div id="selected"></div><div data-qa="contractorMain-listBrowser__list">Fixture rows only</div>'+
+    '<div id="found"></div><div id="selected"></div><div data-qa="contractorMain-listBrowser__list"><div data-qa="cell" class="controls-Grid__row-cell-checkbox-default" id="persistentRow">□</div></div>'+
     '<button data-qa="toggleOperationsPanel" title="Отметить">Отметить</button>'+
     '<div id="filter" data-name="controls-FilterPanelPopup" class="contractor-FilterCompany__PanelExt" hidden>'+
     '<div class="contractor-FilterAllPanel__Region-margin"><div id="regionChip"></div><input id="regionInput" type="text"></div>'+
@@ -128,8 +128,9 @@ function persistentCatalog(bytes){
     '<div data-qa="cell" class="controls-Grid__row-cell__content_colspaned"><div data-qa="breadcrumbs_view"><div data-qa="breadcrumbs_item" id="regionBreadcrumb"></div></div></div>'+
     '<div data-qa="cell"><span data-qa="regions-RegionItem__name" id="regionChild"></span></div></div></div>'+
     '<div data-qa="controls-suggestPopup" id="persistentCategoryPopup" hidden><div class="contractor-ActivitiesChooseLookup__suggestBox"><div data-qa="item" id="persistentCategoryOption"></div></div></div>'+
-    '<div id="operations" hidden><span title="Отметить все" id="all"><span>Отметить все</span></span><span title="Выгрузить" id="export" hidden>Выгрузить</span></div>'+
-    '<div id="menu" hidden><span title="Excel" id="excel">Excel</span></div>'+
+    '<div data-qa="controls-operationsPanelV" id="operations" hidden><span data-qa="controls-operations__simpleMultiSelector" id="persistentCounter">Отметить</span><span data-qa="export" data-name="export" title="Выгрузить" id="export" hidden>Выгрузить</span></div>'+
+    '<div templateforlog="Controls/menu:Popup" id="persistentMarkMenu" hidden><div class="controls-Menu__popup-list"><div id="all">Все</div><div>На странице</div></div></div>'+
+    '<div templateforlog="Controls/menu:Popup" id="menu" hidden><div class="controls-Menu__popup-list"><span title="Excel" id="excel">Excel</span></div></div>'+
     '<script>'+
     'const $=id=>document.getElementById(id);const ry="Рязанская обл",tu="Тульская обл";'+
     'const saved=()=>localStorage.getItem("region")||ry,savedCategory=()=>localStorage.getItem("category")||"";let chosen=saved(),activity=savedCategory();'+
@@ -144,7 +145,9 @@ function persistentCatalog(bytes){
     '$("persistentCategoryInput").oninput=()=>{const v=$("persistentCategoryInput").value;$("persistentCategoryOption").textContent=v==="49.41"?"Перевозки грузовые":"Сельское хозяйство";$("persistentCategoryPopup").hidden=!v;};$("persistentCategoryOption").onclick=()=>{activity=$("persistentCategoryOption").textContent;panel();};'+
     'document.querySelector(\'[data-qa="FilterPanel__filterButton"]\').onclick=()=>{localStorage.setItem("region",chosen);localStorage.setItem("category",activity);localStorage.setItem("finds",String(Number(localStorage.getItem("finds")||0)+1));$("filter").hidden=true;render();};'+
     'document.querySelector(\'[data-qa="toggleOperationsPanel"]\').onclick=()=>$("operations").hidden=false;'+
-    '$("all").onclick=()=>{$("selected").textContent="Отмечено 2";$("export").hidden=false;};'+
+    '$("persistentRow").onclick=()=>{$("operations").hidden=false;$("persistentCounter").textContent="Отмечено 1";};'+
+    '$("persistentCounter").onclick=()=>$("persistentMarkMenu").hidden=false;'+
+    '$("all").onclick=()=>{$("persistentCounter").textContent="Отмечено 2";$("persistentMarkMenu").hidden=true;$("export").hidden=false;};'+
     '$("export").onclick=()=>$("menu").hidden=false;'+
     '$("excel").onclick=()=>{localStorage.setItem("exports",String(Number(localStorage.getItem("exports")||0)+1));const bytes=Uint8Array.from(atob("'+base64+'"),c=>c.charCodeAt(0));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));a.download="Компании.xlsx";document.body.appendChild(a);a.click();};'+
     '</script>';
@@ -264,10 +267,11 @@ test("browser: same-region categories keep the region and a killed filtered cata
   ];
   const events=[];
   const result=await acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries,emit:x=>events.push(x)});
-  assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(result.ordered,1);assert.equal(result.rows,2);
+  assert.equal(result.status,"partial_region",JSON.stringify(result));assert.equal(result.ordered,1);assert.equal(result.rows,2);
   assert.equal(catalogRestorePending(env),false);
   assert.ok(events.some(e=>e.stage==="restored_previous_catalog"));
-  assert.equal(events.filter(e=>e.stage==="partition_admitted").length,1);
+  assert.equal(events.filter(e=>e.stage==="regional_batch_complete").length,1);
+  assert.equal(result.status,"partial_region");
   assert.equal(await page.evaluate(()=>localStorage.getItem("exports")),"1");
   assert.deepEqual(await page.locator('[data-qa="FilterView__block"]').allInnerTexts(),[regionLabel]);
   assert.equal(await page.evaluate(()=>localStorage.getItem("resets")),null);

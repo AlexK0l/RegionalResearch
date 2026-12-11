@@ -178,6 +178,47 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         db.exec("COMMIT");return {id,inserted:rows.length,already_imported:false};
       }catch(e){db.exec("ROLLBACK");throw e;}
     };
+    // Large native company-list workbooks retain ONE original digest and
+    // one atomic source. Rows are validated and inserted incrementally;
+    // an invalid identity/count or disk shortage rolls back the source.
+    const importBulkStream=async({scope,region,digest,observedAt,rowCount,rows}={})=>{
+      need(!readOnly&&scope==="all"&&typeof region==="string"&&region.length>0&&region.length<=200&&hex(digest)&&
+        date(observedAt)&&Number.isSafeInteger(rowCount)&&rowCount>10000&&rowCount<=100000&&
+        rows&&typeof rows[Symbol.asyncIterator]==="function","STREAM_SOURCE");
+      const at=canonicalDate(observedAt),id=sabyRegistryDigest(JSON.stringify([account,"bulk",digest,digest]));
+      const seen=new Set(),mib=1024*1024;
+      function disk(extra=0){
+        const stat=fs.statfsSync(path.dirname(filename));
+        need(stat.bavail*stat.bsize>512*mib+64*mib+4*extra,"DISK_RESERVE");
+      }
+      disk();
+      db.exec("BEGIN IMMEDIATE");
+      try{
+        const prior=db.prepare("SELECT * FROM sources WHERE id=?").get(id);
+        if(prior){
+          need(prior.scope===scope&&prior.region===region&&prior.observed_at===at&&prior.row_count===rowCount,"SOURCE_METADATA_CONFLICT");
+          db.exec("COMMIT");return {id,inserted:0,already_imported:true};
+        }
+        db.prepare("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+          id,account,"bulk",scope,region,digest,digest,at,new Date().toISOString(),rowCount);
+        const body=db.prepare("INSERT INTO payloads VALUES (?,?,?) ON CONFLICT(hash) DO NOTHING"),
+          insert=db.prepare("INSERT INTO observations VALUES (?,?,?,?,?)"),
+          claim=db.prepare("INSERT INTO phone_claims VALUES (?,?,?) ON CONFLICT DO NOTHING");
+        let index=0,buffered=0;
+        for await(const r of rows){
+          need(index<rowCount,"STREAM_COUNT");
+          const key=r.inn+":"+r.kpp;need(!seen.has(key),"DUPLICATE_OWNER");seen.add(key);
+          const encoded=validateRow(r,"bulk",scope),size=Buffer.byteLength(encoded);
+          if(index%128===0||buffered+size>2*mib){disk(buffered+size);buffered=0;}
+          buffered+=size;
+          const hash=sabyRegistryDigest(encoded),{raw,...projection}=r;
+          body.run(hash,encoded,JSON.stringify(projection));insert.run(id,index++,r.inn,r.kpp,hash);
+          for(const p of r.phones)claim.run(account,r.inn,p);
+        }
+        need(index===rowCount,"STREAM_COUNT");disk(buffered);
+        db.exec("COMMIT");return {id,inserted:index,already_imported:false};
+      }catch(e){db.exec("ROLLBACK");throw e;}
+    };
     const lookup=db.prepare("WITH selected AS (SELECT o.payload_hash,s.id,s.kind,s.scope,s.region,s.source_ref,s.observed_at,s.imported_at,"+
       "row_number() OVER (PARTITION BY o.payload_hash ORDER BY s.observed_at DESC,s.imported_at DESC,s.id) AS rn "+
       "FROM observations o JOIN sources s ON s.id=o.source_id WHERE o.inn=? AND s.account=?) "+
@@ -242,7 +283,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       if(!hex(id))return null;
       return db.prepare("SELECT id,kind,scope,region,digest,observed_at,row_count FROM sources WHERE account=? AND id=?").get(account,id)||null;
     };
-    return {importSource,resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
+    return {importSource,importBulkStream,resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

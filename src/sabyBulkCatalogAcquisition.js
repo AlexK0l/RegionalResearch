@@ -5,24 +5,30 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {parseSabyBulkCompanyWorkbook} from "./sabyBulkCompanyWorkbook.js";
+import {streamSabyBulkWorkbook} from "./sabyBulkWorkbookStream.js";
 
 const MIB=1024*1024, MAX_BYTES=64*MIB;
+export const SABY_REGION_LOCAL_MAX_ROWS=100000;
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const need=(ok,code)=>{if(!ok)throw Error("SABY_BULK_ACQUISITION_"+code);};
 const label=x=>typeof x==="string"&&x.length>0&&x.length<=200&&x.trim()===x&&!/[\x00-\x1f]/.test(x);
 
 export function catalogBatchKey(batch,{maxRows=10000}={}){
-  need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=10000,"ROW_LIMIT");
+  need(Number.isSafeInteger(maxRows)&&maxRows>=1&&maxRows<=SABY_REGION_LOCAL_MAX_ROWS,"ROW_LIMIT");
   need(batch&&label(batch.region)&&["all","fleet_any"].includes(batch.scope)&&
     hex(batch.filterDigest)&&Number.isSafeInteger(batch.count)&&batch.count>0&&
     batch.count<=maxRows,"UNVERIFIED_BATCH");
-  return sha(JSON.stringify([batch.region,batch.scope,batch.filterDigest,batch.count]));
+  const regional=batch.regional===true;
+  need(!regional||(batch.scope==="all"&&Number.isSafeInteger(batch.matchedCount)&&batch.matchedCount>=batch.count),"REGIONAL_COUNT");
+  need(regional||batch.count<=10000,"LEGACY_ROW_LIMIT");
+  return sha(JSON.stringify([batch.region,batch.scope,batch.filterDigest,batch.count,
+    ...(regional?["regional",batch.matchedCount]:[])]));
 }
 function selectionProof(batch,p){
   return p?.settled===true&&p?.exactFilters===true&&p?.allSelected===true&&
     p.region===batch.region&&p.scope===batch.scope&&p.filterDigest===batch.filterDigest&&
-    p.matchedCount===batch.count&&p.selectedCount===batch.count;
+    p.matchedCount===(batch.regional?batch.matchedCount:batch.count)&&p.selectedCount===batch.count;
 }
 
 // Candidate target membership is a planning hint, never a proof of absence.
@@ -95,7 +101,7 @@ function ledgerDir(root,key){
 // An unknown result after Save is PENDING, not permission to send Save again.
 // A verified local workbook can be imported without any browser interaction.
 export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,registry,adapter,
-  maxRows=10000,allowNewExport=false,now=()=>new Date()}={}){
+  maxRows=10000,allowNewExport=false,now=()=>new Date(),python=null}={}){
   const key=catalogBatchKey(batch,{maxRows});
   need(hex(account)&&typeof cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(cycleId)&&
     registry&&typeof registry.importSource==="function","CONFIG");
@@ -114,7 +120,7 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
   }
   const file=path.join(dir,"state.json"),workbook=path.join(dir,"original.xlsx");
   const base={version:1,account,cycleId,key,region:batch.region,scope:batch.scope,
-    filterDigest:batch.filterDigest,count:batch.count};
+    filterDigest:batch.filterDigest,count:batch.count,...(batch.regional?{regional:true,matchedCount:batch.matchedCount}:{})};
   let state;
   if(fs.existsSync(file)){
     state=JSON.parse(readLocal(file,16384).toString("utf8"));
@@ -131,6 +137,7 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
     const stat=fs.statfsSync(dir);
     need(stat.bavail*stat.bsize>768*MIB+MAX_BYTES,"DISK_RESERVE");
+    if(batch.count>10000)need(batch.regional===true&&typeof registry.importBulkStream==="function"&&python,"LARGE_WORKBOOK_RUNTIME");
     await adapter.select(batch);
     const first=await adapter.attest(batch),second=await adapter.attest(batch);
     need(selectionProof(batch,first)&&selectionProof(batch,second),"SELECTION_UNVERIFIED");
@@ -148,9 +155,30 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     state={...base,phase:"downloaded",digest:sha(downloaded),observedAt:observed.toISOString()};
     updateState(file,state);
   }
-  const bytes=readLocal(workbook,MAX_BYTES);
+  let bytes=readLocal(workbook,MAX_BYTES);
   need(hex(state.digest)&&sha(bytes)===state.digest&&
     typeof state.observedAt==="string"&&Number.isFinite(Date.parse(state.observedAt)),"WORKBOOK_PROOF");
+  // Keep the old exact parser and source schema for ordinary files.
+  // Large regional workbooks are streamed into one atomic source using
+  // the existing openpyxl runtime; never create a giant JS cell graph.
+  if(batch.count>10000){
+    need(batch.regional===true&&python&&typeof registry.importBulkStream==="function","LARGE_WORKBOOK_RUNTIME");
+    bytes=null;
+    const source=state.phase==="imported"?registry.sourceInfo(state.sourceId):null;
+    if(source){
+      need(source.kind==="bulk"&&source.scope===batch.scope&&source.region===batch.region&&source.digest===state.digest&&
+        source.observed_at===state.observedAt&&source.row_count===batch.count,"SOURCE_RESTORE_MISMATCH");
+      releaseReservation();
+      return {status:"already_imported",rows:batch.count,sourceId:state.sourceId,newExports:0};
+    }
+    const result=await registry.importBulkStream({scope:batch.scope,region:batch.region,digest:state.digest,
+      observedAt:state.observedAt,rowCount:batch.count,rows:streamSabyBulkWorkbook(workbook,{python,expectedRows:batch.count})});
+    if(state.phase==="imported")need(result.id===state.sourceId,"SOURCE_RESTORE_MISMATCH");
+    else updateState(file,{...state,phase:"imported",sourceId:result.id});
+    releaseReservation();
+    return {status:state.phase==="imported"?"restored_import":"imported",rows:batch.count,
+      sourceId:result.id,inserted:result.inserted};
+  }
   const parsed=parseSabyBulkCompanyWorkbook(bytes,{fleetFiltered:batch.scope==="fleet_any"});
   need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");
   // Only a validated workbook bound to the exact reserved selection can
@@ -215,8 +243,9 @@ export function listCatalogAcquisitions(root,account){
     if(!fs.existsSync(file))continue;
     const s=JSON.parse(readLocal(file,16384).toString("utf8"));
     if(s.account!==account)continue;
-    const batch={region:s.region,scope:s.scope,filterDigest:s.filterDigest,count:s.count};
-    const key=catalogBatchKey(batch);
+    const batch={region:s.region,scope:s.scope,filterDigest:s.filterDigest,count:s.count,
+      ...(s.regional?{regional:true,matchedCount:s.matchedCount}:{})};
+    const key=catalogBatchKey(batch,{maxRows:SABY_REGION_LOCAL_MAX_ROWS});
     need(s.version===1&&s.key===key&&typeof s.cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(s.cycleId)&&
       name===sha(JSON.stringify([account,s.cycleId,key]))&&["pending","downloaded","imported"].includes(s.phase),"LEDGER_MISMATCH");
     records.push({...s,batch});

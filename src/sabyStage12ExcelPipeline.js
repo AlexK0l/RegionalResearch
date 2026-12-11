@@ -58,7 +58,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
   // inherited by the old card-only collector or a smoke script.
-  const lookupSettings={...settings,exportDetailRecovery:
+  const lookupSettings={...settings,
+    exportFirstResult:String(env.SABY_STAGE12_FIRST_RESULT_ENABLED??"true").toLowerCase()==="true",
+    exportDetailRecovery:
     String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
