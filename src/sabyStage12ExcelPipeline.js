@@ -429,7 +429,27 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         }
         if(direct)owner=await l.adapter.openVerified(row);
         l.modalAttempted=true;
-        const selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);
+        let selection;
+        try{selection=await l.adapter.prepareExport(owner,SABY_EXPORT_REQUEST);}
+        catch(error){
+          // An unrecognized pre-Save layout is a company data-route
+          // limitation, not an uncertain order. Only use the existing
+          // verified reset/card path before any durable reservation.
+          // All other owner/notification/transport errors still rotate.
+          if(error?.message==="SABY_EXPORT_UI_STATE_UNVERIFIED"&&
+            !active.size&&store?.canSave()&&ownerEngine){
+            emit("stage12_export_layout_card_fallback",{inn:task.inn,new_save:false});
+            return {kind:"card",preError:error,mask:task.sections};
+          }
+          throw error;
+        }
+        // An About-only workbook cannot fill a fleet-only gap. Do not
+        // spend a report on it just to prove the export button works.
+        // Never translate a disabled Fleet checkbox into zero vehicles.
+        if(ownerEngine&&selection?.fleet_unavailable===true&&!task.sections.contacts&&!task.sections.financials){
+          emit("stage12_fleet_only_no_useful_export",{inn:task.inn,new_save:false,absence_verified:false});
+          return {kind:"card",selection,mask:task.sections};
+        }
         return {kind:"export",owner,selection,evidence:l.evidence};
       },
       async submit(prepared,task,i){

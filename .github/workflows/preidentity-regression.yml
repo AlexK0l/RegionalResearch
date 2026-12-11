@@ -67,7 +67,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - name: Browser fixture regression (no provider credentials)
-        run: node --test test/saby-bulk-catalog-browser.test.js test/saby-direct-search-catalog.test.js
+        run: node --test test/saby-bulk-catalog-browser.test.js test/saby-direct-search-catalog.test.js test/saby-export-dialog-browser.test.js
         env:
           SABY_CATALOG_BROWSER_FIXTURES: '1'
 

@@ -593,3 +593,48 @@ queries use the existing bounded silent-dispatch recovery and
 transport observer, not repeated speculative filter resets.
 Nothing automatically corrects the CRM's name, merges branch
 contacts, drops a lead, or changes the checkpoint.
+
+#### 692700b live result: complete dialog inventory and real pending work
+
+The actual 11 Dec acceptance initialized authentication, the
+account ledger (211 known receipts, zero outstanding) and both
+download probes correctly. The selected company 6211008747 had
+no observed fleet index, and its actual export dialog contained
+17+19 controls with Fleet positively disabled. All 36 control
+states were decoded, but the historical 16+19 count rejected
+the dialog. No reservation or Save was made. This is not a
+reason to hardcode 36 instead of 35.
+
+The visible UI reader now proves that every control, marker,
+wrapper and native/ARIA state belongs to exactly one recognized
+section or master, that the two actual groups and one master
+are unique, and that all checkboxes have a decoded state. A
+bounded variable number of fully enumerated sections is allowed.
+Every unrequested section must remain unchecked and every actual
+selection is reverified before reservation and Save. Two stable
+snapshots establish readiness. Unknown or unaccounted controls
+fail closed. An unsupported pre-Save layout may use the existing
+verified reset/card route, never replay a Save. For fleet-only
+work, a disabled Fleet checkbox cannot justify an About-only
+order and does not prove a zero fleet.
+
+The real pending workload was 225 visits (84 searches, 167 fleet
+sections), with 0 additional visits avoided by bulk replay. The
+registry now resolves navigation using independently verified
+historical card observations separately from bulk field resolution.
+Conflicting bulk records still block field import. A new read-only
+head-owner projection calculates the actual upper-bound savings
+if uniquely matching native main-office KPP candidates receive
+independent verification. The projection uses a clone only,
+requires exact names and a consistent validated OGRN, excludes
+branch codes and conflicting identity, and never modifies a
+checkpoint or imports candidate KPP. This is not proven savings.
+
+The integrated acceptance now selects actual pending tasks with
+their original per-section cursor budgets; it prefers positive
+fleet history and excludes the specifically observed disabled-
+fleet control. It does not repeat the fixed eight-case suite.
+It retains a single newly reserved report limit and exact
+receipt/owner/registry validation, and reports About-only and
+fleet reports separately. It does not certify full-region speed
+or repair the already documented identity conflicts.

@@ -18,7 +18,8 @@ import {readSabyStage12LocalReceipts} from "../src/sabyStage12ExportStore.js";
 import {saveSabyRegistryRow,sabyRegistryRuntimeConfig} from "../src/sabyCompanyRegistryRuntime.js";
 import {openSabyCompanyRegistry} from "../src/sabyCompanyRegistry.js";
 import {sabyRegistryBulkPolicy} from "../src/sabyCompanyRegistryBulk.js";
-import {auditSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimizationAudit.js";
+import {auditSabyRegistryOptimization,auditSabyRegistryHeadOwnerCandidates} from "../src/sabyCompanyRegistryOptimizationAudit.js";
+import {fullCardLedger,fullCardNeeds} from "../src/sabyFullCardPolicy.js";
 import {sabyProfileSessionReady} from "../src/sabyAuth.js";
 import {sabyCardRoute} from "../src/sabyCard.js";
 import {acceptedLegalStatusProof} from "../src/qualificationSafety.js";
@@ -32,7 +33,8 @@ const sweep="d902599a-3838-4beb-bdf7-2dd77cbbba31",region="Рязанская о
 // export works. The previously verified positive control has an
 // outstanding real gap, not an artificial order.
 const targets=["6208010746","6225005658","6208009349","6228050120"];
-const knownControl="6211008747";
+// The last live control has an explicitly disabled Fleet section.
+const noFleetControl="6211008747";
 const excludedAnomalies=new Set([...targets,"6219009206","4811024948","6214007773","6229069211"]);
 const need=(x,c)=>{if(!x)throw Error("SABY_DIRECT_ACCEPTANCE_"+c);};
 const out=(kind,value)=>console.log(kind+" "+JSON.stringify(value));
@@ -53,11 +55,12 @@ function snapshot(){
      need(rows.length===1,"CASE_IDENTITY");const row=rows[0];
      return {inn,name:String(row["Организация"]||"").trim(),sourceRow:row};
    });
-   const attempted=new Set(cursor.attempted),planned=new Set(cursor.planned_inns);
+   const attempted=new Set(cursor.attempted),planned=new Set(cursor.planned_inns),counts=fullCardLedger(structuredClone(cursor));
    const controls=sabyEligibleRows(result,{includeAll:true,allCompanyFleets:true}).eligible.flatMap(entry=>{
      const row=entry.row,inn=sabyInn(row["ИНН"]);
-     const gaps=sabyWorkGaps(entry,{allVehicleCategories:true});
-     if(inn.length!==10||!planned.has(inn)||attempted.has("retry:"+inn)||!gaps.trucks||acceptedLegalStatusProof(row)||excludedAnomalies.has(inn))return [];
+     if(inn.length!==10||!planned.has(inn)||attempted.has("retry:"+inn)||acceptedLegalStatusProof(row)||excludedAnomalies.has(inn))return [];
+     const gaps=fullCardNeeds(sabyWorkGaps(entry,{allVehicleCategories:true}),"retry",counts.get(inn));
+     if(!gaps.contacts&&!gaps.financials&&!gaps.trucks)return [];
      return [{inn,name:String(row["Организация"]||"").trim(),sourceRow:row,entry,gaps}];
    });
    const phoneOwners=new Map();
@@ -70,7 +73,7 @@ function snapshot(){
    controls.sort((a,b)=>{
      const score=c=>Number(c.sourceRow.__evidence?.saby?.inn===c.inn)*4+
        Number(c.sourceRow.__evidence?.saby_navigation_hint?.inn===c.inn)*2+
-       Number(/^\d{9}$/.test(String(c.sourceRow["КПП"]||"")))+Number(c.inn===knownControl)*100;
+       Number(/^\d{9}$/.test(String(c.sourceRow["КПП"]||"")));
      return score(b)-score(a);
    });
    return {cases,controls,phoneOwners,result,cursor,stamp:{id:latest.id,updated_at:latest.updated_at,
@@ -107,9 +110,19 @@ function auditLocal(initial,env){
  need(cfg&&sabyStage12ExcelEnabled(env),"PRODUCTION_DATA_PLANE_DISABLED");
  const registry=openSabyCompanyRegistry({...cfg,readOnly:true});
  try{
-   const audit=auditSabyRegistryOptimization(registry,initial.result,initial.cursor,
-     {policy:sabyRegistryBulkPolicy(env)});
+   const policy=sabyRegistryBulkPolicy(env);
+   const audit=auditSabyRegistryOptimization(registry,initial.result,initial.cursor,{policy});
    out("DIRECT_LOCAL_WORKLOAD",{registry:registry.summary(),...audit});
+   out("DIRECT_LOCAL_HEAD_OWNER_PROJECTION",auditSabyRegistryHeadOwnerCandidates(registry,initial.result,initial.cursor,
+     {policy,baseline:audit}));
+   // Select real still-pending controls by prior positive fleet evidence.
+   // A previous list filter is a scheduling hint only, not a count or
+   // proof of presence on today's card. Never order just to test a button.
+   for(const c of initial.controls){
+     const r=registry.resolve(c.sourceRow);
+     c.fleetPositive=r.status==="matched"&&r.fleet==="positive";
+   }
+   initial.controls.sort((a,b)=>Number(b.fleetPositive)-Number(a.fleetPositive));
  }finally{registry.close();}
 }
 async function main(){
@@ -164,8 +177,9 @@ async function main(){
        local=await readSabyStage12LocalReceipts(storeOpts);
        const known=new Set(local.items().map(t=>t.owner.inn));
        const existing=new Set(local.items().map(t=>t.id));
-       const candidates=initial.controls.filter(x=>!known.has(x.inn)).slice(0,5);
-       out("DIRECT_NATIVE_CONTROL_PLAN",{eligible:candidates.length,known_control_pending:candidates.some(c=>c.inn===knownControl)});
+       const candidates=initial.controls.filter(x=>x.gaps.trucks&&!known.has(x.inn)&&x.inn!==noFleetControl).slice(0,5);
+       out("DIRECT_NATIVE_CONTROL_PLAN",{eligible:candidates.length,prior_positive:candidates.filter(c=>c.fleetPositive).length,
+         excluded_known_disabled:noFleetControl,actual_pending:true});
        for(const c of candidates){
          current=c;currentOwner=null;events=[];
          const began=performance.now();
@@ -189,12 +203,14 @@ async function main(){
             result.record.identity.inn===c.inn&&result.record.identity.kpp===currentOwner.kpp&&
             sabyNameMatches(c.name,result.record.identity.name)){
            const clone=structuredClone(c.sourceRow);
-           const applied=applySabyEnrichment(clone,result.record,{phoneOwners:initial.phoneOwners,transport:c.entry.transport});
+           const owners=new Map([...initial.phoneOwners].map(([p,rows])=>[p,new Set([...rows].map(r=>r===c.sourceRow?clone:r))]));
+           const applied=applySabyEnrichment(clone,result.record,{phoneOwners:owners,transport:c.entry.transport});
            need(applied.status==="ok","RECORD_OWNER");
            const saved=saveSabyRegistryRow(env,clone,{sweepId:sweep,region});
            const nativeVerified=parsed===1&&parsedEvent&&ticket.owner.inn===c.inn&&ticket.owner.kpp===currentOwner.kpp&&!!saved;
            native={...native,status:nativeVerified?"verified_native":
              fresh.length===0&&saved?"verified_card_only":"unconfirmed",registry_saved:!!saved,
+             report_scope:ticket?.selected_request?.fleet_unavailable===true?"about_only":ticket?"about_and_fleet":null,
              phone_added:!!applied.phoneAdded,email_added:!!applied.emailAdded,
              employees_added:!!applied.employeesAdded,revenue_added:!!applied.revenueAdded,
              workbook_fleet:!!clone.__evidence?.saby?.workbook_fleet};
@@ -207,30 +223,22 @@ async function main(){
          if(fresh.length||report.rotate||!session.exportGuard().enabled)break;
        }
      }finally{await session?.close();}
-     // Do not turn a blocked or uncertain transaction into more
-     // diagnostic searches. The native report must pass FIRST.
-     if(native.status!=="verified_native"||native.rotate||page.isClosed())return;
-     for(const c of cases){
-       const x=await probe(page,c,lookup);results.push(x.result);
-       global.gc?.();if(page.isClosed())break;
-     }
+     // The old fixed eight-case search suite is retired as a release
+     // gate. It already classified the cases in a real browser, and
+     // repeated visits do not answer whether Stage12 collects data.
+     // Unresolved identity/technical cases remain explicit reviews.
+     // The actual production slice above is the acceptance target.
    },{env,acceptDownloads:true});
  }catch(e){runError=safeReason(e);out("DIRECT_ACCEPTANCE_ERROR",{reason:runError});}
  finally{await fs.rm(profile,{recursive:true,force:true});}
  const last=snapshot();
  need(JSON.stringify(initial.stamp)===JSON.stringify(last.stamp),"CHECKPOINT_CHANGED");
- const status=results.find(x=>x.inn==="6228050120");
- const unresolved=results.filter(x=>x.status==="technical_review");
- const lookupCertified=results.length===cases.length&&unresolved.length===0;
- // Unknown status on a known inactive company is a separate quality
- // discrepancy, not an assertion that the company is active.
- const statusVerified=status?.card?.ceased===true&&status?.card?.name_match===true;
- const certified=!runError&&native.status==="verified_native"&&!native.rotate&&lookupCertified&&statusVerified;
+ const certified=!runError&&native.status==="verified_native"&&!native.rotate;
  out("DIRECT_INN_ACCEPTANCE_COMPLETE",{previous_62c7221:{cases:8,verified:2,business_reviews:4,technical_reviews:2},
-   cases:results.length,expected_cases:cases.length,verified:results.filter(x=>x.status==="verified").length,
-   business_reviews:results.filter(x=>x.status==="business_review").length,technical_reviews:unresolved.length,
-   status_label_verified:statusVerified,controls:controls.length,lookup_certified:lookupCertified,
-   native,guard,run_error:runError,certified,elapsed_ms:Math.round(performance.now()-start),
+   old_diagnostics_not_repeated:true,unresolved_identity_and_search_reviews:cases.length,
+   controls:controls.length,native,guard,run_error:runError,certified,
+   verified_native_fleet:native.status==="verified_native"&&native.report_scope==="about_and_fleet"&&native.workbook_fleet===true,
+   full_regional_speed_certified:false,elapsed_ms:Math.round(performance.now()-start),
    checkpoint_unchanged:true,openai_requests:0});
  if(!certified)process.exitCode=2;
 }

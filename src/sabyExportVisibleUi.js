@@ -31,9 +31,12 @@ const need=(ok,code)=>{if(!ok)throw Error("SABY_EXPORT_UI_"+code);};
 const norm=v=>String(v??"").replace(/\s+/gu," ").trim();
 const hash=v=>createHash("sha256").update("saby-export-history-v1\0"+v).digest("hex");
 
-// The licensed XLS dialog actually contains 16+19 controls. Its master
-// checkbox is tri-state (CSS state-null = mixed), not a native input.
-// Require the observed complete layout; an unknown layout must fall back.
+// A real 11 Dec dialog has 17+19 controls, whereas the older native
+// dialogs had 16+19. Completeness is a property of the actual control
+// inventory, not the historical number of sections. The two exact
+// group scopes, one master, every state and every control's ownership
+// are attested. Legacy pure snapshots (not real browser reads) retain
+// their old 16+19 contract for backward-compatible offline replay.
 const completeCounts=Object.freeze([16,19]);
 const [ABOUT,FLEET]=SABY_EXPORT_SHEETS;
 export function decodeSabyExportCheckbox(evidence){
@@ -53,11 +56,23 @@ export function decodeSabyExportCheckbox(evidence){
   return {checked,disabled};
 }
 
+function completeSectionInventory(snapshot){
+  if(snapshot?.groups!==2||!Array.isArray(snapshot.group_counts)||snapshot.group_counts.length!==2||
+    !snapshot.group_counts.every(n=>Number.isSafeInteger(n)&&n>=1&&n<=96)||
+    !Array.isArray(snapshot.sections)||snapshot.sections.length>128||
+    snapshot.group_counts.reduce((a,b)=>a+b,0)!==snapshot.sections.length)return false;
+  // Every real DOM read includes coverage (including incomplete
+  // coverage). No count-only fallback is reachable for a browser.
+  if(!Object.hasOwn(snapshot,"coverage"))
+    return snapshot.group_counts.every((n,i)=>n===completeCounts[i]);
+  const c=snapshot.coverage;
+  return c?.complete===true&&c.grouped_controls===snapshot.sections.length&&
+    [0,1].includes(c.master_controls)&&c.total_controls===c.grouped_controls+c.master_controls&&
+    c.uncovered_controls===0&&c.unbound_state_controls===0;
+}
 function inspectSelection(snapshot){
-  if(snapshot?.groups!==2||!Array.isArray(snapshot.group_counts)||
-    snapshot.group_counts.length!==2||snapshot.group_counts.some((n,i)=>n!==completeCounts[i])||
+  if(!completeSectionInventory(snapshot)||
     !["mixed",true,false].includes(snapshot.all)||snapshot.all_disabled!==false||
-    !Array.isArray(snapshot.sections)||snapshot.sections.length!==35||
     !snapshot.sections.every(s=>typeof s.name==="string"&&s.name&&typeof s.checked==="boolean"&&typeof s.disabled==="boolean")||
     snapshot.sections.some(s=>s.checked&&s.disabled)||
     !Array.isArray(snapshot.formats))return null;
@@ -111,7 +126,12 @@ export function summarizeSabyExportSelectionState(s){
     groups:Number.isInteger(s?.groups)?s.groups:null,
     group_counts:Array.isArray(s?.group_counts)?s.group_counts.slice(0,8).map(n=>Number.isInteger(n)?n:null):[],
     master:state(s?.all),master_disabled:state(s?.all_disabled),
-    sections:sections.length,unknown_checked:sections.filter(x=>typeof x.checked!=="boolean").length,
+    sections:sections.length,
+    ...(s?.coverage?{coverage:{complete:s.coverage.complete===true,
+      grouped_controls:s.coverage.grouped_controls,master_controls:s.coverage.master_controls,
+      total_controls:s.coverage.total_controls,uncovered_controls:s.coverage.uncovered_controls,
+      unbound_state_controls:s.coverage.unbound_state_controls}}:{}),
+    unknown_checked:sections.filter(x=>typeof x.checked!=="boolean").length,
     unknown_disabled:sections.filter(x=>typeof x.disabled!=="boolean").length,
     selected:sections.filter(x=>x.checked===true).length,
     extra_selected:sections.filter(x=>x.checked===true&&!SABY_EXPORT_SHEETS.includes(x.name)).length,
@@ -272,9 +292,30 @@ export async function readSabyExportDialog(dialog){
         markers:[...el.querySelectorAll(s.marker)].map(m=>({...shape(m),
           icon_qa:[...m.querySelectorAll("svg[data-qa]")].map(x=>x.getAttribute("data-qa"))}))};
     };
-    const groups=[...root.querySelectorAll(s.groups)].filter(isVisible);
-    const all=[...root.querySelectorAll(s.all)].filter(isVisible);
-    const grouped=groups.map(g=>[...g.querySelectorAll(s.checkbox)].map(el=>({
+    const groupNodes=[...root.querySelectorAll(s.groups)],groups=groupNodes.filter(isVisible);
+    const masterNodes=[...root.querySelectorAll(s.all)],all=masterNodes.filter(isVisible);
+    const groupControls=groups.map(g=>[...g.querySelectorAll(s.checkbox)]);
+    const controls=groupControls.flat(),controlSet=new Set(controls);
+    const everyControl=[...root.querySelectorAll(s.checkbox)];
+    const masterControls=all.length===1?everyControl.filter(el=>all[0]===el||all[0].contains(el)):[];
+    const accounted=new Set([...controls,...masterControls]);
+    const scopes=[...controls,...all];
+    const disjoint=scopes.every((el,i)=>scopes.every((other,j)=>i===j||!el.contains(other)));
+    // Include native/ARIA controls and the provider's actual markers
+    // and wrappers, even if they are hidden or outside either group.
+    // Unknown state-bearing elements cannot hide selected extra sheets.
+    const stateNodes=[...root.querySelectorAll(s.marker+","+s.wrapper+
+      ',input[type="checkbox"],[aria-checked],[role="checkbox"]')];
+    const unbound=stateNodes.filter(el=>scopes.filter(scope=>scope===el||scope.contains(el)).length!==1).length;
+    const uncovered=everyControl.filter(el=>!accounted.has(el)).length;
+    const coverage={grouped_controls:controls.length,master_controls:masterControls.length,
+      total_controls:everyControl.length,uncovered_controls:uncovered,unbound_state_controls:unbound,
+      complete:groupNodes.length===2&&groups.length===2&&
+        new Set(groups.map(el=>el.getAttribute("data-qa"))).size===2&&
+        masterNodes.length===1&&all.length===1&&controlSet.size===controls.length&&
+        masterControls.length<=1&&disjoint&&uncovered===0&&unbound===0&&
+        accounted.size===everyControl.length&&controls.every(el=>isVisible(el))};
+    const grouped=groupControls.map(list=>list.map(el=>({
       name:text(el.querySelector(s.caption)||el),evidence:evidence(el)
     })));
     const formats=[...root.querySelectorAll(s.format)].filter(isVisible).map(el=>{
@@ -285,18 +326,18 @@ export async function readSabyExportDialog(dialog){
         el.matches('[disabled],[aria-disabled="true"]')};
     });
     return {groups:groups.length,all:all.length===1?evidence(all[0]):null,
-      grouped,formats};
+      grouped,formats,coverage};
   },SABY_EXPORT_UI);
   const master=decodeSabyExportCheckbox(raw.all);
   return {groups:raw.groups,group_counts:raw.grouped.map(g=>g.length),
     all:master.checked,all_disabled:master.disabled,
     sections:raw.grouped.flat().map(s=>({name:s.name,...decodeSabyExportCheckbox(s.evidence)})),
-    formats:raw.formats};
+    formats:raw.formats,coverage:raw.coverage??null};
 }
 
 async function waitDialogState(dialog,predicate,timeout,onDiagnostic){
   const deadline=Date.now()+timeout;
-  let snapshot,initial=true;
+  let snapshot,initial=true,previous=null;
   do{
     snapshot=await readSabyExportDialog(dialog);
     if(initial){
@@ -304,9 +345,13 @@ async function waitDialogState(dialog,predicate,timeout,onDiagnostic){
       initial=false;
     }
     if(predicate(snapshot)){
-      onDiagnostic({stage:"ui_dialog_state_ready",...summarizeSabyExportSelectionState(snapshot)});
-      return snapshot;
-    }
+      const key=JSON.stringify(snapshot);
+      if(previous===key){
+        onDiagnostic({stage:"ui_dialog_state_ready",...summarizeSabyExportSelectionState(snapshot)});
+        return snapshot;
+      }
+      previous=key;
+    }else previous=null;
     if(Date.now()>=deadline)break;
     await sleep(100);
   }while(Date.now()<deadline);

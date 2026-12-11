@@ -11,6 +11,9 @@ import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {applySabyRegistryNavigation} from "./sabyCompanyRegistry.js";
 import {planSabyRegistryBulkFields,applySabyRegistryBulkPlan,storedBulkRegistryConflicts} from "./sabyCompanyRegistryBulk.js";
+import {sabyBulkTargetKpp} from "./sabyCompanyRegistryBulkEvidence.js";
+import {validSabyBulkOgrn} from "./sabyBulkCompanyWorkbook.js";
+import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
 const any=sabyHasWork;
 export function auditSabyRegistryOptimization(registry,original,cursor,{policy,now=Date.now()}={}){
   if(!validSabyPassCursor(cursor)||cursor.strategy!==SABY_FULL_CARD_STRATEGY||
@@ -76,4 +79,62 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
     // No speculative future data, cross-research report imports or
     // timing multipliers: those depend on the actual next research.
     read_only:true,crm_writes:0,receipt_writes:0,new_saves:0,browser_visits:0};
+}
+
+
+// Estimate how much the missing independent KPP gate actually costs.
+// This is an upper-bound scenario ONLY: never copy KPP or bulk data
+// into the original CRM, never authorize a native card/receipt, and
+// never use this scenario to suppress a real task. Strict single-owner
+// positive matches in the already imported native list are candidates
+// for independent head-company verification. The existing field and
+// global phone-claim policy calculates the projected savings on a clone.
+export function auditSabyRegistryHeadOwnerCandidates(registry,original,cursor,{policy,now=Date.now(),baseline=null}={}){
+ const current=baseline||auditSabyRegistryOptimization(registry,original,cursor,{policy,now});
+ if(!policy)return {status:"disabled",read_only:true,crm_writes:0};
+ const copy=structuredClone(original),state=structuredClone(cursor);
+ const entries=sabyEligibleRows(copy,{includeAll:true,includeFinanceGaps:true,
+   allCompanyFleets:sabyFleetScope({},state)===SABY_ALL_FLEETS_SCOPE}).eligible;
+ const counts=fullCardLedger(state),attempted=new Set(state.attempted),planned=new Set(state.planned_inns);
+ const phase=sabyPassPhases(state)[state.phase_index]||"completed";
+ const allVehicles=sabyVehicleCategoryScope({},state)===SABY_ALL_VEHICLE_CATEGORIES;
+ const exclusions={},rejected=x=>{exclusions[x]=(exclusions[x]||0)+1;};
+ const selected=[],branch=/(?:филиал|подразделени|представительств|обособленн)/iu;
+ for(const entry of entries){
+   const row=entry.row,inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
+   if(!planned.has(inn)||phase==="completed"||attempted.has(phase+":"+inn)||acceptedLegalStatusProof(row)||
+      !any(fullCardNeeds(sabyWorkGaps(entry,{allVehicleCategories:allVehicles}),phase,counts.get(inn))))continue;
+   if(inn.length!==10||sabyBulkTargetKpp(row)!==null)continue;
+   if(String(row["КПП"]||"").trim()||row.__evidence?.saby?.kpp||row.__evidence?.saby_navigation_hint?.kpp||
+     branch.test(name)){rejected("existing_owner_or_branch");continue;}
+   const r=registry.resolve(row);
+   if(r.status!=="matched"||!/^\d{4}01\d{3}$/.test(r.kpp)||!Array.isArray(r.observations)){
+     rejected(r.status==="matched"?"not_head_kpp":"unresolved_owner");continue;
+   }
+   const ogrns=[...new Set(r.observations.map(x=>String(x.ogrn||"")).filter(Boolean))];
+   if(ogrns.length!==1||!validSabyBulkOgrn(ogrns[0],inn)){rejected("ogrn_unconfirmed");continue;}
+   const candidates=r.observations.filter(x=>x.source.kind==="bulk"&&x.source.scope==="all"&&
+     Number.isFinite(Date.parse(x.source.observed_at))&&Date.parse(x.source.observed_at)<=now&&
+     now-Date.parse(x.source.observed_at)<=policy.maxAgeDays*86400000&&
+     registry.regionalImportInfo(x.source.id)&&x.ogrn===ogrns[0]);
+   if(!candidates.length){rejected("native_source_missing");continue;}
+   let exact=true;
+   for(const c of candidates){
+     const x=registry.observation({sourceId:c.source.id,payloadHash:c.source.payload_hash});
+     if(!x||!sameRegisteredName(name,x.name)||x.inn!==inn||x.kpp!==r.kpp||x.ogrn!==ogrns[0]||
+       branch.test(x.name)||String(x.raw?.["Код филиала"]??"").trim()){exact=false;break;}
+   }
+   if(!exact){rejected("native_owner_ambiguous");continue;}
+   selected.push({independent_ogrn_present:String(row["ОГРН"]||"").trim()===ogrns[0]});
+   // Private simulation only. Do not label this an independent proof.
+   row["КПП"]=r.kpp;
+ }
+ const scenario=auditSabyRegistryOptimization(registry,copy,state,{policy,now});
+ const keys=["visits","search_required","contacts","financials","trucks"];
+ return {status:"candidate_projection_only",candidate_heads:selected.length,
+   candidates_with_matching_source_ogrn:selected.filter(x=>x.independent_ogrn_present).length,
+   exclusions,baseline:current.after,hypothetical:scenario.after,
+   potential_additional_savings:Object.fromEntries(keys.map(k=>[k,current.after[k]-scenario.after[k]])),
+   hypothetical_fields:scenario.fields,independent_owner_proof_required:true,
+   read_only:true,crm_writes:0,receipt_writes:0,new_saves:0,browser_visits:0};
 }
