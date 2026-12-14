@@ -163,7 +163,8 @@ export function verifyGirBoStructuredReport(candidate){
   const projection={inn:candidate.inn,ogrn:candidate.ogrn,kpp:candidate.kpp,
     organization_id:candidate.organization_id,report_id:candidate.report_id,detail_id:candidate.detail_id,
     year:candidate.year,knd:candidate.knd,correction_number:candidate.correction_number,
-    published_date:candidate.published_date,search:s,report:p,current2110:candidate.current};
+    published_date:candidate.published_date,search:s,report:p,current2110:candidate.current,
+    registered_names:{full_name:text(candidate.legal_name),short_name:text(candidate.short_name)}};
   return {status:"verified",reason:"girbo_annual_2110_json_verified",revenue_rub:rub,
     revenue_year:candidate.year,unit:"thousand_rubles",row_code:"2110",
     verification:"matching_official_search_and_published_annual_report",

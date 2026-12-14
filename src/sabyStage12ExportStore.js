@@ -31,6 +31,32 @@ async function atomic(dir,name,value,{replace=false}={}){
   else {await fs.link(tmp,file);await fs.unlink(tmp);}
   await syncDir(dir);
 }
+const rejectedCode=x=>typeof x==="string"&&/^(?:SABY_EXPORT_[A-Z_]{1,90}|REDACTED_FAILURE)$/.test(x);
+function validRejected(t,r){
+  return t?.state==="ready"&&/^[a-f0-9]{64}$/.test(t.receipt_key||"")&&r?.version===1&&
+    r.id===t.id&&r.inn===t.owner.inn&&r.receipt_key===t.receipt_key&&rejectedCode(r.reason)&&
+    /^[a-f0-9]{64}$/.test(r.file_sha256||"")&&Number.isSafeInteger(r.byte_count)&&r.byte_count>=0&&r.byte_count<=32*1024*1024;
+}
+async function optionalRead(dir,name){
+  try{return await read(path.join(dir,name));}catch(e){if(e?.code==="ENOENT")return null;throw e;}
+}
+async function writeRejected(dir,t,d){
+  const r={version:1,id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,reason:d.parse_code,
+    file_sha256:d.file_sha256,byte_count:d.byte_count};
+  need(d.reason==="parse_failed"&&validRejected(t,r),"REJECTED_PROOF");
+  const name="rejected-"+t.id+".json",old=await optionalRead(dir,name);
+  if(old){
+    if(validRejected(t,old)){
+      need(JSON.stringify(old)===JSON.stringify(r),"REJECTED_CONFLICT");return;
+    }
+    // A prior unversioned diagnostic may only be upgraded after the
+    // exact receipt's bytes have been downloaded and hashed again.
+    need(old.version===undefined&&old.id===t.id&&old.inn===t.owner.inn&&
+      old.reason==="parse_failed"&&old.file_sha256===r.file_sha256,"REJECTED_LEGACY_CONFLICT");
+    await atomic(dir,name,r,{replace:true});return;
+  }
+  await atomic(dir,name,r);
+}
 // The observation is immutable and fsynced BEFORE the atomic parsed
 // ledger transition. Both the writer and the independent local reader
 // use the identical receipt/hash/owner contract.
@@ -99,9 +125,16 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       // and the parsed ledger transition, finish that LOCAL transaction.
       // No new browser action or replay is authorized.
       for(const t of priorQueue.snapshot().items.filter(t=>t.state==="ready")){
-        let x;
-        try{x=await read(path.join(d,"observation-"+t.id+".json"));}
-        catch(e){if(e?.code==="ENOENT")continue;throw e;}
+        const x=await optionalRead(d,"observation-"+t.id+".json"),
+          rejected=await optionalRead(d,"rejected-"+t.id+".json");
+        need(!(x&&rejected),"CONFLICTING_TERMINAL_ARTIFACTS");
+        if(!x){
+          if(rejected?.version===1){
+            need(validRejected(t,rejected),"RECOVERY_REJECTED_PROOF");
+            await priorQueue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
+          }
+          continue;
+        }
         const o=x.observation;
         need(x.version===1&&x.id===t.id&&x.receipt_key===t.receipt_key&&
           x.sha===hash(JSON.stringify(o))&&o.identity?.status==="matched_export"&&
@@ -247,7 +280,7 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       },
       async rejectRecovered(descriptor,diagnostic){
         const {r,t}=recoveryRef(descriptor);need(t.state==="ready","RECOVERY_REJECT");
-        await atomic(r.dir,"rejected-"+t.id+".json",{id:t.id,inn:t.owner.inn,...diagnostic});
+        await writeRejected(r.dir,t,diagnostic);
         return r.queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
       },
       block:()=>{blocked=true;},excludedKeys:()=>[...excluded],
@@ -258,7 +291,7 @@ export async function openSabyStage12ExportStore({directory,account,sweepId}={})
       persistProof:(t,proof)=>atomic(dir,"receipt-fast-ready-"+t.id+".json",proof),
       persistNotice:(t,proof)=>atomic(dir,"receipt-notice-"+t.id+".json",proof),
       persistPendingProof:(t,proof)=>atomic(dir,"receipt-pending-"+t.id+".json",proof),
-      persistRejected:(t,diagnostic)=>atomic(dir,"rejected-"+t.id+".json",{id:t.id,inn:t.owner.inn,...diagnostic}),
+      persistRejected:(t,diagnostic)=>writeRejected(dir,t,diagnostic),
       persistObservation:(t,o)=>writeObservation(dir,t,o),
       async cached(inn){
         const t=queue.snapshot().items.find(x=>x.owner.inn===inn);

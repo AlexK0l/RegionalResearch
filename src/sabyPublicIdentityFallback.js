@@ -614,7 +614,12 @@ export async function verifySabyPublicNameFallback(page,inn,name,
   const publicResult=await verifyPublic(page,inn,pair.kpp,name);
   if(!stillSameDetail())return record("private_route_changed");
   let privateRegistry=null;
-  if(publicResult?.reason==="public_route_untrusted"&&typeof verifyPrivateRegistry==="function"){
+  // A missing/unrendered public page cannot settle the registered
+  // alias. Reuse the independent private triplet verifier only for
+  // absence/transport failures, never for a contradictory identity.
+  if(["public_route_untrusted","public_page_unavailable","http_status_not_ok",
+      "public_body_empty","requisites_section_not_rendered","registered_name_not_rendered",
+      "requisites_unavailable"].includes(publicResult?.reason)&&typeof verifyPrivateRegistry==="function"){
     privateRegistry=await verifyPrivateRegistry(page,{inn,kpp:pair.kpp,name,
       selectedSearchTitle,originalUrl:route});
     if(!stillSameDetail())return record("private_route_changed");

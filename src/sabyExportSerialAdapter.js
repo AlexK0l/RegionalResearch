@@ -1,3 +1,4 @@
+import {sameSabyNativeDocumentName} from "./sabyNativeRegisteredNames.js";
 // Experimental ordinary-UI adapter. One exclusive serial session.
 // No request interception, private RPC, direct download URL or retries of
 // an uncertain click. No use in production Stage12 until live acceptance.
@@ -59,7 +60,8 @@ export function matchSabyExportDocumentOwner(text,owner){
   if(!value||value.length>2400||!/^\d{10}$/.test(owner?.inn||""))return false;
   const found=[...value.matchAll(/Сведения по контрагенту\s+(.{1,300}?)\s*\(ИНН\s*:?\s*(\d{10})\)/giu)];
   if(!found.length)return false;
-  return found.every(m=>m[2]===owner.inn&&sabyNameMatches(owner.name,m[1]));
+  return found.every(m=>m[2]===owner.inn&&
+    (owner.registered_alias?sameSabyNativeDocumentName(owner,m[1]):sabyNameMatches(owner.name,m[1])));
 }
 export function matchSabyExportFilename(name,owner){
   const s=norm(name);

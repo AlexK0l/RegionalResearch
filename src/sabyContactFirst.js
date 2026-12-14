@@ -12,7 +12,8 @@ import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
 import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
-import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
+import {lookupSabyRegistryNavigation,saveSabyRegistryRow,lookupSabyRegistryFleetRetryClear} from "./sabyCompanyRegistryRuntime.js";
+import {sabyFleetRetryAvailability} from "./sabyFleetAvailabilityRetry.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
 import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending} from "./sabyBulkCatalogRuntime.js";
@@ -38,6 +39,7 @@ import {normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
 import {SABY_FULL_CARD_STRATEGY,SABY_LEGACY_PHASES,SABY_FULL_CARD_PHASES,sabyPassPhases}
   from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds,commitFullCardVisit} from "./sabyFullCardPolicy.js";
+import {sabyContactRetryProof,applySabyContactRetryProof} from "./sabySectionRetryEvidence.js";
 import {createSabySweepClock,summarizeSabySweepAttempts} from "./sabyStageTiming.js";
 import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 
@@ -214,18 +216,39 @@ export async function runSabyContactFirst({
   const combineRetry=state.strategy===SABY_COMBINED_RETRY_STRATEGY;
   const optimized=state.strategy===SABY_FAST_STRATEGY||combineRetry;
   const pacing=createSabyAdaptiveDelay(settings.delayMs,env);
+  const availabilityRetry=ownerRebuild&&String(env.SABY_STAGE12_FLEET_AVAILABILITY_RETRY_ENABLED??"false").toLowerCase()==="true";
+  let fleetRetryClear=new Set();
+  const refreshFleetRetryClear=()=>{
+    if(!availabilityRetry)return;
+    try{fleetRetryClear=lookupSabyRegistryFleetRetryClear(env,planned);}
+    catch{fleetRetryClear=new Set();}
+  };
   const needs=(entry,phase)=>{
     if(ceased.has(entry))return {contacts:false,financials:false,trucks:false};
     const id=sabyInn(entry.row["ИНН"]);
     if(fullCard&&phase==="retry"&&Object.hasOwn(scopedEmpty,id))
       return {contacts:false,financials:false,trucks:false};
-    const sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
+    let sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
       sectionNeeds(gaps.get(entry),phase,optimized,combineRetry,
         state.combined_detail_attempts[id]||{});
+    if(ownerRebuild&&phase==="retry")sections=applySabyContactRetryProof(entry.row,sections,
+      {...state,attempted},contactRetryProofs[id]);
+    if(availabilityRetry&&phase==="retry"&&sections.trucks&&
+      sabyFleetRetryAvailability(entry.row,{...state,attempted},{registryClear:fleetRetryClear.has(id)}))
+      sections={...sections,trucks:false};
     return allVehicleCategories&&sections.trucks?{...sections,allVehicleCategories:true}:sections;
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
+  refreshFleetRetryClear();
+  const contactRetryProofs=Object.create(null);
+  if(useExcel&&fullCard&&passState?.xlsx_pipeline_id===state.xlsx_pipeline_id){
+    for(const entry of planned){
+      const id=sabyInn(entry.row["ИНН"]);
+      const proof=sabyContactRetryProof(entry.row,state,passState?.xlsx_contact_retry_proofs?.[id]);
+      if(proof)contactRetryProofs[id]=structuredClone(proof);
+    }
+  }
   const ownerDeferredOperations=new Set(["prepare","card","submit","finish","release","repair"]);
   // This is a task-level retry ledger, independent of the existing
   // two per-section company visits. A fresh explicit invocation has a
@@ -324,7 +347,8 @@ export async function runSabyContactFirst({
     attempted:[...attempted],verified_inns:[...verifiedInns],stats:{...state.stats},
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
-      scoped_empty_searches:{...scopedEmpty}}:{})});
+      scoped_empty_searches:{...scopedEmpty},
+      ...(state.xlsx_pipeline_id?{xlsx_contact_retry_proofs:{...contactRetryProofs}}:{})}:{})});
   const snapshot=(returned=false)=>{
     const deferred=[],done=[],skipped=[];
     for(const entry of entries){
@@ -366,7 +390,18 @@ export async function runSabyContactFirst({
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
           retryPending:planned.filter(e=>any(needs(e,"retry"))&&!attempted.has("retry:"+sabyInn(e.row["ИНН"]))).length,
-          retrySkippedScopedEmpty:Object.keys(scopedEmpty).length}:{}),
+          retrySkippedScopedEmpty:Object.keys(scopedEmpty).length,
+          xlsxContactRetryProofs:Object.keys(contactRetryProofs).length,
+          retryFleetAvailabilityDeferred:availabilityRetry?planned.filter(e=>{
+            const id=sabyInn(e.row["ИНН"]);
+            return !attempted.has("retry:"+id)&&gaps.get(e).trucks&&
+              Boolean(sabyFleetRetryAvailability(e.row,{...state,attempted},{registryClear:fleetRetryClear.has(id)}));
+          }).length:0,
+          retryContactSectionsAvoided:ownerRebuild?planned.filter(e=>{
+            const id=sabyInn(e.row["ИНН"]);
+            return !attempted.has("retry:"+id)&&fullCardNeeds(gaps.get(e),"retry",fullCounts.get(id)).contacts&&
+              !applySabyContactRetryProof(e.row,{contacts:true},{...state,attempted},contactRetryProofs[id]).contacts;
+          }).length:0}:{}),
         fleetCoverage:sabyFleetCoverage(result,all,gaps),
         phoneCoverage:contactPhoneCoverage(result)},
       completedInns:done,deferredInns:settings.enabled?deferred:[],
@@ -587,6 +622,7 @@ export async function runSabyContactFirst({
       // Reconcile fresh sources and competing phone claims using the
       // same accepted provenance path as the original offline replay.
       await replayRegistryBulk();
+      refreshFleetRetryClear();
       if(shouldAcquire){
         state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
         log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);
@@ -786,6 +822,14 @@ export async function runSabyContactFirst({
             scopedEmpty[inn]={kind:"scoped_exact_query_empty_v1",name:String(row["Организация"]||"").trim()};
         }
         attempted.add(key);phaseDone++;visits++;
+        if(ownerRebuild&&phase==="full"&&!error&&sections.contacts&&record?.contact_retry_proof){
+          const proof=sabyContactRetryProof(row,{...state,attempted},record.contact_retry_proof);
+          if(proof){
+            contactRetryProofs[inn]=structuredClone(proof);
+            log("SABY_CONTACT_RETRY_EVIDENCE",{inn,phones:proof.fields.phones,emails:proof.fields.emails,
+              coverage_changed:false});
+          }
+        }
         if(ownerRebuild){
           delete state.xlsx_owner_deferrals[key];ownerDeferralsThisRun.delete(key);
           ownerDeferredStreak=0;

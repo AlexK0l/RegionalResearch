@@ -31,3 +31,18 @@ export function saveSabyRegistryRow(env,row,{sweepId,region=""}={}){
       digest:sabyRegistryDigest(JSON.stringify(projected)),rows:[projected]});
   }finally{registry.close();}
 }
+
+// Same-sweep availability review uses only the absence of a *known
+// positive* as a veto check. It never writes a negative fleet fact.
+export function lookupSabyRegistryFleetRetryClear(env,entries){
+  const cfg=sabyRegistryRuntimeConfig(env);
+  if(!cfg||!fs.existsSync(cfg.filename))return new Set();
+  const registry=openSabyCompanyRegistry({...cfg,readOnly:true}),clear=new Set();
+  try{
+    for(const {row} of entries){
+      const inn=String(row["ИНН"]??"").trim();
+      if(/^\d{10}$/.test(inn)&&!registry.hasPositiveFleet(inn))clear.add(inn);
+    }
+    return clear;
+  }finally{registry.close();}
+}

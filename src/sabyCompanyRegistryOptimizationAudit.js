@@ -6,6 +6,7 @@ import {sabyFleetScope,sabyVehicleCategoryScope,SABY_ALL_FLEETS_SCOPE,SABY_ALL_V
   storedSabyNavigationHint,safeSabyNavigationUrl,validSabyPassCursor} from "./sabyVisitPolicy.js";
 import {SABY_FULL_CARD_STRATEGY,sabyPassPhases} from "./sabyPassCursor.js";
 import {fullCardLedger,fullCardNeeds} from "./sabyFullCardPolicy.js";
+import {applySabyContactRetryProof} from "./sabySectionRetryEvidence.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
 import {createSabyStage12PhoneClaims} from "./sabyStage12PhoneClaims.js";
 import {parsePhoneEntries} from "./phoneExport.js";
@@ -36,7 +37,9 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
     if(acceptedLegalStatusProof(row)||phase==="completed"||attempted.has(phase+":"+inn)||
       phase==="retry"&&proof?.kind==="scoped_exact_query_empty_v1"&&proof.name===String(row["Организация"]||"").trim()&&
       attempted.has("full:"+inn)&&Object.hasOwn(state.full_card_attempts,"full:"+inn))return null;
-    const mask=fullCardNeeds(sabyWorkGaps(e,{allVehicleCategories:allVehicles}),phase,counts.get(inn));
+    let mask=fullCardNeeds(sabyWorkGaps(e,{allVehicleCategories:allVehicles}),phase,counts.get(inn));
+    if(phase==="retry"&&state.xlsx_pipeline_id)
+      mask=applySabyContactRetryProof(row,mask,state,state.xlsx_contact_retry_proofs?.[inn],{now});
     return any(mask)?mask:null;
   };
   const existingRoute=e=>Boolean(storedSabyNavigationHint(e.row)||
@@ -103,7 +106,10 @@ export function auditSabyRegistryHeadOwnerCandidates(registry,original,cursor,{p
  for(const entry of entries){
    const row=entry.row,inn=sabyInn(row["ИНН"]),name=String(row["Организация"]||"").trim();
    if(!planned.has(inn)||phase==="completed"||attempted.has(phase+":"+inn)||acceptedLegalStatusProof(row)||
-      !any(fullCardNeeds(sabyWorkGaps(entry,{allVehicleCategories:allVehicles}),phase,counts.get(inn))))continue;
+      !any(phase==="retry"&&state.xlsx_pipeline_id?
+        applySabyContactRetryProof(row,fullCardNeeds(sabyWorkGaps(entry,{allVehicleCategories:allVehicles}),phase,counts.get(inn)),
+          state,state.xlsx_contact_retry_proofs?.[inn],{now}):
+        fullCardNeeds(sabyWorkGaps(entry,{allVehicleCategories:allVehicles}),phase,counts.get(inn))))continue;
    if(inn.length!==10||sabyBulkTargetKpp(row)!==null)continue;
    if(String(row["КПП"]||"").trim()||row.__evidence?.saby?.kpp||row.__evidence?.saby_navigation_hint?.kpp||
      branch.test(name)){rejected("existing_owner_or_branch");continue;}

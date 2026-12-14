@@ -5,10 +5,11 @@ import {storedSabyNavigationHint} from "./sabyVisitPolicy.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
+import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
 const label=x=>String(x??"").trim(),hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const uniq=x=>[...new Set(x)];
 const phoneList=v=>Array.isArray(v)&&v.length<=2000&&v.every(p=>typeof p==="string"&&parsePhoneEntries(p).some(x=>x.phone===p));
-export function sabyBulkTargetKpp(row){
+export function sabyExistingBulkTargetKpp(row){
   const inn=sabyInn(row?.["ИНН"]);
   if(!verifiedInnChecksum(inn))return null;
   const old=row?.__evidence?.saby,h=row?.__evidence?.saby_navigation_hint;
@@ -18,6 +19,9 @@ export function sabyBulkTargetKpp(row){
     storedSabyNavigationHint(row)?label(h.kpp):""].filter(Boolean));
   if(inn.length===12)return values.length?null:"";
   return values.length===1&&/^\d{9}$/.test(values[0])?values[0]:null;
+}
+export function sabyBulkTargetKpp(row,{now=Date.now()}={}){
+  return sabyExistingBulkTargetKpp(row)??sabyOfficialBulkOwner(row,{now})?.kpp??null;
 }
 export function storedSabyBulkEvidence(row){
   const v=row?.__evidence?.saby_registry_bulk,inn=sabyInn(row?.["ИНН"]);

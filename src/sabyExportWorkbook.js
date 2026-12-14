@@ -6,6 +6,7 @@ import {createHash} from "node:crypto";
 import {inflateRawSync} from "node:zlib";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {parsePhoneEntries} from "./phoneExport.js";
+import {matchedSabyNativeReportNames} from "./sabyNativeRegisteredNames.js";
 import {parseSabyMoneyRub} from "./sabyFinancials.js";
 import {isSabyTruckVehicleLabel} from "./sabyVehicleLabels.js";
 import {isSabyVehicleCategory,verifiedSabyVehicleFleet,verifiedSabyVehiclePartial}
@@ -259,8 +260,9 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   need(aInn===inn,"IDENTITY_MISMATCH_INN");
   need(kpp===expected.kpp,"IDENTITY_MISMATCH_KPP");
   need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
-  need(sabyNameMatches(fullName,shortName),"IDENTITY_MISMATCH_FULL_SHORT_NAME");
-  need(sabyNameMatches(name,shortName),"IDENTITY_MISMATCH_EXPECTED_NAME");
+  const independentlyRegistered=matchedSabyNativeReportNames(expected,fullName,shortName);
+  need(sabyNameMatches(fullName,shortName)||independentlyRegistered,"IDENTITY_MISMATCH_FULL_SHORT_NAME");
+  need(sabyNameMatches(name,shortName)||independentlyRegistered,"IDENTITY_MISMATCH_EXPECTED_NAME");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>
     /^[+78][\d ().-]{10,30}$/.test(v)&&v.replace(/\D/g,"").length===11?
@@ -292,7 +294,10 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
         year:null,status:"year_unconfirmed",source:"about_banner"};
     }
   }
-  return {version:2,identity:{status:"matched_export",inn,kpp,ogrn,name:shortName,basis:"about_inn_kpp_name"},
+  return {version:2,identity:{status:"matched_export",inn,kpp,ogrn,
+    name:independentlyRegistered?name:shortName,
+    basis:independentlyRegistered?"about_inn_kpp_independent_registered_names":"about_inn_kpp_name",
+    ...(independentlyRegistered?{reported_full_name:fullName,reported_short_name:shortName}:{})},
     contacts,financials:{employees,revenue:null,revenue_candidate:revenueCandidate,
       ...(employeeRange?{employee_range:employeeRange}:{})},
     fleet:readFleet(readSheet(book,FLEET),expectedFleetIndex,nowYear)};

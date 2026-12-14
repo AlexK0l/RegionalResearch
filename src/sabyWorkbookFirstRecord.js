@@ -7,12 +7,14 @@ import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {sabyInn,sabyNameMatches,sabyFinancialGaps,sabyStoredVehicleFleet,sabyStoredVehiclePartial,
   applySabyEnrichment,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
-import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree,normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
+import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree,normalizeSabyWorkbookFleet,
+  suspectedSabyWorkbookCategoryCap} from "./sabyWorkbookInventory.js";
 import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
 import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {companyEmailCell} from "./emailContact.js";
 import {validSabyFinancialEvidence} from "./sabyFinancials.js";
+import {makeSabyFleetAvailabilityProof} from "./sabyFleetAvailabilityRetry.js";
 const need=(ok,c)=>{if(!ok)throw Error("SABY_EXPORT_WORKBOOK_FIRST_"+c);};
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const date=x=>typeof x==="string"&&Number.isFinite(Date.parse(x));
@@ -61,7 +63,7 @@ function deferSabyUnavailableFleet(row,observation,ticket){
 }
 export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,fileSource="automated",
   importedAt=new Date().toISOString(),sections={contacts:true,financials:true,trucks:true},phoneOwners=new Map(),
-  deferUnavailableFleet=false}={}){
+  deferUnavailableFleet=false,sameVisitAvailabilityReview=false}={}){
   checkObservation(row,owner,observation);
   need(date(importedAt)&&Date.parse(importedAt)>=Date.parse(owner.verified_at)&&
     ["automated","operator_supplied"].includes(fileSource)&&
@@ -95,6 +97,7 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
     workbook_import:{version:1,source:"SABY_XLSX",file_source:fileSource,file_sha256:observation.file_sha256,
       imported_at:importedAt,owner_verified_at:owner.verified_at,
       fleet_status:priorChanged?"prior_index_changed":result.reason,
+      ...(suspectedSabyWorkbookCategoryCap(fleet).length?{category_cap_review:suspectedSabyWorkbookCategoryCap(fleet)}:{}),
       ...(priorChanged?{candidate_fleet:fleet}:{}),
       revenue_candidate:observation.financials?.revenue_candidate??null,
       employee_range:observation.financials?.employee_range??null,
@@ -104,13 +107,14 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
       ...(priorChanged?["trucks: prior_index_changed"]:[])]};
   const fin=sabyFinancialGaps(row);
   const repairFields={
-    phones:sections.contacts&&!hasPhone(row,record,phoneOwners),
-    emails:sections.contacts&&!(companyEmailCell(row)||emails.length),
+    phones:sections.contacts&&sections.freshContactFields?.phones!==false&&!hasPhone(row,record,phoneOwners),
+    emails:sections.contacts&&sections.freshContactFields?.emails!==false&&!(companyEmailCell(row)||emails.length),
     revenue:sections.financials&&fin.revenue&&financials?.revenue_rub==null,
     employees:sections.financials&&fin.employees&&financials?.employees==null
   };
-  const fleetDeferred=deferUnavailableFleet===true&&fileSource==="automated"&&
-    sections.trucks&&!fleet&&!priorChanged&&deferSabyUnavailableFleet(row,observation,ticket);
+  const fleetAvailabilityCandidate=fileSource==="automated"&&sections.trucks&&!fleet&&!priorChanged&&
+    deferSabyUnavailableFleet(row,observation,ticket);
+  const fleetDeferred=deferUnavailableFleet===true&&sameVisitAvailabilityReview!==true&&fleetAvailabilityCandidate;
   if(fleetDeferred){
     record.workbook_import.fleet_status="provider_section_unavailable_deferred";
     record.errors.push("trucks: provider_section_unavailable_deferred");
@@ -121,6 +125,7 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
     trucks:sections.trucks&&(!fleet||priorChanged)&&!fleetDeferred
   };
   return {record,fallback,repairFields,fleetDeferred,
+    ...(sameVisitAvailabilityReview===true&&fleetAvailabilityCandidate?{fleetAvailabilityCandidate:true}:{}),
     reason:fleetDeferred?"provider_section_unavailable_deferred":priorChanged?"prior_index_changed":result.reason,
     // These are counts of source rows, not strict verified model inventory.
     reported_vehicles:fleet?.count??null,known_models:fleet?.model_rows??null};
@@ -174,6 +179,7 @@ export function mergeSabyWorkbookCardFallback({row,owner,plan,card}={}){
       emails:[...new Set([...base.contacts.emails,...(card.contacts.emails||[])].map(x=>String(x).trim().toLowerCase()).filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))],
       phone_details:card.contacts.phone_details||[]};
   }
+  if(mask.contacts&&card.contact_retry_proof)record.contact_retry_proof=structuredClone(card.contact_retry_proof);
   if(mask.financials){
     const a=validSabyFinancialEvidence(base.financials),b=validSabyFinancialEvidence(card.financials);
     const latest=[a,b].filter(x=>Number.isSafeInteger(x?.revenue_rub)).sort((x,y)=>y.revenue_year-x.revenue_year)[0];
@@ -194,9 +200,12 @@ export function mergeSabyWorkbookCardFallback({row,owner,plan,card}={}){
     if(candidate&&(whole||partial)&&sabyWorkbookCountsAgree(candidate,whole||partial)){
       record.workbook_fleet={...candidate,count_basis:"live_index_matched"};
       record.workbook_import.fleet_status="reported_rows_after_index_check";
+      delete record.workbook_import.category_cap_review;
       delete record.workbook_import.candidate_fleet;
     }
   }
+  const availability=makeSabyFleetAvailabilityProof({plan,owner,card});
+  if(availability)record.workbook_import.retry_availability=availability;
   record.collected_at=card.collected_at;
   return {record,fallback_verified:true,reason:"same_card_fields_collected"};
 }

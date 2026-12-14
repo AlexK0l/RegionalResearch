@@ -275,3 +275,16 @@ test("identity mismatch diagnostic distinguishes each exact guard without exposi
     assert.throws(()=>parseSabyExportWorkbook(b,owner),e=>e.message==="SABY_EXPORT_IDENTITY_MISMATCH_"+code);
   }
 });
+
+test("exact native workbook accepts only independently verified distinct full and short names",()=>{
+  const b=fixture(),full="ООО Рязанский фанерный завод",short="РФЗ, ООО";
+  b.Sheets["О компании"].B3.v=full;b.Sheets["О компании"].B4.v=short;
+  const expected={...owner,name:full};
+  assert.throws(()=>parseSabyExportWorkbook(b,expected),/IDENTITY_MISMATCH_FULL_SHORT_NAME/);
+  const alias={method:"registered_independent_private_requisites",full_name:full,visible_name:short};
+  const parsed=parseSabyExportWorkbook(b,{...expected,registered_alias:alias});
+  assert.equal(parsed.identity.name,full);
+  assert.equal(parsed.identity.reported_short_name,short);
+  b.Sheets["О компании"].B4.v="Бета, ООО";
+  assert.throws(()=>parseSabyExportWorkbook(b,{...expected,registered_alias:alias}),/IDENTITY_MISMATCH_FULL_SHORT_NAME/);
+});
