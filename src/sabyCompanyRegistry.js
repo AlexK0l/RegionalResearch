@@ -228,6 +228,8 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       "FROM observations o JOIN sources s ON s.id=o.source_id WHERE o.inn=? AND s.account=?) "+
       "SELECT s.*,p.projection AS body FROM selected s JOIN payloads p ON p.hash=s.payload_hash WHERE s.rn=1 "+
       "ORDER BY s.observed_at DESC,s.imported_at DESC,s.id LIMIT 501");
+    const positiveFleet=db.prepare("SELECT 1 FROM observations o JOIN sources s ON s.id=o.source_id JOIN payloads p ON p.hash=o.payload_hash WHERE o.inn=? AND s.account=? AND json_extract(p.projection,'$.fleet_status') IN ('filter_positive','verified_positive','reported_positive','partial_positive') LIMIT 1");
+    const hasPositiveFleet=inn=>Boolean(positiveFleet.get(inn,account));
     const phoneOwners=db.prepare("SELECT inn FROM phone_claims WHERE phone=? AND account=? LIMIT 2");
     const getObservation=db.prepare("SELECT p.body FROM observations o JOIN sources s ON s.id=o.source_id JOIN payloads p ON p.hash=o.payload_hash WHERE s.account=? AND s.id=? AND o.payload_hash=?");
     const observation=({sourceId,payloadHash})=>{
@@ -329,7 +331,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       importRegionalBulkRows:input=>importRegionalBulkRows({...input,db,account,filename,readOnly,
         normalizeRow:normalizeSabyBulkRow,validateRow,contacts:bulkContacts,validInn:verifiedInnChecksum}),
       regionalImportInfo:id=>regionalImportInfo(db,account,id),
-      resolve,resolveOfficialBulk,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
+      resolve,resolveOfficialBulk,hasPositiveFleet,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

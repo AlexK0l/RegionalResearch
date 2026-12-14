@@ -330,7 +330,8 @@ async function openCompany(page, row, settings, timing=null) {
     try{return await openSabyIndividualCard(page,row,settings,{timing,
       emit:e=>console.info("[SABY_INDIVIDUAL_LOOKUP] "+JSON.stringify(e))});}
     catch(e){
-      if(e instanceof SabyIndividualReview)throw new SabyReview("Saby: "+e.code,{scope:e.scope,code:e.code});
+      if(e instanceof SabyIndividualReview)throw new SabyReview("Saby: "+e.code,
+        {scope:e.scope,code:e.code,scopedEmptyVerified:e.scopedEmptyVerified});
       throw e;
     }
   }

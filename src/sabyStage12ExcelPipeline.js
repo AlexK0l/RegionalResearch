@@ -112,7 +112,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const workbookPlan=(task,owner,observation,ticket)=>{
     const plan=buildSabyWorkbookFirstRecord({row:task.row,owner,observation,ticket,
       sections:task.sections,phoneOwners,
-      deferUnavailableFleet:deferDisabledFleet&&task.key==="full:"+task.inn});
+      deferUnavailableFleet:deferDisabledFleet&&task.key==="full:"+task.inn,
+      sameVisitAvailabilityReview:ownerEngine&&task.key==="full:"+task.inn&&
+        String(env.SABY_STAGE12_FLEET_AVAILABILITY_RETRY_ENABLED??"false").toLowerCase()==="true"});
     if(plan.fleetDeferred)emit("stage12_fleet_deferred",{inn:task.inn,
       reason:"explicitly_disabled_no_positive_evidence",retry_preserved:true});
     return plan;

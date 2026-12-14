@@ -192,3 +192,24 @@ test("independently verified name pair survives the durable reservation",async()
   assert.equal(matchSabyExportDocumentOwner("Сведения по контрагенту РФЗ, АО (ИНН "+inn+")",t.owner),false);
   assert.equal(matchSabyExportDocumentOwner("Сведения по контрагенту Бета, ООО (ИНН "+inn+")",t.owner),false);
 });
+
+test("disabled fleet plus a complete same-card unavailable read defers only an unchanged unresolved retry",async()=>{
+  const {makeSabyFleetAvailabilityProof,sabyFleetRetryAvailability}=await import("../src/sabyFleetAvailabilityRetry.js");
+  const a={...owner,verified_at:at},file_sha256="b".repeat(64);
+  const plan={fleetAvailabilityCandidate:true,fallback:{trucks:true},
+    record:{workbook_import:{file_sha256,file_source:"automated"}}};
+  const card={identity:a,source_url:url,collected_at:at,trucks:{status:"missing"},errors:["trucks: fleet_heading_missing"]};
+  const proof=makeSabyFleetAvailabilityProof({plan,owner:a,card});
+  assert.ok(proof);
+  const row={"ИНН":inn,"Организация":name,__evidence:{saby:{inn,kpp,source_url:url,collection:{financials:"collected"},
+    workbook_import:{file_sha256,file_source:"automated",retry_availability:proof}}}};
+  const state={attempted:new Set(["full:"+inn]),full_card_attempts:{["full:"+inn]:{contacts:true,financials:true,trucks:true}}};
+  assert.ok(sabyFleetRetryAvailability(row,state,{registryClear:true}));
+  assert.equal(sabyFleetRetryAvailability(row,state,{registryClear:false}),null);
+  assert.equal(sabyFleetRetryAvailability(row,{...state,attempted:[]},{registryClear:true}),null);
+  assert.equal(sabyFleetRetryAvailability({...row,"КПП":"770702001"},state,{registryClear:true}),null);
+  assert.equal(sabyFleetRetryAvailability(row,state,{registryClear:true,now:Date.parse(at)+73*3600000}),null);
+  assert.equal(makeSabyFleetAvailabilityProof({plan,owner:a,card:{...card,errors:["trucks: fleet_interaction_failed"]}}),null);
+  assert.equal(makeSabyFleetAvailabilityProof({plan,owner:a,card:{...card,vehicle_fleet_partial:{count:1}}}),null);
+  assert.equal(row.__evidence.saby.vehicle_fleet,undefined);
+});

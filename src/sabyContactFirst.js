@@ -12,7 +12,8 @@ import {readSabyStage12LocalReceipts} from "./sabyStage12ExportStore.js";
 import {sabyLocalReceiptDisposition,planSabyLocalReceiptImport} from "./sabyStage12LocalReplay.js";
 import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./sabyHistoricalNavigationStore.js";
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
-import {lookupSabyRegistryNavigation,saveSabyRegistryRow} from "./sabyCompanyRegistryRuntime.js";
+import {lookupSabyRegistryNavigation,saveSabyRegistryRow,lookupSabyRegistryFleetRetryClear} from "./sabyCompanyRegistryRuntime.js";
+import {sabyFleetRetryAvailability} from "./sabyFleetAvailabilityRetry.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
 import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending} from "./sabyBulkCatalogRuntime.js";
@@ -215,6 +216,13 @@ export async function runSabyContactFirst({
   const combineRetry=state.strategy===SABY_COMBINED_RETRY_STRATEGY;
   const optimized=state.strategy===SABY_FAST_STRATEGY||combineRetry;
   const pacing=createSabyAdaptiveDelay(settings.delayMs,env);
+  const availabilityRetry=ownerRebuild&&String(env.SABY_STAGE12_FLEET_AVAILABILITY_RETRY_ENABLED??"false").toLowerCase()==="true";
+  let fleetRetryClear=new Set();
+  const refreshFleetRetryClear=()=>{
+    if(!availabilityRetry)return;
+    try{fleetRetryClear=lookupSabyRegistryFleetRetryClear(env,planned);}
+    catch{fleetRetryClear=new Set();}
+  };
   const needs=(entry,phase)=>{
     if(ceased.has(entry))return {contacts:false,financials:false,trucks:false};
     const id=sabyInn(entry.row["ИНН"]);
@@ -225,10 +233,14 @@ export async function runSabyContactFirst({
         state.combined_detail_attempts[id]||{});
     if(ownerRebuild&&phase==="retry")sections=applySabyContactRetryProof(entry.row,sections,
       {...state,attempted},contactRetryProofs[id]);
+    if(availabilityRetry&&phase==="retry"&&sections.trucks&&
+      sabyFleetRetryAvailability(entry.row,{...state,attempted},{registryClear:fleetRetryClear.has(id)}))
+      sections={...sections,trucks:false};
     return allVehicleCategories&&sections.trucks?{...sections,allVehicleCategories:true}:sections;
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
+  refreshFleetRetryClear();
   const contactRetryProofs=Object.create(null);
   if(useExcel&&fullCard&&passState?.xlsx_pipeline_id===state.xlsx_pipeline_id){
     for(const entry of planned){
@@ -380,6 +392,11 @@ export async function runSabyContactFirst({
           retryPending:planned.filter(e=>any(needs(e,"retry"))&&!attempted.has("retry:"+sabyInn(e.row["ИНН"]))).length,
           retrySkippedScopedEmpty:Object.keys(scopedEmpty).length,
           xlsxContactRetryProofs:Object.keys(contactRetryProofs).length,
+          retryFleetAvailabilityDeferred:availabilityRetry?planned.filter(e=>{
+            const id=sabyInn(e.row["ИНН"]);
+            return !attempted.has("retry:"+id)&&gaps.get(e).trucks&&
+              Boolean(sabyFleetRetryAvailability(e.row,{...state,attempted},{registryClear:fleetRetryClear.has(id)}));
+          }).length:0,
           retryContactSectionsAvoided:ownerRebuild?planned.filter(e=>{
             const id=sabyInn(e.row["ИНН"]);
             return !attempted.has("retry:"+id)&&fullCardNeeds(gaps.get(e),"retry",fullCounts.get(id)).contacts&&
@@ -605,6 +622,7 @@ export async function runSabyContactFirst({
       // Reconcile fresh sources and competing phone claims using the
       // same accepted provenance path as the original offline replay.
       await replayRegistryBulk();
+      refreshFleetRetryClear();
       if(shouldAcquire){
         state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
         log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);

@@ -20,7 +20,8 @@ import {classifySabyIpOwner,isSabyExplicitIp} from "./sabyIpOwner.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
- constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;}
+ constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;
+   this.scopedEmptyVerified=scope==="company"&&code==="search_confirmed_empty";}
 }
 const fail=(code,scope)=>{throw new SabyIndividualReview(code,scope);};
 const list=p=>sabyCardRoute(p.url())==="list";
