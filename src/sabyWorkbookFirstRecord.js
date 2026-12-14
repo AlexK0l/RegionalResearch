@@ -7,7 +7,8 @@ import {sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {sabyInn,sabyNameMatches,sabyFinancialGaps,sabyStoredVehicleFleet,sabyStoredVehiclePartial,
   applySabyEnrichment,sabyStoredVehicleWorkbook} from "./sabyEnrichment.js";
 import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
-import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree,normalizeSabyWorkbookFleet} from "./sabyWorkbookInventory.js";
+import {buildSabyWorkbookFleet,sabyWorkbookCountsAgree,normalizeSabyWorkbookFleet,
+  suspectedSabyWorkbookCategoryCap} from "./sabyWorkbookInventory.js";
 import {projectSaby187Acceptance} from "./sabyExportAcceptance.js";
 import {verifiedSabyVehicleFleet,verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 import {parsePhoneEntries} from "./phoneExport.js";
@@ -95,6 +96,7 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
     workbook_import:{version:1,source:"SABY_XLSX",file_source:fileSource,file_sha256:observation.file_sha256,
       imported_at:importedAt,owner_verified_at:owner.verified_at,
       fleet_status:priorChanged?"prior_index_changed":result.reason,
+      ...(suspectedSabyWorkbookCategoryCap(fleet).length?{category_cap_review:suspectedSabyWorkbookCategoryCap(fleet)}:{}),
       ...(priorChanged?{candidate_fleet:fleet}:{}),
       revenue_candidate:observation.financials?.revenue_candidate??null,
       employee_range:observation.financials?.employee_range??null,
@@ -104,8 +106,8 @@ export function buildSabyWorkbookFirstRecord({row,owner,observation,ticket=null,
       ...(priorChanged?["trucks: prior_index_changed"]:[])]};
   const fin=sabyFinancialGaps(row);
   const repairFields={
-    phones:sections.contacts&&!hasPhone(row,record,phoneOwners),
-    emails:sections.contacts&&!(companyEmailCell(row)||emails.length),
+    phones:sections.contacts&&sections.freshContactFields?.phones!==false&&!hasPhone(row,record,phoneOwners),
+    emails:sections.contacts&&sections.freshContactFields?.emails!==false&&!(companyEmailCell(row)||emails.length),
     revenue:sections.financials&&fin.revenue&&financials?.revenue_rub==null,
     employees:sections.financials&&fin.employees&&financials?.employees==null
   };
@@ -174,6 +176,7 @@ export function mergeSabyWorkbookCardFallback({row,owner,plan,card}={}){
       emails:[...new Set([...base.contacts.emails,...(card.contacts.emails||[])].map(x=>String(x).trim().toLowerCase()).filter(x=>/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x)))],
       phone_details:card.contacts.phone_details||[]};
   }
+  if(mask.contacts&&card.contact_retry_proof)record.contact_retry_proof=structuredClone(card.contact_retry_proof);
   if(mask.financials){
     const a=validSabyFinancialEvidence(base.financials),b=validSabyFinancialEvidence(card.financials);
     const latest=[a,b].filter(x=>Number.isSafeInteger(x?.revenue_rub)).sort((x,y)=>y.revenue_year-x.revenue_year)[0];
@@ -194,6 +197,7 @@ export function mergeSabyWorkbookCardFallback({row,owner,plan,card}={}){
     if(candidate&&(whole||partial)&&sabyWorkbookCountsAgree(candidate,whole||partial)){
       record.workbook_fleet={...candidate,count_basis:"live_index_matched"};
       record.workbook_import.fleet_status="reported_rows_after_index_check";
+      delete record.workbook_import.category_cap_review;
       delete record.workbook_import.candidate_fleet;
     }
   }

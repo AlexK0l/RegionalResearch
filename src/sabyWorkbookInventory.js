@@ -97,6 +97,14 @@ export function buildSabyWorkbookFleet({observation,fileSource,importedAt,ownerV
     model_rows:groups.reduce((n,g)=>n+g.model_rows,0),year_rows:groups.reduce((n,g)=>n+g.year_rows,0),groups});
   return fleet?{fleet,reason:"reported_rows"}:unavailable("fleet_unusable");
 }
+// An exactly 2500-row category in an uncorroborated export is a
+// diagnostic suspicion, not an asserted provider limit or proof of loss.
+// Preserve the positive source rows and request independent count review.
+export function suspectedSabyWorkbookCategoryCap(fleet){
+  if(fleet?.status!=="reported"||fleet.count_basis==="live_index_matched"||!Array.isArray(fleet.groups))return [];
+  return fleet.groups.filter(g=>g?.count===2500&&Array.isArray(g.vehicles)&&g.vehicles.length===g.count)
+    .map(g=>g.category).filter(isSabyVehicleCategory);
+}
 // Explicit first-party source counts and only known model labels.
 // Unknown models are retained as individual rows in JSON and aggregated
 // in the visible workbook. No inferred zero truck or trailer count.

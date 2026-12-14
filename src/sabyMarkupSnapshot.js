@@ -34,7 +34,11 @@ function inspectSabyMarkupDOM(args,ownerScan,financeScan,fleetScan){
           const value=String(block.innerText||"");
           if(value.length<=8000){
             out.contactText=value.split(/Контакты связанных компаний/i,1)[0];
-            out.moreContacts=[...block.querySelectorAll('[data-qa="ContractorCard-Contacts__more"]')].some(visible);
+            // Preserve the visible state for the old collector, but a hidden
+            // disclosure control also prevents a no-more retry attestation.
+            const controls=[...block.querySelectorAll('[data-qa="ContractorCard-Contacts__more"]')];
+            out.moreContacts=controls.some(visible);
+            out.contactDisclosurePresent=controls.length>0;
           }
         }
       }
@@ -80,6 +84,9 @@ export async function readSabyMarkupSnapshot(page,{row,identity,originalUrl,sect
     const phoneDetails=extractSabyPhoneDetails(text),phones=phoneDetails.map(x=>x.phone);
     const emails=[...new Set((text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)||[])
       .map(x=>x.toLowerCase()))];
+    // A partial observation is useful only for the independent stable
+    // retry check. It never replaces the existing disclosure collector.
+    out.contactObservation={phones,emails,moreContacts:raw.contactDisclosurePresent!==false};
     // Completion means the requested CRM fields can be filled, not
     // that all entries behind "Еще N" were disclosed. Missing fields
     // always go through the existing collector and retry policy.

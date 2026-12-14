@@ -67,6 +67,7 @@ import {recoverSabyFleetHeading} from "./sabyFleetReadiness.js";
 import {createSabyCardReadiness} from "./sabyCardReadiness.js";
 import {collectSabyVehicleInventory,readSabyVehicleSummary} from "./sabyVehicleSummary.js";
 import {readSabyMarkupSnapshot} from "./sabyMarkupSnapshot.js";
+import {stableSabyContactMissing,makeSabyContactRetryProof} from "./sabySectionRetryEvidence.js";
 import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisclosure.js";
 
 // Typed review classification prevents a missing or ambiguous individual
@@ -2171,7 +2172,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       }));
       timing.markup_scans=(timing.markup_scans||0)+1;
       if(refreshed){
-        markup={...(markup||{}),contacts:refreshed.contacts,moreContacts:refreshed.moreContacts};
+        markup={...(markup||{}),contacts:refreshed.contacts,moreContacts:refreshed.moreContacts,
+          contactObservation:refreshed.contactObservation};
         timing.markup_scope_hits=1;
         if(refreshed.moreContacts)timing.markup_contacts_more=1;
       }
@@ -2184,7 +2186,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     if(missing()){
       const before=result.contacts;
       const began=performance.now();
-      let extra=null,attempts=0;
+      let extra=null,attempts=0,stableMissing=null;
       // Do not change the route or repeat an overlay disclosure. Wait
       // for at most two scoped reads of the ordinary own-contact widget.
       for(const ms of [350,500]){
@@ -2193,7 +2195,11 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         if(!sameCard())break;
         const next=await readSabyMarkupSnapshot(page,{row,identity,originalUrl:verifiedRoute,
           sections:{contacts:true,freshContactFields:needs},allVehicles:false}).catch(()=>null);
-        if(next?.contacts?.status==="collected"&&sameCard()){extra=next.contacts;break;}
+        if(next?.contacts?.status==="collected"&&sameCard()){extra=next.contacts;stableMissing=null;break;}
+        stableMissing=stableSabyContactMissing(markup?.contactObservation,next?.contactObservation,before,needs);
+        // The second independently scoped read agrees with the first;
+        // another identical polling cycle cannot supply a missing field.
+        if(stableMissing&&sameCard())break;
       }
       if(extra&&sameCard()){
         const phones=[...new Set([...(before?.phones||[]),...extra.phones])],
@@ -2201,6 +2207,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         result.contacts={status:"collected",phones,emails,
           phone_details:[...(before?.phone_details||[]),...(extra.phone_details||[])]};
       }
+      if(!extra&&stableMissing&&sameCard()&&!markup?.moreContacts)
+        result.retry_contact_fields=stableMissing;
       timing.contacts_ms=(timing.contacts_ms||0)+Math.round(performance.now()-began);
       console.info("[SABY_EXPORT_CONTACT_RECHECK] "+JSON.stringify({
         inn:identity.inn,attempts,found:!!extra,phones:result.contacts?.phones?.length||0,
@@ -2549,9 +2557,19 @@ export async function collectSabySectionsOnExportCard(page,row,settings,sections
     page.url()!==owner.source_url||typeof card.verifyOwner!=="function"||
     await card.verifyOwner()!==true||page.url()!==owner.source_url)
     throw new SabyReview("Saby: same visit proof unavailable",{scope:"company",code:"card_changed"});
-  return collectSabyCompanyAttempt(page,row,settings,{...sections,strictRepairOwner:owner},{
+  const record=await collectSabyCompanyAttempt(page,row,settings,{...sections,strictRepairOwner:owner},{
     identity:{...(card.openedIdentity||{}),inn,name:owner.name,kpp:owner.kpp,verified:true},verifiedRoute:owner.source_url
   });
+  if(record.retry_contact_fields){
+    // Reverify after all section interactions. Failure never removes
+    // positive facts already gathered, but cannot suppress a later retry.
+    if(page.url()===owner.source_url&&await card.verifyOwner().catch(()=>false)===true&&page.url()===owner.source_url){
+      const proof=makeSabyContactRetryProof(record,owner);
+      if(proof)record.contact_retry_proof=proof;
+    }
+    delete record.retry_contact_fields;
+  }
+  return record;
 }
 
 export async function collectSabyCompany(page, row, settings = sabyBrowserSettings()) {

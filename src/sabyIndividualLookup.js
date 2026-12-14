@@ -10,7 +10,7 @@ import {sabyCardRoute} from "./sabyCard.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
- verifySabyPublicNameFallback,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
+ verifySabyPublicNameFallback,safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
 import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
  expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
 import {submitSabyCompanySearch} from "./sabySearch.js";
@@ -275,6 +275,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      const alias=await verifySabyPublicNameFallback(p,inn,name,{
        reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
      },{selectedSearchTitle:card.title,maxHydrationPolls:1});
+     emit({stage:"registered_alias_outcome",...safeSabyAliasDiagnostic(alias)});
      if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
        const current=await readSabyIndividualOwner(p,inn);
        if(current&&JSON.stringify(current)===JSON.stringify(card)){

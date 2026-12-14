@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {stableSabyContactMissing,makeSabyContactRetryProof,sabyContactRetryProof,applySabyContactRetryProof}
+  from "../src/sabySectionRetryEvidence.js";
+import {sabyOfficialBulkOwner} from "../src/sabyOfficialBulkOwner.js";
+import {sabyBulkTargetKpp} from "../src/sabyCompanyRegistryBulkEvidence.js";
+import {planSabyRegistryBulkFields} from "../src/sabyCompanyRegistryBulk.js";
+import {sabyNativeParseCode,sabySafePreSaveCardFallback} from "../src/sabyStage12ExcelPipeline.js";
+import {suspectedSabyWorkbookCategoryCap} from "../src/sabyWorkbookInventory.js";
+const inn="7707083893",name="ООО Альфа",kpp="770701001",ogrn="1027700132195";
+const url="https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001";
+const at=new Date().toISOString();
+const owner={inn,name,kpp,verified:true,source_url:url};
+const snap={phones:["74951234567"],emails:[],moreContacts:false};
+const contacts={status:"collected",phones:snap.phones,emails:[]};
+test("partial contact proof requires two stable owned observations and no disclosure control",()=>{
+  const needs={phones:true,emails:true};
+  assert.deepEqual(stableSabyContactMissing(snap,snap,contacts,needs),{phones:false,emails:true});
+  for(const other of [{...snap,moreContacts:true},{...snap,moreContacts:undefined},{...snap,phones:[]},
+    {...snap,emails:["a@example.org"]},{...snap,phones:["74951234568"]}])
+    assert.equal(stableSabyContactMissing(snap,other,contacts,needs),null);
+  assert.equal(stableSabyContactMissing(snap,snap,{...contacts,status:"missing"},needs),null);
+  assert.equal(stableSabyContactMissing(snap,snap,{...contacts,emails:["a@example.org"]},needs),null);
+});
+test("retry proof reduces only scheduling, is sweep-bound and expires; data remains missing",()=>{
+  const row={"ИНН":inn,"Организация":name,"Телефон":snap.phones[0],
+    __evidence:{saby_navigation_hint:{inn,name,kpp,source_url:url,verified_at:at}}};
+  const state={attempted:["full:"+inn],full_card_attempts:{["full:"+inn]:{contacts:true,financials:true,trucks:true}}};
+  const proof=makeSabyContactRetryProof({identity:owner,source_url:url,collected_at:at,contacts,errors:[],
+    retry_contact_fields:{phones:false,emails:true}},owner);
+  assert.ok(proof);
+  const requested={contacts:true,financials:true,trucks:false};
+  const out=applySabyContactRetryProof(row,requested,state,proof);
+  assert.equal(out.contacts,false);assert.equal(out.financials,true);assert.equal(row["Электронная почта"],undefined);
+  assert.equal(applySabyContactRetryProof({...row,"Телефон":""},requested,state,proof).contacts,true);
+  assert.equal(sabyContactRetryProof(row,{...state,attempted:[]},proof),null);
+  assert.equal(sabyContactRetryProof({...row,"КПП":"770702001"},state,proof),null);
+  assert.equal(sabyContactRetryProof(row,state,proof,{now:Date.parse(at)+73*3600000}),null);
+  assert.equal(makeSabyContactRetryProof({identity:owner,source_url:url,collected_at:at,contacts,
+    errors:["contacts: unavailable"],retry_contact_fields:{phones:false,emails:true}},owner),null);
+});
+function officialRow(){
+  const year=new Date().getUTCFullYear()-1,date=year+"-12-31",day=(year+1)+"-01-03";
+  const p={inn,kpp,ogrn,organization_id:1,report_id:2,detail_id:3,year,knd:"0710099",correction_number:0,
+    published_date:day,search:{period:String(year),knd:"0710099",isCb:false,gainSum:100,
+      actualBfoDate:date,actualCorrectionDate:date,actualCorrectionNumber:0,bfoPeriodTypes:[12]},
+    report:{gainSum:100,actualBfoDate:date,actualCorrectionDate:date,actualCorrectionNumber:0},current2110:100};
+  const base="https://bo.nalog.gov.ru",source_url=base+"/organizations-card/1";
+  return {"ИНН":inn,"Организация":name,__evidence:{source_urls:[source_url],girbo_finance_backfill:{
+    source:"GIR_BO",inn,kpp,ogrn,source_url,report_id:2,detail_id:3,correction_number:0,published_date:day,
+    revenue_rub:100000,revenue_year:year,unit:"thousand_rubles",row_code:"2110",
+    verification:"matching_official_search_and_published_annual_report",
+    search_url:base+"/advanced-search/organizations/search?query="+inn+"&page=0&size=20",
+    report_json_url:base+"/nbo/organizations/1/bfo/",projection:p,
+    projection_sha256:createHash("sha256").update(JSON.stringify(p)).digest("hex"),verified_at:at}}};
+}
+test("official head anchor uses intact original report projection; never guesses a KPP",()=>{
+  const row=officialRow(),o=sabyOfficialBulkOwner(row);
+  assert.ok(o);assert.equal(o.kpp,kpp);assert.equal(o.ogrn,ogrn);
+  assert.equal(sabyBulkTargetKpp(row),kpp);assert.equal(row["КПП"],undefined);
+  const changed=structuredClone(row);changed.__evidence.girbo_finance_backfill.projection.current2110++;
+  assert.equal(sabyOfficialBulkOwner(changed),null);
+  assert.equal(sabyBulkTargetKpp(changed),null);
+  assert.equal(sabyOfficialBulkOwner({...row,"КПП":"770702001"}),null);
+  assert.equal(sabyOfficialBulkOwner({...row,"Организация":"Филиал Альфа"}),null);
+});
+test("official owner narrows the registry query and refuses a differently registered bulk row",()=>{
+  const row=officialRow(),policy={maxAgeDays:30,undatedHashes:new Set(),undatedUntil:null};
+  let queried;
+  const source={kind:"bulk",scope:"all",source_ref:"a".repeat(64),observed_at:at};
+  const registry={resolve:r=>{queried=r;return {status:"matched",inn,kpp,
+    observations:[{ogrn:"1234567890123",source}]};},observation:()=>{throw Error("must not read mismatched OGRN");}};
+  const out=planSabyRegistryBulkFields({registry,row,policy});
+  assert.equal(queried["КПП"],kpp);assert.equal(queried["ОГРН"],ogrn);
+  assert.equal(out.disposition,"no_fresh_source");
+  assert.equal(row["КПП"],undefined);
+});
+test("only fixed pre-reservation menu/layout errors can use the fallback; parser diagnostics redacted",()=>{
+  assert.equal(sabySafePreSaveCardFallback(Error("SABY_EXPORT_UI_MENU_WAIT_TIMEOUT")),true);
+  assert.equal(sabySafePreSaveCardFallback(Error("SABY_EXPORT_UI_STATE_UNVERIFIED")),true);
+  for(const e of ["SABY_EXPORT_OWNER_CHANGED","SABY_EXPORT_SERIAL_LATE_PREEXISTING_NOTIFICATION",
+    "SABY_EXPORT_SERIAL_ACTIVE_OR_UNCERTAIN","SABY_EXPORT_SERIAL_SUBMIT"])
+    assert.equal(sabySafePreSaveCardFallback(Error(e)),false);
+  assert.equal(sabyNativeParseCode(Error("SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME")),"SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME");
+  assert.equal(sabyNativeParseCode(Error("raw private page")),"REDACTED_FAILURE");
+});
+test("exact category plateau is a review signal, not proof of truncation",()=>{
+  const groups=[{category:"Грузовые",count:2500,vehicles:Array(2500).fill({})}];
+  assert.deepEqual(suspectedSabyWorkbookCategoryCap({status:"reported",count_basis:"not_checked",groups}),["Грузовые"]);
+  assert.deepEqual(suspectedSabyWorkbookCategoryCap({status:"reported",count_basis:"live_index_matched",groups}),[]);
+});

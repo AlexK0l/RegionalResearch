@@ -40,8 +40,8 @@ export function sabyLocalReceiptDisposition(row,ticket){
 export function remainingSabyLocalReceiptSections(row,sections){
   const finance=sabyFinancialGaps(row);
   return {...sections,
-    ...(sections.contacts?{freshContactFields:{phones:parsePhoneEntries(row["Телефон"]).length===0,
-      emails:!companyEmailCell(row)}}:{}),
+    ...(sections.contacts?{freshContactFields:{phones:sections.freshContactFields?.phones!==false&&parsePhoneEntries(row["Телефон"]).length===0,
+      emails:sections.freshContactFields?.emails!==false&&!companyEmailCell(row)}}:{}),
     ...(sections.financials?{freshFinancialFields:{revenue:finance.revenue,employees:finance.employees}}:{})};
 }
 

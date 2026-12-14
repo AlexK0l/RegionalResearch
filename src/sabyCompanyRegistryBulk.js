@@ -6,6 +6,7 @@ import {sabyRegistryRuntimeConfig} from "./sabyCompanyRegistryRuntime.js";
 import {openSabyCompanyRegistry} from "./sabyCompanyRegistry.js";
 import {normalizeSabyBulkRow} from "./sabyBulkCompanyWorkbook.js";
 import {sabyBulkTargetKpp,storedSabyBulkEvidence} from "./sabyCompanyRegistryBulkEvidence.js";
+import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {parsePhoneEntries,formatPhoneCell} from "./phoneExport.js";
 import {companyEmailCell,mergeCompanyEmail,parseEmailEntries} from "./emailContact.js";
@@ -45,17 +46,22 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
     // target KPP requires ordinary identity resolution first.
     const kpp=sabyBulkTargetKpp(row);
     if(kpp===null)return skip("target_kpp_unknown");
-    const r=registry.resolve(row);
+    const official=sabyOfficialBulkOwner(row,{now});
+    // A validated official head-owner anchor narrows the lookup without
+    // changing the research row or its actual legal identity.
+    const r=registry.resolve(official?{...row,"КПП":official.kpp,"ОГРН":official.ogrn}:row);
     if(r.status!=="matched")return skip(r.status==="review"?"owner_conflict":"no_source");
     if(r.kpp!==kpp)return skip("owner_conflict");
-    const selected=r.observations.filter(x=>sourceAllowed(x.source,policy,now));
+    const selected=r.observations.filter(x=>sourceAllowed(x.source,policy,now)&&
+      (!official||x.ogrn===official.ogrn));
     if(!selected.length)return skip("no_fresh_source");
     if(selected.length>16)return skip("history_conflict");
     const verified=[];
     for(const x of selected){
       const s=x.source,detail=registry.observation({sourceId:s.id,payloadHash:s.payload_hash});
       if(!detail||detail.inn!==r.inn||detail.kpp!==kpp||detail.route!==null||
-        detail.verified_at!==null||detail.revenue_year!==null)return skip("source_conflict");
+        detail.verified_at!==null||detail.revenue_year!==null||
+        official&&(detail.ogrn!==official.ogrn||String(detail.raw?.["Код филиала"]||"").trim()))return skip("source_conflict");
       const normalized=normalizeSabyBulkRow(detail.raw,{fleetFiltered:s.scope==="fleet_any"});
       if(JSON.stringify(normalized)!==JSON.stringify(detail))return skip("source_conflict");
       verified.push({...normalized,source:{id:s.id,payload_hash:s.payload_hash,workbook_sha256:s.source_ref,
@@ -75,6 +81,7 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
     if(!phones.length&&!emails.length&&employees===null)return skip("no_usable_fields");
     return {disposition:"apply",inn:r.inn,kpp,name:String(row["Организация"]).trim(),
       sources:verified.map(x=>x.source),phones,emails,employees,phone_claims:allPhones,
+      ...(official?{official_owner:official}:{}),
       blocked_phones:phoneMissing?allPhones.length-phones.length:0,
       undated_sources:verified.filter(x=>x.source.observed_at===null).length};
   }catch{return skip("source_unavailable");}
@@ -82,7 +89,8 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
 export function applySabyRegistryBulkPlan(row,plan){
   if(plan?.disposition!=="apply"||row.__evidence?.saby_registry_bulk||
     sabyInn(row["ИНН"])!==plan.inn||sabyBulkTargetKpp(row)!==plan.kpp||
-    String(row["Организация"]).trim()!==plan.name)return null;
+    String(row["Организация"]).trim()!==plan.name||
+    plan.official_owner&&JSON.stringify(sabyOfficialBulkOwner(row))!==JSON.stringify(plan.official_owner))return null;
   const phoneAdded=!parsePhoneEntries(row["Телефон"]).length&&plan.phones.length>0;
   const emailAdded=!companyEmailCell(row)&&plan.emails.length>0;
   const employeesAdded=sabyFinancialGaps(row).employees&&plan.employees!==null;
@@ -92,6 +100,7 @@ export function applySabyRegistryBulkPlan(row,plan){
   if(employeesAdded)row["Численность"]=plan.employees;
   row.__evidence={...row.__evidence,saby_registry_bulk:{
     version:1,source:"SABY_BULK",inn:plan.inn,kpp:plan.kpp,name:plan.name,sources:plan.sources,
+    ...(plan.official_owner?{official_owner:plan.official_owner}:{}),
     phone_claims:plan.phone_claims,added_phones:phoneAdded?plan.phones:[],
     added_emails:emailAdded?plan.emails:[],added_employees:employeesAdded?plan.employees:null,
     // Source observed_at remains null if the original file has no date.

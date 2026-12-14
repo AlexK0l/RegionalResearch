@@ -26,6 +26,13 @@ import {isMemoryPause,readMemoryHeadroom,memoryGuardSettings} from "./memoryAdmi
 import {freshSabyExportSourceRow,sameSabyExportVerifiedOwner} from "./sabyExportOwnerRecovery.js";
 import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 const any=s=>s.contacts||s.financials||s.trucks;
+export function sabyNativeParseCode(error){
+  const code=error?.message;
+  return typeof code==="string"&&/^SABY_EXPORT_[A-Z_]{1,90}$/.test(code)?code:"REDACTED_FAILURE";
+}
+export function sabySafePreSaveCardFallback(error){
+  return ["SABY_EXPORT_UI_STATE_UNVERIFIED","SABY_EXPORT_UI_MENU_WAIT_TIMEOUT"].includes(error?.message);
+}
 const need=(ok,c)=>{if(!ok)throw Error("SABY_STAGE12_XLSX_"+c);};
 function availableMemory(env){
   const sample=readMemoryHeadroom(),guard=memoryGuardSettings(env);
@@ -297,7 +304,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
           let observation,terminal;
           try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
-          catch{terminal=await store.rejectRecovered(descriptor,{reason:"parse_failed",file_sha256:createHash("sha256").update(d.bytes).digest("hex")});}
+          catch(error){
+            const parse_code=sabyNativeParseCode(error);
+            terminal=await store.rejectRecovered(descriptor,{reason:"parse_failed",parse_code,byte_count:d.bytes.length,
+              file_sha256:createHash("sha256").update(d.bytes).digest("hex")});
+            emit("stage12_export_rejected",{inn:t.owner.inn,parse_code,byte_count:d.bytes.length,recovery:true});
+          }
           if(observation)terminal=await store.persistRecovered(descriptor,observation);
           need(terminal,"RECOVERY_TERMINAL");
           emit("stage12_export_recovered",{inn:t.owner.inn,parsed:terminal.state==="parsed",new_save:false});
@@ -436,9 +448,22 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           // limitation, not an uncertain order. Only use the existing
           // verified reset/card path before any durable reservation.
           // All other owner/notification/transport errors still rotate.
-          if(error?.message==="SABY_EXPORT_UI_STATE_UNVERIFIED"&&
-            !active.size&&store?.canSave()&&ownerEngine){
-            emit("stage12_export_layout_card_fallback",{inn:task.inn,new_save:false});
+          if(sabySafePreSaveCardFallback(error)&&!active.size&&store?.canSave()&&ownerEngine){
+            emit("stage12_export_layout_card_fallback",{inn:task.inn,new_save:false,reason:error.message});
+            if(error.message==="SABY_EXPORT_UI_MENU_WAIT_TIMEOUT"&&typeof l.adapter.takeUnsubmittedCard==="function"){
+              // If the menu never mounted, the already verified card
+              // may still be quiet. Never click Save or dismiss an
+              // unknown notification. Otherwise use the existing reset.
+              let c=null;
+              try{c=await l.adapter.takeUnsubmittedCard(owner);}
+              catch(e){if(isMemoryPause(e)||signal?.aborted||isSabyBrowserSessionLost(e))throw e;}
+              if(c&&c.owner?.verified===true&&sameSabyExportVerifiedOwner(c.owner,owner)&&
+                l.page.url()===owner.source_url){
+                l.card=c;l.modalAttempted=false;
+                emit("stage12_pre_save_same_card",{inn:task.inn,new_save:false});
+                return {kind:"card",mask:task.sections};
+              }
+            }
             return {kind:"card",preError:error,mask:task.sections};
           }
           throw error;
@@ -490,9 +515,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           let observation;
           try{observation=parseSabyExportPilot(d.bytes,t.owner,t,x.prepared.evidence);}
           catch(e){
-            await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),reason:"parse_failed"});
+            const parse_code=sabyNativeParseCode(e);
+            await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),
+              reason:"parse_failed",parse_code,byte_count:d.bytes.length});
             const terminal=await store.queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
-            active.delete(t.id);emit("stage12_export_rejected",{inn:x.task.inn});return {terminal,record:null,plan:null};
+            active.delete(t.id);emit("stage12_export_rejected",{inn:x.task.inn,parse_code,byte_count:d.bytes.length});return {terminal,record:null,plan:null};
           }
           await store.persistObservation(ready,observation);
           const terminal=await store.queue.parsed(t.id,t.receipt_key,observation);
