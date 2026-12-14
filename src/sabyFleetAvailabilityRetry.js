@@ -15,7 +15,7 @@ export function makeSabyFleetAvailabilityProof({plan,owner,card}={}){
     card?.identity?.verified!==true||card.identity.inn!==owner.inn||card.identity.kpp!==owner.kpp||
     !sabyNameMatches(owner.name,card.identity.name)||safeSabyNavigationUrl(owner.source_url)!==owner.source_url||
     !compareSabyVerifiedFleetDetail(owner.source_url,card.source_url).ok||
-    !Number.isFinite(t)||t<Date.parse(owner.verified_at)||
+    !Number.isFinite(t)||!Number.isFinite(Date.parse(owner.verified_at))||t<Date.parse(owner.verified_at)||
     t-Date.parse(owner.verified_at)>10*60000||card.trucks?.status!=="missing"||
     positive(card)||!Array.isArray(card.errors)||
     !card.errors.includes("trucks: fleet_heading_missing")||
