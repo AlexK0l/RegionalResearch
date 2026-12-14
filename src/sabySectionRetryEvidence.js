@@ -47,7 +47,8 @@ export function sabyContactRetryProof(row,state,proof,{now=Date.now()}={}){
     safeSabyNavigationUrl(proof.source_url)!==proof.source_url||
     !Number.isFinite(at)||at>now||now-at>72*3600000||
     !fields||!keys.every(k=>typeof fields[k]==="boolean")||!keys.some(k=>fields[k])||
-    !state?.full_card_attempts?.["full:"+inn]?.contacts||!state.attempted?.includes("full:"+inn))return null;
+    state?.full_card_attempts?.["full:"+inn]?.contacts!==true||
+    !(state.attempted instanceof Set?state.attempted.has("full:"+inn):Array.isArray(state.attempted)&&state.attempted.includes("full:"+inn)))return null;
   const hint=storedSabyNavigationHint(row);
   if(!hint||h?.inn!==inn||h.kpp!==proof.kpp||!compareSabyVerifiedFleetDetail(proof.source_url,hint).ok||
     [row["КПП"],old?.inn===inn?old.kpp:null].some(k=>String(k||"").trim()&&String(k).trim()!==proof.kpp))return null;

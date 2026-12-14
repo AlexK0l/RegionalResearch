@@ -322,8 +322,10 @@ export async function findResultRows(page, inn, {
 
 async function openCompany(page, row, settings, timing=null) {
   // Native legal-entity lookup now has its own small sequential adapter.
-  // The card-only collector, IP path and explicit legacy opt-out remain.
-  if(settings.exportFirstResult===true&&settings.publicIdentityFallback===true&&sabyInn(row?.["ИНН"]).length===10){
+  // Native legal entities and exact full-name IPs share the observed
+  // direct catalog adapter; only legal entities can ever order Excel.
+  // The explicit legacy opt-out retains the reserve card collector.
+  if(settings.exportFirstResult===true&&settings.publicIdentityFallback===true&&sabyInn(row?.["ИНН"])){
     try{return await openSabyIndividualCard(page,row,settings,{timing,
       emit:e=>console.info("[SABY_INDIVIDUAL_LOOKUP] "+JSON.stringify(e))});}
     catch(e){

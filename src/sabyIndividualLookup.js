@@ -16,6 +16,8 @@ import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
 import {submitSabyCompanySearch} from "./sabySearch.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
 import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js";
+import {classifySabyIpOwner,isSabyExplicitIp} from "./sabyIpOwner.js";
+import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
  constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;}
@@ -39,11 +41,12 @@ function actionReason(e){
 function priorKpps(row,inn){
  return [row["КПП"],row.__evidence?.saby?.inn===inn?row.__evidence.saby.kpp:"",
    row.__evidence?.saby_navigation_hint?.inn===inn?row.__evidence.saby_navigation_hint.kpp:""]
-   .map(x=>String(x??"").trim()).filter(k=>/^\d{9}$/.test(k));
+   .map(x=>String(x??"").trim()).filter(Boolean);
 }
 export function classifySabyIndividualOwner({inn,name,kpps=[],card,branch=false}={}){
  if(!card||card.inn!==inn)return "card_render_timeout";
  if(branch||card.branch||branchRE.test(card.title))return "card_branch_scope_unverified";
+ if(inn?.length===12)return classifySabyIpOwner({inn,name,card,kpps});
  // A ceased label is a review only, not official liquidation proof.
  // Do not wait for missing KPP or order an irrelevant report from a
  // visibly inactive own card whose name and INN already agree.
@@ -77,7 +80,7 @@ async function waitOwner(p,inn,ms){
      await sleep(300);
      const b=await readSabyIndividualOwner(p,inn);
      if(b&&JSON.stringify(a)===JSON.stringify(b)){
-       if(b.kpp||b.branch||b.ceased)return b;
+       if(inn.length===12||b.kpp||b.branch||b.ceased)return b;
        last=b; // incomplete requisites can hydrate later
      }
    }
@@ -94,8 +97,10 @@ export function selectDirectInnRow(rows){
 }
 export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=null}={}){
  const inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim(),kpps=priorKpps(row,inn);
- if(inn.length!==10||!name)fail("search_no_unique_result");
- if(kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
+ if(!inn||!name)fail("search_no_unique_result");
+ if(inn.length===12&&!verifiedInnChecksum(inn))fail("card_ip_inn_unverified");
+ if(inn.length===10&&isSabyExplicitIp(name))fail("card_identity_type_conflict");
+ if(inn.length===12?kpps.length>0:kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
  const started=performance.now();let submitted=false,stage="catalog",silentRecovered=false;
  // Reuse the production transport observer, before navigation. Only
  // counts are recorded; no new API call or hidden provider state.
@@ -261,12 +266,14 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    emit({stage:"own_card",status:code,kpp_present:!!card.kpp,
      legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});
    if(settings.reuseCatalogHistory===true)rememberSabyCatalogOrigin(p,origin,card.route);
-   if(code==="verified")return {identity:{inn,name:card.title,kpp:card.kpp,verified:true},verifiedRoute:card.route};
+   if(code==="verified")return {identity:inn.length===12?
+     {inn,name,verified:true,verification:"scoped_ip_exact_full_name",private_title:card.title}:
+     {inn,name:card.title,kpp:card.kpp,verified:true},verifiedRoute:card.route};
    // Preserve the established independent registered full/short-name
    // proof for genuine aliases, once only after the actual card has
    // settled. A different name is never accepted just because INN matches.
    // Inactive or branch cards are reviews, not exportable leads.
-   if(code==="card_legal_name_unverified"&&!card.ceased&&!card.branch&&!selected.branch&&
+   if(inn.length===10&&code==="card_legal_name_unverified"&&!card.ceased&&!card.branch&&!selected.branch&&
       settings.publicIdentityFallback===true){
      stage="registered_alias";
      // The actual card title is the positively observed own title.

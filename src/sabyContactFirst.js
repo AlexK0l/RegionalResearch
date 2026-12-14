@@ -224,7 +224,7 @@ export async function runSabyContactFirst({
       sectionNeeds(gaps.get(entry),phase,optimized,combineRetry,
         state.combined_detail_attempts[id]||{});
     if(ownerRebuild&&phase==="retry")sections=applySabyContactRetryProof(entry.row,sections,
-      {...state,attempted:[...attempted]},contactRetryProofs[id]);
+      {...state,attempted},contactRetryProofs[id]);
     return allVehicleCategories&&sections.trucks?{...sections,allVehicleCategories:true}:sections;
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
@@ -383,7 +383,7 @@ export async function runSabyContactFirst({
           retryContactSectionsAvoided:ownerRebuild?planned.filter(e=>{
             const id=sabyInn(e.row["ИНН"]);
             return !attempted.has("retry:"+id)&&fullCardNeeds(gaps.get(e),"retry",fullCounts.get(id)).contacts&&
-              !applySabyContactRetryProof(e.row,{contacts:true},{...state,attempted:[...attempted]},contactRetryProofs[id]).contacts;
+              !applySabyContactRetryProof(e.row,{contacts:true},{...state,attempted},contactRetryProofs[id]).contacts;
           }).length:0}:{}),
         fleetCoverage:sabyFleetCoverage(result,all,gaps),
         phoneCoverage:contactPhoneCoverage(result)},
@@ -805,7 +805,7 @@ export async function runSabyContactFirst({
         }
         attempted.add(key);phaseDone++;visits++;
         if(ownerRebuild&&phase==="full"&&!error&&sections.contacts&&record?.contact_retry_proof){
-          const proof=sabyContactRetryProof(row,{...state,attempted:[...attempted]},record.contact_retry_proof);
+          const proof=sabyContactRetryProof(row,{...state,attempted},record.contact_retry_proof);
           if(proof){
             contactRetryProofs[inn]=structuredClone(proof);
             log("SABY_CONTACT_RETRY_EVIDENCE",{inn,phones:proof.fields.phones,emails:proof.fields.emails,

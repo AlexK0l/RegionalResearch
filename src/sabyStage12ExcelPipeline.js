@@ -449,6 +449,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           // verified reset/card path before any durable reservation.
           // All other owner/notification/transport errors still rotate.
           if(sabySafePreSaveCardFallback(error)&&!active.size&&store?.canSave()&&ownerEngine){
+            // Preserve only the exact already-known lane, never reuse
+            // an old company after a failed modal preparation.
             emit("stage12_export_layout_card_fallback",{inn:task.inn,new_save:false,reason:error.message});
             if(error.message==="SABY_EXPORT_UI_MENU_WAIT_TIMEOUT"&&typeof l.adapter.takeUnsubmittedCard==="function"){
               // If the menu never mounted, the already verified card

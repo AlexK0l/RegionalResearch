@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {sameSabyIpFullName,classifySabyIpOwner} from "../src/sabyIpOwner.js";
+import {openSabyStage12ExportStore} from "../src/sabyStage12ExportStore.js";
+import {SABY_EXPORT_REQUEST} from "../src/sabyExportPolicy.js";
 import {stableSabyContactMissing,makeSabyContactRetryProof,sabyContactRetryProof,applySabyContactRetryProof}
   from "../src/sabySectionRetryEvidence.js";
 import {sabyOfficialBulkOwner} from "../src/sabyOfficialBulkOwner.js";
@@ -89,4 +95,41 @@ test("exact category plateau is a review signal, not proof of truncation",()=>{
   const groups=[{category:"Грузовые",count:2500,vehicles:Array(2500).fill({})}];
   assert.deepEqual(suspectedSabyWorkbookCategoryCap({status:"reported",count_basis:"not_checked",groups}),["Грузовые"]);
   assert.deepEqual(suspectedSabyWorkbookCategoryCap({status:"reported",count_basis:"live_index_matched",groups}),[]);
+});
+
+test("IP requires exact scoped 12-digit identity and full name, never KPP hydration",()=>{
+  // Generate a valid test INN from the official checksum formula,
+  // not a real entrepreneur's name or tax record.
+  const base="6200000000",d=[...base].map(Number),a=d.reduce((s,n,i)=>s+n*[7,2,4,10,3,5,9,4,6,8][i],0)%11%10;
+  const b=[...d,a].reduce((s,n,i)=>s+n*[3,7,2,4,10,3,5,9,4,6,8][i],0)%11%10;
+  const inn=base+a+b,name="ИП Иванов Иван Иванович";
+  const card={inn,title:"Иванов Иван Иванович, ИП",kpp:null,pairReason:"no_scoped_inn_kpp"};
+  assert.equal(sameSabyIpFullName(name,card.title),true);
+  assert.equal(sameSabyIpFullName("ИП глава КФХ Иванов Иван Иванович",card.title),true);
+  assert.equal(sameSabyIpFullName("ИП Иванов И.И.",card.title),false);
+  assert.equal(sameSabyIpFullName("ИП Иванов",card.title),false);
+  assert.equal(sameSabyIpFullName("ИП Иванов Петр Иванович",card.title),false);
+  assert.equal(classifySabyIpOwner({inn,name,card}),"verified");
+  assert.equal(classifySabyIpOwner({inn,name,card:{...card,ceased:true}}),"company_ceased");
+  assert.equal(classifySabyIpOwner({inn,name,card:{...card,kpp:"620001001"}}),"card_kpp_conflict");
+  assert.equal(classifySabyIpOwner({inn,name,card:{...card,pairReason:"audit_inn_conflict"}}),"card_kpp_conflict");
+  assert.equal(classifySabyIpOwner({inn,name:"ИП Иванов И.И.",card}),"card_legal_name_unverified");
+});
+test("fsynced exact rejected file reaches terminal state after restart without re-downloading",async()=>{
+  const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),"rr-native-rejected-"))),sweepId=randomUUID();
+  let s;
+  try{
+    s=await openSabyStage12ExportStore({directory,account:"fixture",sweepId});
+    const t=await s.queue.reserve({...owner,verified_at:at},SABY_EXPORT_REQUEST);
+    const sub=await s.queue.submitted(t.id,"a".repeat(64)),ready=await s.queue.ready(sub.id,sub.receipt_key);
+    const rejection={reason:"parse_failed",parse_code:"SABY_EXPORT_FILE_SELECTION",file_sha256:"b".repeat(64),byte_count:1024};
+    await s.persistRejected(ready,rejection);
+    await s.persistRejected(ready,rejection);
+    await assert.rejects(()=>s.persistRejected(ready,{...rejection,file_sha256:"c".repeat(64)}),/REJECTED_CONFLICT/);
+    await s.close();s=null;
+    s=await openSabyStage12ExportStore({directory,account:"fixture",sweepId});
+    assert.equal(s.ticketFor(inn).state,"fallback");
+    assert.equal(s.ticketFor(inn).reason,"parse_failed");
+    assert.equal(s.canSave(),true);
+  }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });

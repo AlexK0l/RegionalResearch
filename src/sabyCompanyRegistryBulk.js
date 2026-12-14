@@ -5,7 +5,7 @@ import fs from "node:fs";
 import {sabyRegistryRuntimeConfig} from "./sabyCompanyRegistryRuntime.js";
 import {openSabyCompanyRegistry} from "./sabyCompanyRegistry.js";
 import {normalizeSabyBulkRow} from "./sabyBulkCompanyWorkbook.js";
-import {sabyBulkTargetKpp,storedSabyBulkEvidence} from "./sabyCompanyRegistryBulkEvidence.js";
+import {sabyBulkTargetKpp,sabyExistingBulkTargetKpp,storedSabyBulkEvidence} from "./sabyCompanyRegistryBulkEvidence.js";
 import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {parsePhoneEntries,formatPhoneCell} from "./phoneExport.js";
@@ -44,9 +44,12 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
     // Do not infer branch identity from an INN alone. A KPP verified in
     // an earlier card can be reused as identity evidence, but an unknown
     // target KPP requires ordinary identity resolution first.
-    const kpp=sabyBulkTargetKpp(row);
+    const existing=sabyExistingBulkTargetKpp(row);
+    // Do not tighten or replace a formerly accepted exact KPP path.
+    // The additional OGRN gate is needed only for a new official anchor.
+    const official=existing===null?sabyOfficialBulkOwner(row,{now}):null;
+    const kpp=existing??official?.kpp??null;
     if(kpp===null)return skip("target_kpp_unknown");
-    const official=sabyOfficialBulkOwner(row,{now});
     // A validated official head-owner anchor narrows the lookup without
     // changing the research row or its actual legal identity.
     const r=registry.resolve(official?{...row,"КПП":official.kpp,"ОГРН":official.ogrn}:row);
