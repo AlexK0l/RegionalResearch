@@ -7,6 +7,7 @@ import {openSabyCompanyRegistry} from "./sabyCompanyRegistry.js";
 import {normalizeSabyBulkRow} from "./sabyBulkCompanyWorkbook.js";
 import {sabyBulkTargetKpp,sabyExistingBulkTargetKpp,storedSabyBulkEvidence} from "./sabyCompanyRegistryBulkEvidence.js";
 import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
+import {sabyAnchoredHeadNames} from "./sabyOfficialHeadMatch.js";
 import {sabyInn,sabyFinancialGaps} from "./sabyEnrichment.js";
 import {parsePhoneEntries,formatPhoneCell} from "./phoneExport.js";
 import {companyEmailCell,mergeCompanyEmail,parseEmailEntries} from "./emailContact.js";
@@ -47,12 +48,17 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
     const existing=sabyExistingBulkTargetKpp(row);
     // Do not tighten or replace a formerly accepted exact KPP path.
     // The additional OGRN gate is needed only for a new official anchor.
-    const official=existing===null?sabyOfficialBulkOwner(row,{now}):null;
+    const anchor=sabyOfficialBulkOwner(row,{now});
+    let official=existing===null?anchor:null;
     const kpp=existing??official?.kpp??null;
     if(kpp===null)return skip("target_kpp_unknown");
     // A validated official head-owner anchor narrows the lookup without
     // changing the research row or its actual legal identity.
-    const r=registry.resolve(official?{...row,"КПП":official.kpp,"ОГРН":official.ogrn}:row);
+    let r=registry.resolve(official?{...row,"КПП":official.kpp,"ОГРН":official.ogrn}:row);
+    if(r.status==="review"&&anchor&&anchor.kpp===kpp&&typeof registry.resolveOfficialBulk==="function"){
+      const narrowed=registry.resolveOfficialBulk(row,{now});
+      if(narrowed.status==="matched"){r=narrowed;official=anchor;}
+    }
     if(r.status!=="matched")return skip(r.status==="review"?"owner_conflict":"no_source");
     if(r.kpp!==kpp)return skip("owner_conflict");
     const selected=r.observations.filter(x=>sourceAllowed(x.source,policy,now)&&
@@ -64,7 +70,8 @@ export function planSabyRegistryBulkFields({registry,row,phoneOwners=new Map(),p
       const s=x.source,detail=registry.observation({sourceId:s.id,payloadHash:s.payload_hash});
       if(!detail||detail.inn!==r.inn||detail.kpp!==kpp||detail.route!==null||
         detail.verified_at!==null||detail.revenue_year!==null||
-        official&&(detail.ogrn!==official.ogrn||String(detail.raw?.["Код филиала"]||"").trim()))return skip("source_conflict");
+        official&&(detail.ogrn!==official.ogrn||String(detail.raw?.["Код филиала"]||"").trim())||
+        r.official_head_only&&!sabyAnchoredHeadNames(row["Организация"],detail.name,official?.registered_names))return skip("source_conflict");
       const normalized=normalizeSabyBulkRow(detail.raw,{fleetFiltered:s.scope==="fleet_any"});
       if(JSON.stringify(normalized)!==JSON.stringify(detail))return skip("source_conflict");
       verified.push({...normalized,source:{id:s.id,payload_hash:s.payload_hash,workbook_sha256:s.source_ref,

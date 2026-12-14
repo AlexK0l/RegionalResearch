@@ -14,6 +14,8 @@ import {parsePhoneEntries} from "./phoneExport.js";
 import {normalizeEmail,companyEmailCell} from "./emailContact.js";
 import {normalizeSabyBulkRow,bulkContacts} from "./sabyBulkCompanyWorkbook.js";
 import {importRegionalBulkRows,regionalImportInfo} from "./sabyRegionalBulkImport.js";
+import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
+import {sabyAnchoredHeadNames} from "./sabyOfficialHeadMatch.js";
 
 const need=(ok,c)=>{if(!ok)throw Error("SABY_REGISTRY_"+c);};
 const label=x=>String(x??"").trim(),unique=x=>[...new Set(x)];
@@ -283,6 +285,36 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
         // Full observation provenance, not a merged "latest fact".
         observations:candidates};
     };
+    // A separate general-field route, never exposed by resolve() or its
+    // navigation/fleet callers. Re-derive the official proof from the
+    // actual row and preserve all competing global phone claims.
+    const resolveOfficialBulk=(row,{now=Date.now()}={})=>{
+      const anchor=sabyOfficialBulkOwner(row,{now});
+      if(!anchor)return {status:"review",reason:"official_anchor_missing"};
+      const {inn,kpp,ogrn}=anchor,name=label(row["Организация"]);
+      const records=lookup.all(inn,account);
+      if(!records.length)return {status:"missing"};
+      if(records.length>500)return {status:"review",reason:"history_limit"};
+      const all=records.map(x=>({...JSON.parse(x.body),source:{id:x.id,payload_hash:x.payload_hash,kind:x.kind,
+        scope:x.scope,region:x.region,source_ref:x.source_ref,observed_at:x.observed_at}}));
+      const scoped=all.filter(x=>x.kpp===kpp);
+      if(scoped.some(x=>x.ogrn&&x.ogrn!==ogrn))return {status:"review",reason:"ogrn_conflict"};
+      const candidates=scoped.filter(x=>x.source.kind==="bulk"&&x.ogrn===ogrn);
+      if(!candidates.length)return {status:"missing"};
+      if(candidates.some(x=>!sabyAnchoredHeadNames(name,x.name,anchor.registered_names)))
+        return {status:"review",reason:"official_name_conflict"};
+      // Do not ignore a competing native owner for the exact KPP.
+      if(scoped.some(x=>x.source.kind!=="bulk"&&
+        !sabyAnchoredHeadNames(name,x.name,anchor.registered_names)&&!sameRegisteredName(name,x.name)))
+        return {status:"review",reason:"native_owner_conflict"};
+      const allPhones=unique(candidates.flatMap(x=>x.phones));
+      const phones=allPhones.filter(p=>{
+        const owners=phoneOwners.all(p,account);return owners.length===1&&owners[0].inn===inn;
+      });
+      return {status:"matched",inn,kpp,phones,
+        employees:unique(scoped.map(x=>x.employees).filter(nonnegative)),
+        observations:candidates,official_head_only:true};
+    };
     function summary(){
       return {sources:db.prepare("SELECT count(*) n FROM sources WHERE account=?").get(account).n,
         observations:db.prepare("SELECT count(*) n FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.account=?").get(account).n,
@@ -297,7 +329,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       importRegionalBulkRows:input=>importRegionalBulkRows({...input,db,account,filename,readOnly,
         normalizeRow:normalizeSabyBulkRow,validateRow,contacts:bulkContacts,validInn:verifiedInnChecksum}),
       regionalImportInfo:id=>regionalImportInfo(db,account,id),
-      resolve,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
+      resolve,resolveOfficialBulk,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

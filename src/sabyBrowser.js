@@ -8,6 +8,7 @@ import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.
 import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {readSabyExportAtomicSnapshot,readSabyExportAtomicBundle} from "./sabyExportAtomicSnapshot.js";
+import {verifiedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -1122,7 +1123,9 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
       const pair=recoverSabyDetailRequisitePair(scoped.text,inn);
       if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:scoped.title,pair}))
         return lost("registered_alias_recheck_failed");
-      return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString()};
+      const alias=verifiedSabyNativeNames(identity,scoped.title);
+      return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString(),
+        ...(alias?{registered_alias:alias}:{})};
     }
     const text=await root.innerText({timeout:3000});
     if(text.length>135000)return lost("content_bound_exceeded");

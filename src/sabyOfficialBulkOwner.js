@@ -5,6 +5,9 @@
 import {createHash} from "node:crypto";
 import {normalizedOgrn,identityOgrns} from "./legalIdentity.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
+import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
+import {sameSabyExplicitLegalForm} from "./sabyOfficialHeadMatch.js";
+import {mergedNumberedLegalNameConflict} from "./legalIdentity.js";
 const date=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x));
 const id=x=>Number.isSafeInteger(x)&&x>0;
 const branch=/(?:филиал|представительств|обособленн|подразделени|группа компаний)/iu;
@@ -12,7 +15,8 @@ export function sabyOfficialBulkOwner(row,{now=Date.now()}={}){
   const inn=String(row?.["ИНН"]||"").trim(),name=String(row?.["Организация"]||"").trim();
   const e=row?.__evidence||{},v=e.girbo_finance_backfill,p=v?.projection;
   if(!/^\d{10}$/.test(inn)||!verifiedInnChecksum(inn)||!name||branch.test(name)||/[\/;]/u.test(name)||
-    e.legal_identity_conflicts?.length||e.identity_verification?.inn&&e.identity_verification.inn!==inn||
+    e.legal_identity_conflicts?.length||mergedNumberedLegalNameConflict(row)||
+    e.identity_verification?.inn&&e.identity_verification.inn!==inn||
     v?.source!=="GIR_BO"||v.verification!=="matching_official_search_and_published_annual_report"||
     v.inn!==inn||!/^\d{4}01\d{3}$/.test(v.kpp||"")||!/^\d{13}$/.test(v.ogrn||"")||
     normalizedOgrn(v.ogrn)!==v.ogrn||identityOgrns(row).some(x=>x!==v.ogrn)||
@@ -42,5 +46,12 @@ export function sabyOfficialBulkOwner(row,{now=Date.now()}={}){
     !Array.isArray(e.source_urls)||!e.source_urls.includes(card)||
     [row["КПП"],e.saby?.inn===inn?e.saby.kpp:null,e.saby_navigation_hint?.inn===inn?e.saby_navigation_hint.kpp:null]
       .some(x=>String(x||"").trim()&&String(x).trim()!==v.kpp))return null;
-  return {inn,kpp:v.kpp,ogrn:v.ogrn,projection_sha256:v.projection_sha256};
+  const names=p.registered_names;
+  if(names!==undefined&&(!names||typeof names.full_name!=="string"||typeof names.short_name!=="string"||
+    !names.full_name.trim()||!names.short_name.trim()||names.full_name.length>1000||names.short_name.length>1000||
+    branch.test(names.full_name)||branch.test(names.short_name)||
+    !sameSabyExplicitLegalForm(names.full_name,names.short_name)||
+    ![names.full_name,names.short_name].some(n=>sameRegisteredName(name,n))))return null;
+  return {inn,kpp:v.kpp,ogrn:v.ogrn,projection_sha256:v.projection_sha256,
+    ...(names?{registered_names:{full_name:names.full_name,short_name:names.short_name}}:{})};
 }

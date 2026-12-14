@@ -4,13 +4,18 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
 import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
+import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
 const changed=()=>Error("SABY_EXPORT_OWNER_CHANGED");
 
 export function sameSabyExportVerifiedOwner(a,b){
   return Boolean(a?.verified===true&&b?.verified===true&&
     /^\d{10}$/.test(a.inn||"")&&a.inn===b.inn&&/^\d{9}$/.test(a.kpp||"")&&a.kpp===b.kpp&&
     safeSabyNavigationUrl(a.source_url)===a.source_url&&a.source_url===b.source_url&&
-    sabyNameMatches(a.name,b.name)&&Number.isFinite(Date.parse(b.verified_at)));
+    sabyNameMatches(a.name,b.name)&&Number.isFinite(Date.parse(b.verified_at))&&
+    (!a.registered_alias||Boolean(normalizedSabyNativeNames(a)))&&
+    (!b.registered_alias||Boolean(normalizedSabyNativeNames(b)))&&
+    (!a.registered_alias||!b.registered_alias||
+      JSON.stringify(normalizedSabyNativeNames(a))===JSON.stringify(normalizedSabyNativeNames(b))));
 }
 // Use the plan's exact name string for the stored-navigation-hint
 // contract, AFTER matching it against the positively verified card.

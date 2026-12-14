@@ -133,3 +133,62 @@ test("fsynced exact rejected file reaches terminal state after restart without r
     assert.equal(s.canSave(),true);
   }finally{await s?.close();await fs.rm(directory,{recursive:true,force:true});}
 });
+
+test("head owner name abbreviation remains scoped to an exact independent registration triplet",async()=>{
+  const {sabyAnchoredHeadNames}=await import("../src/sabyOfficialHeadMatch.js");
+  for(const [a,b] of [
+    ["ООО МеталлПромАльянс","ООО МПА"],
+    ["ООО Рязанский фанерный завод","ООО РФЗ"],
+    ["ООО Торговый дом Эталон","ООО ТД Эталон"],
+    ["АО Ряжский авторемонтный завод","Ряжский АРЗ, АО"],
+    ["ООО Пром Регион Экология","ООО ПРОМРЕГИОНЭКОЛОГИЯ"]
+  ])assert.equal(sabyAnchoredHeadNames(a,b),true,a);
+  for(const [a,b] of [["ООО Альфа","ООО Бета"],["ООО Завод","АО Завод"],
+    ["ООО Завод 1","ООО Завод 2"],["ООО Завод","ООО Завод, филиал"],
+    ["ООО Завод","ООО Завод / Бета"]])
+    assert.equal(sabyAnchoredHeadNames(a,b),false,a+" / "+b);
+});
+test("official bulk resolution recovers abbreviation without granting navigation or fleet",async()=>{
+  const {openSabyCompanyRegistry,sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
+  const {SABY_BULK_COLUMNS,normalizeSabyBulkRow}=await import("../src/sabyBulkCompanyWorkbook.js");
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"rr-head-owner-"));
+  const registry=openSabyCompanyRegistry({filename:path.join(dir,"registry.sqlite"),account:sabyRegistryAccount("fixture")});
+  try{
+    const row=officialRow();
+    row["Организация"]="ООО Рязанский фанерный завод";
+    const raw=Object.fromEntries(SABY_BULK_COLUMNS.map(k=>[k,""]));
+    Object.assign(raw,{"Название":"ООО РФЗ","ИНН":inn,"КПП":kpp,"ОГРН":ogrn,
+      "Количество сотрудников":17,"Телефоны":"74951234567","email":"a@example.org"});
+    const record=normalizeSabyBulkRow(raw);
+    const digest="a".repeat(64);
+    registry.importSource({kind:"bulk",scope:"all",sourceRef:digest,digest,observedAt:at,rows:[record]});
+    assert.equal(registry.resolve(row).status,"review");
+    assert.equal(registry.resolve(row,{navigationOnly:true}).status,"review");
+    assert.equal(registry.resolveOfficialBulk(row).status,"matched");
+    const policy={maxAgeDays:30,undatedHashes:new Set([digest]),undatedUntil:Date.parse(at)+86400000};
+    const p=planSabyRegistryBulkFields({registry,row,policy});
+    assert.equal(p.disposition,"apply");assert.equal(p.employees,17);
+    assert.deepEqual(p.phones,["74951234567"]);
+    assert.equal(p.official_owner.ogrn,ogrn);
+    assert.equal(row["КПП"],undefined);
+    assert.equal(registry.resolveOfficialBulk({...row,"Организация":"ООО Другая"}).status,"review");
+    assert.equal(registry.resolveOfficialBulk({...row,"КПП":"770702001"}).status,"review");
+  }finally{registry.close();await fs.rm(dir,{recursive:true,force:true});}
+});
+test("independently verified name pair survives the durable reservation",async()=>{
+  const {createSabyExportQueue}=await import("../src/sabyExportQueue.js");
+  const {verifiedSabyNativeNames}=await import("../src/sabyNativeRegisteredNames.js");
+  const {matchSabyExportDocumentOwner}=await import("../src/sabyExportSerialAdapter.js");
+  const full="ООО Рязанский фанерный завод",short="РФЗ, ООО";
+  const alias=verifiedSabyNativeNames({...owner,name:full,registered_name:full,public_title:short,
+    verification:"registered_independent_private_requisites"},short);
+  assert.ok(alias);
+  const a={...owner,name:full,verified_at:at,registered_alias:alias};
+  const q=createSabyExportQueue({persist:async()=>{}});
+  const t=await q.reserve(a,SABY_EXPORT_REQUEST);
+  const restored=createSabyExportQueue({persist:async()=>{},snapshot:q.snapshot()});
+  assert.deepEqual(restored.snapshot().items[0].owner.registered_alias,alias);
+  assert.equal(matchSabyExportDocumentOwner("Сведения по контрагенту РФЗ, ООО (ИНН "+inn+")",t.owner),true);
+  assert.equal(matchSabyExportDocumentOwner("Сведения по контрагенту РФЗ, АО (ИНН "+inn+")",t.owner),false);
+  assert.equal(matchSabyExportDocumentOwner("Сведения по контрагенту Бета, ООО (ИНН "+inn+")",t.owner),false);
+});

@@ -8,6 +8,7 @@ import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {validateSabyDurableReceiptProof} from "./sabySerialReceiptProof.js";
 import {validateRyazanLegacyProof} from "./sabyLegacyReceiptRecovery.js";
+import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
 
 import {SABY_EXPORT_REQUEST,matchesSabyExportRequest,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
 
@@ -26,7 +27,9 @@ function ownerOf(raw){
   const source_url=safeSabyNavigationUrl(raw?.source_url);
   need(inn&&inn.length===10&&name.length>0&&name.length<=300&&
     /^\d{9}$/.test(kpp)&&source_url&&date(raw.verified_at),"OWNER");
-  return {inn,name,kpp,source_url,verified_at:raw.verified_at};
+  const alias=raw.registered_alias===undefined?null:normalizedSabyNativeNames({name,registered_alias:raw.registered_alias});
+  need(raw.registered_alias===undefined||alias,"REGISTERED_ALIAS");
+  return {inn,name,kpp,source_url,verified_at:raw.verified_at,...(alias?{registered_alias:alias}:{})};
 }
 function itemOf(raw){
   need(uuid(raw?.id)&&states.has(raw.state)&&date(raw.created_at)&&date(raw.updated_at),"ITEM");
