@@ -37,10 +37,13 @@ export function sabyWholeRegionFreshSource(source){
   // Do not turn a completed or interrupted Saby sweep into a fresh
   // benchmark by deleting the cursor or its old facts. A full-research
   // checkpoint whose Saby stage never began is sufficient.
-  return source?.source_mode==="full"&&["saby","completed"].includes(source.phase)&&
+  return source&&String(source.source_mode||"full")==="full"&&["saby","completed"].includes(source.phase)&&
+    (source.phase!=="completed"||source.saby_stats?.enabled!==true)&&
     source.saby_pass_state==null&&source.saby_whole_region_run==null&&
     empty(source.saby_attempted_inns)&&counter(source.saby_stats?.totalAttempts)&&
     counter(source.saby_stats?.processed)&&counter(source.saby_stats?.verified)&&
+    counter(source.saby_stats?.review)&&counter(source.saby_stats?.phonesAdded)&&
+    counter(source.saby_stats?.transportsAdded)&&counter(source.saby_stats?.xlsxMetrics?.sessions)&&
     counter(source.saby_stats?.xlsxMetrics?.acknowledged)&&
     counter(source.saby_stats?.xlsxMetrics?.parsed)&&
     source.saby_stats?.fullSweepCompleted!==true&&
@@ -72,8 +75,7 @@ export function sabyWholeRegionOwnerScope(env,source,sourceJobId,{memoryResume=f
     // A crash before creating the first cursor is also resumable.
     if(s!=null)need(validSabyPassCursor(s)&&s.strategy===SABY_FULL_CARD_STRATEGY&&
       s.fleet_scope===SABY_ALL_FLEETS_SCOPE&&s.fleet_categories===SABY_ALL_VEHICLE_CATEGORIES&&
-      uuid(s.xlsx_pipeline_id)&&[0,1,2].includes(s.phase_index)&&
-      (s.phase_index!==2||memoryResume),"CURSOR");
+      uuid(s.xlsx_pipeline_id)&&[0,1,2].includes(s.phase_index),"CURSOR");
     marker=structuredClone(prior);
   }else{
     need(!memoryResume&&sabyWholeRegionFreshSource(source),"NOT_FRESH");

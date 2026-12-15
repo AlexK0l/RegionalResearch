@@ -26,8 +26,7 @@ try{
     if(candidates[1]?.updated_at===meta.updated_at){rows.push({...summary,eligible_source:false,reason:"LATEST_TIE"});continue;}
     if(meta.bytes>64*1024*1024){rows.push({...summary,eligible_source:false,reason:"PAYLOAD_TOO_LARGE"});continue;}
     const raw=load.get(meta.id).payload,p=JSON.parse(raw);
-    const checked=validateSabyOnlySource(p,{contactFirst:true,env:{...process.env,
-      SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true"}});
+    const checked=validateSabyOnlySource(p,{contactFirst:true,env:process.env});
     if(!checked.ok){rows.push({...summary,eligible_source:false,reason:checked.code});continue;}
     const source=checked.checkpoint,b=sabyWholeRegionBaseline(source.final_result);
     const fresh=sabyWholeRegionFreshSource(source);

@@ -87,7 +87,7 @@ test("whole-region owner scope is pinned, unlimited, and follows a paused child 
   assert.equal(resumed.env.SABY_STAGE12_LOOKUP_OVERLAP,"owner");
   assert.throws(()=>sabyWholeRegionOwnerScope({...cfg,SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID:""},child,"child"),/PIN_CHANGED/);
   assert.throws(()=>sabyWholeRegionOwnerScope(cfg,{...child,phase:"completed"},"child"),/ALREADY_FINISHED/);
-  assert.throws(()=>sabyWholeRegionOwnerScope(cfg,{...child,saby_pass_state:{...child.saby_pass_state,phase_index:2}},"child"),/CURSOR/);
+  assert.equal(sabyWholeRegionOwnerScope(cfg,{...child,saby_pass_state:{...child.saby_pass_state,phase_index:2}},"child").env.SABY_STAGE12_LOOKUP_OVERLAP,"owner");
   assert.equal(sabyWholeRegionOwnerScope(cfg,{...child,saby_pass_state:{...child.saby_pass_state,phase_index:2}},"child",{memoryResume:true}).env.SABY_STAGE12_LOOKUP_OVERLAP,"owner");
 });
 test("retry metrics distinguish actual omitted visit from a section avoided within a visit",async()=>{

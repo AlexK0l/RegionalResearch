@@ -76,8 +76,14 @@ export function validateSabyOnlySource(value, {pipelineVersion=PIPELINE_VERSION,
        .every(key=>Array.isArray(result[key])))
     return {ok:false,code:"SABY_SNAPSHOT_INCOMPLETE"};
 
-  const raw=checkpoint.saby_pass_state;
-  const ongoing=validSabyPassCursor(raw)&&(memoryResume||!sabyPassFinished(raw))?raw:null;
+  const raw=checkpoint.saby_pass_state,whole=checkpoint.saby_whole_region_run;
+  const wholePinned=whole?.version==="owner_full_region_v1"&&
+    typeof whole.root_source_id==="string"&&whole.root_source_id===String(env.SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID||"").trim();
+  if(wholePinned&&checkpoint.phase==="completed")
+    return {ok:false,code:"SABY_WHOLE_REGION_ALREADY_FINISHED"};
+  const finalizingWhole=wholePinned&&checkpoint.phase==="saby"&&validSabyPassCursor(raw)&&
+    raw.strategy==="full_card_v3"&&raw.phase_index===2;
+  const ongoing=validSabyPassCursor(raw)&&(memoryResume||finalizingWhole||!sabyPassFinished(raw))?raw:null;
   const plan=sabyEligibleRows(result,{
     includeFinanceGaps:contactFirst||raw?.version===1,
     includeAll:contactFirst,
@@ -106,7 +112,7 @@ export function validateSabyOnlySource(value, {pipelineVersion=PIPELINE_VERSION,
     checkpoint.saby_completed_inns=completed;
     checkpoint.saby_deferred_inns=pending;
   }
-  if(checkpoint.saby_deferred_inns.length===0)
+  if(checkpoint.saby_deferred_inns.length===0&&!finalizingWhole)
     return {ok:false,code:"NO_SABY_PENDING"};
   return {
     ok:true,checkpoint,pending:checkpoint.saby_deferred_inns.length,
@@ -224,7 +230,7 @@ export async function runSabyOnlyContinuation({
   // resurrect the already exhausted parent sweep.
   const repairedPass=contactFirst?repairSabyRyazanInterruptedCursor(source,sourceJobId):null;
   const savedPass=repairedPass||source.saby_pass_state;
-  const contactPassState=validSabyPassCursor(savedPass)&&(memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
+  const contactPassState=validSabyPassCursor(savedPass)&&(wholeRegion||memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
   if(repairedPass)console.info("[SABY_CLOSED_BROWSER_CURSOR_REPAIRED] "+JSON.stringify(repairedPass.closed_browser_repair));
   const startedAt=Date.now();
   const rootJobId=wholeRegion?.marker.root_source_id||String(source.saby_continuation_root_job_id||sourceJobId);
