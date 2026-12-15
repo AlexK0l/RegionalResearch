@@ -15,6 +15,7 @@ import pwd
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -281,6 +282,29 @@ def selected_digest():
         need(digest==SELECTED['checkpoint_sha256'],'BENCHMARK_PAYLOAD_CHANGED')
         return digest
 
+def run_candidate_selector(node,stage,user):
+    # Direct child under the service UID, with its own process group.
+    # A timeout must not leave the old sudo/Node child alive.
+    args=[str(node),'--expose-gc','--max-old-space-size=384','--env-file='+str(ENV),
+          str(stage/'scripts/saby-whole-region-candidates-fast.mjs')]
+    child_env={'PATH':'/usr/bin:/bin','HOME':user.pw_dir,'USER':user.pw_name,
+               'LOGNAME':user.pw_name,'LANG':'C.UTF-8'}
+    started=time.monotonic()
+    with subprocess.Popen(args,cwd=APP,stdout=subprocess.PIPE,text=True,
+        user=user.pw_uid,group=user.pw_gid,extra_groups=os.getgrouplist(user.pw_name,user.pw_gid),
+        env=child_env,start_new_session=True) as child:
+        try:
+            out,_=child.communicate(timeout=180)
+        except BaseException:
+            try: os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+            child.communicate()
+            log('CANDIDATE_SELECTOR_ABORTED',round(time.monotonic()-started,1))
+            raise
+        need(child.returncode==0,'CANDIDATE_SELECTOR_EXIT '+str(child.returncode))
+    log('CANDIDATE_SELECTOR_FINISHED_SECONDS',round(time.monotonic()-started,1))
+    return out.strip()
+
 def choose_source(node):
     # The source enumeration is isolated from deployed code, but reads
     # the exact live checkpoint database under query_only. No service
@@ -288,18 +312,22 @@ def choose_source(node):
     with tempfile.TemporaryDirectory(prefix='rr-whole-region-',dir='/var/tmp') as tmp:
         stage=Path(tmp);u=pwd.getpwnam('regionalresearch')
         os.chown(stage,u.pw_uid,u.pw_gid)
-        with subprocess.Popen(USER+['git','archive',NEW,'src','scripts/saby-whole-region-candidates.mjs','package.json'],
+        with subprocess.Popen(USER+['git','archive',NEW,'src','package.json'],
              cwd=APP,stdout=subprocess.PIPE) as archive:
             try:
                 subprocess.run(USER+['tar','-xf','-','-C',str(stage)],stdin=archive.stdout,check=True,timeout=60)
             finally: archive.stdout.close()
             need(archive.wait(timeout=60)==0,'CANDIDATE_ARCHIVE')
         cmd(USER+['ln','-s',APP/'node_modules',stage/'node_modules'])
-        cmd([node,'--check',stage/'scripts/saby-whole-region-candidates.mjs'])
-        out=cmd(USER+[node,'--max-old-space-size=384','--env-file='+str(ENV),
-            stage/'scripts/saby-whole-region-candidates.mjs'],capture=True,timeout=300)
+        cmd(USER+['mkdir','-p',stage/'scripts'])
+        script=stage/'scripts/saby-whole-region-candidates-fast.mjs'
+        shutil.copyfile(Path(__file__).with_name(script.name),script)
+        os.chown(script,u.pw_uid,u.pw_gid);os.chmod(script,0o400)
+        cmd(USER+[node,'--check',script],timeout=15)
+        out=run_candidate_selector(node,stage,u)
         data=json.loads(out)
     need(data.get('version')==1 and data.get('read_only') is True and data.get('provider_requests')==0,'CANDIDATE_FORMAT')
+    log('CANDIDATE_SCAN_COUNTS',json.dumps(data['scan'],ensure_ascii=False))
     for candidate in data['candidates']:log('REGION_CANDIDATE',json.dumps(candidate,ensure_ascii=False))
     wanted=os.environ.get('RR_BENCHMARK_REGION','').strip()
     if wanted:
