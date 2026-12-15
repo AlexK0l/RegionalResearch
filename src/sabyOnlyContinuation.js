@@ -20,6 +20,7 @@ import {sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
 import {contactPhoneCoverage} from "./publicContactEnrichment.js";
 import {sabyPassFinished} from "./sabyPassCursor.js";
 import {repairSabyRyazanInterruptedCursor} from "./sabyRyazanInterruptedCursor.js";
+import {sabyWholeRegionOwnerScope,sabyWholeRegionBaseline} from "./sabyWholeRegionOwner.js";
 
 // Older completed regional studies may predate Stage12 entirely. Derive a
 // bounded Saby work plan strictly from their existing, finalized commercial
@@ -75,8 +76,14 @@ export function validateSabyOnlySource(value, {pipelineVersion=PIPELINE_VERSION,
        .every(key=>Array.isArray(result[key])))
     return {ok:false,code:"SABY_SNAPSHOT_INCOMPLETE"};
 
-  const raw=checkpoint.saby_pass_state;
-  const ongoing=validSabyPassCursor(raw)&&(memoryResume||!sabyPassFinished(raw))?raw:null;
+  const raw=checkpoint.saby_pass_state,whole=checkpoint.saby_whole_region_run;
+  const wholePinned=whole?.version==="owner_full_region_v1"&&
+    typeof whole.root_source_id==="string"&&whole.root_source_id===String(env.SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID||"").trim();
+  if(wholePinned&&checkpoint.phase==="completed")
+    return {ok:false,code:"SABY_WHOLE_REGION_ALREADY_FINISHED"};
+  const finalizingWhole=wholePinned&&checkpoint.phase==="saby"&&validSabyPassCursor(raw)&&
+    raw.strategy==="full_card_v3"&&raw.phase_index===2;
+  const ongoing=validSabyPassCursor(raw)&&(memoryResume||finalizingWhole||!sabyPassFinished(raw))?raw:null;
   const plan=sabyEligibleRows(result,{
     includeFinanceGaps:contactFirst||raw?.version===1,
     includeAll:contactFirst,
@@ -105,7 +112,7 @@ export function validateSabyOnlySource(value, {pipelineVersion=PIPELINE_VERSION,
     checkpoint.saby_completed_inns=completed;
     checkpoint.saby_deferred_inns=pending;
   }
-  if(checkpoint.saby_deferred_inns.length===0)
+  if(checkpoint.saby_deferred_inns.length===0&&!finalizingWhole)
     return {ok:false,code:"NO_SABY_PENDING"};
   return {
     ok:true,checkpoint,pending:checkpoint.saby_deferred_inns.length,
@@ -200,6 +207,14 @@ export async function runSabyOnlyContinuation({
   // by the HTTP queue; our copied snapshot uses source_mode=saby.
   const source=checked.checkpoint;
   env=sabyOwnerAcceptanceEnv(env,source,sourceJobId,{memoryResume});
+  const wholeRegion=sabyWholeRegionOwnerScope(env,source,sourceJobId,{memoryResume});
+  if(wholeRegion){
+    if(!contactFirst)throw Error("SABY_WHOLE_REGION_REQUIRES_SECTION_SWEEP");
+    env=wholeRegion.env;
+    console.info("[SABY_WHOLE_REGION_START] "+JSON.stringify({
+      ...wholeRegion.marker,source_job_id:sourceJobId,memory_resume:memoryResume,
+      prior_attempts:source.saby_pass_state?.attempted?.length||0,new_openai_requests:false}));
+  }
   if(env.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE){
     if(!contactFirst)throw Error("SABY_OWNER_ACCEPTANCE_REQUIRES_SECTION_SWEEP");
     console.info("[SABY_OWNER_ACCEPTANCE_START] "+JSON.stringify({
@@ -215,16 +230,17 @@ export async function runSabyOnlyContinuation({
   // resurrect the already exhausted parent sweep.
   const repairedPass=contactFirst?repairSabyRyazanInterruptedCursor(source,sourceJobId):null;
   const savedPass=repairedPass||source.saby_pass_state;
-  const contactPassState=validSabyPassCursor(savedPass)&&(memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
+  const contactPassState=validSabyPassCursor(savedPass)&&(wholeRegion||memoryResume||!sabyPassFinished(savedPass))?savedPass:null;
   if(repairedPass)console.info("[SABY_CLOSED_BROWSER_CURSOR_REPAIRED] "+JSON.stringify(repairedPass.closed_browser_repair));
   const startedAt=Date.now();
-  const rootJobId=String(source.saby_continuation_root_job_id||sourceJobId);
+  const rootJobId=wholeRegion?.marker.root_source_id||String(source.saby_continuation_root_job_id||sourceJobId);
   let snapshot={
     ...source,
     source_mode:"saby",
     created_at:memoryResume&&source.created_at?source.created_at:new Date(startedAt).toISOString(),
     saby_continuation_source_job_id:memoryResume?(source.saby_continuation_source_job_id||sourceJobId):sourceJobId,
-    saby_continuation_root_job_id:rootJobId
+    saby_continuation_root_job_id:rootJobId,
+    ...(wholeRegion?{saby_whole_region_run:wholeRegion.marker}:{})
   };
   const persist=async (phase, patch={},safe=false)=>{
     snapshot={
@@ -348,6 +364,17 @@ export async function runSabyOnlyContinuation({
   }
 
   const stage12Timing=stage12Timer.stop();
+  if(wholeRegion){
+    const stats=outcome.stats;
+    console.info("[SABY_WHOLE_REGION_RESULT] "+JSON.stringify({
+      ...wholeRegion.marker,sweep_id:outcome.passState?.xlsx_pipeline_id??null,
+      after:sabyWholeRegionBaseline(result),full_sweep_completed:stats.fullSweepCompleted===true,
+      circuit_open:stats.circuitOpen===true,regional_timing:stats.regionalTiming??null,
+      regional_workload:stats.regionalWorkload??null,invocation_ms:stage12Timing.stage12_duration_ms,
+      native_metrics:stats.xlsxMetrics??null,local_bulk_imports:stats.xlsxRegistryBulkImports??0,
+      local_receipt_imports:stats.xlsxRegistryReceiptImports??0,retry_scheduling:stats.retryScheduling??null,
+      no_openai_requests:true}));
+  }
   // Wall clock for the visible current invocation only. The durable
   // regional clock remains the independent accumulated active metric.
   stageStatuses[11].completedAt=Date.now();
