@@ -308,23 +308,6 @@ def setup_stage(stage,user):
     shutil.copyfile(Path(__file__).with_name(script.name),script)
     os.chown(script,user.pw_uid,user.pw_gid);os.chmod(script,0o400)
 
-def rollback_prepared():
-    # Only the installer-created, unstarted input may be removed.
-    ident=SELECTED['prepared_source_id']
-    with contextlib.closing(sqlite3.connect(DB,timeout=10)) as c:
-        c.execute('BEGIN IMMEDIATE')
-        for t in ('queued_research_jobs','memory_paused_jobs'):
-            need(c.execute('SELECT count(*) FROM '+t).fetchone()[0]==0,'ROLLBACK_QUEUE_NOT_IDLE')
-        r=c.execute('SELECT payload,phase,status FROM research_checkpoints WHERE id=?',(ident,)).fetchone()
-        if r:
-            p=json.loads(r[0]);m=p.get('saby_restart_input') or {}
-            need(r[1:]==('saby','resumable') and m.get('prepared_source_id')==ident and
-                 m.get('previous_checkpoint_id')==SOURCE and
-                 m.get('previous_checkpoint_sha256')==SELECTED['previous_checkpoint_sha256'] and
-                 not p.get('saby_pass_state') and p.get('saby_attempted_inns')==[],'ROLLBACK_SOURCE_CHANGED')
-            c.execute('DELETE FROM research_checkpoints WHERE id=?',(ident,))
-        c.commit()
-
 START_JS=r'''
 const id=process.argv[1],v=process.env;
 if(v.SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID!==id)throw Error("PIN_CHANGED");
@@ -439,7 +422,10 @@ def main(stage):
             if changed_code:
                 need(git('rev-parse','HEAD')==NEW and not git('status','--porcelain','--untracked-files=no'),'ROLLBACK_CODE_CHANGED')
                 git('switch','--detach',OLD,capture=False)
-            if SELECTED is not None: rollback_prepared()
+            if changed_env and SELECTED is not None:
+                cleanup=run_input(node,stage,user,'rollback',SELECTED['prepared_source_id'],SELECTED['prepared_sha256'])
+                need(cleanup.get('previous_checkpoint_unchanged') is True,'FRESH_ROLLBACK_PROOF')
+                log('PREPARED_SOURCE_ROLLBACK',json.dumps(cleanup,ensure_ascii=False))
             if changed_env: atomic_env(original,env_stat)
         if not service_active(): cmd(['systemctl','start','regionalresearch'],timeout=180)
         log('OLD_RELEASE_RESTARTED',git('rev-parse','HEAD'))

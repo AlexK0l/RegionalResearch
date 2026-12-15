@@ -33,7 +33,7 @@ const numeric=x=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0?x:
 const nativeUrl=x=>{try{return new URL(String(x||"")).hostname.toLowerCase()==="profile.saby.ru";}catch{return false;}};
 const sourceUrl=x=>{try{const u=new URL(String(x||""));return ["http:","https:"].includes(u.protocol)&&!nativeUrl(x);}catch{return false;}};
 const phoneSet=x=>new Set(parsePhoneEntries(x).map(v=>v.phone));
-const emailSet=x=>new Set(parseEmailEntries(x));
+const emailSet=x=>new Set((Array.isArray(x)?x:[x]).flatMap(v=>parseEmailEntries(v)));
 const add=(set,values)=>{for(const x of values)set.add(x);};
 const output=(kind,value)=>console.error(kind+" "+JSON.stringify(value));
 
@@ -148,7 +148,7 @@ function openRead(){
 function readPayload(db,id){
   const r=db.prepare("SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END AS payload FROM research_checkpoints WHERE id=?").get(maxBytes,id);
   need(r?.payload,"SOURCE_PAYLOAD");
-  return {raw:r.payload,p:JSON.parse(r.payload),digest:sha(r.payload)};
+  return {p:JSON.parse(r.payload),digest:sha(r.payload)};
 }
 function pending(result){
   return sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}).eligible
@@ -255,13 +255,40 @@ async function register(sourceId,file,id,digest){
   }finally{verify.close();}
 }
 
+async function rollback(sourceId,file,id,digest){
+  const raw=await fs.readFile(file,"utf8"),cp=JSON.parse(raw);
+  need(uid(id)&&sha(raw)===digest&&cp.saby_restart_input?.prepared_source_id===id&&
+    cp.saby_restart_input?.previous_checkpoint_id===sourceId,"ROLLBACK_INPUT_DIGEST");
+  // Run under the application's UID so SQLite WAL/SHM permissions
+  // are not changed by a root rollback process.
+  const db=new DatabaseSync(path.resolve(process.env.CHECKPOINT_DB_PATH||"data/checkpoints.sqlite"));
+  try{
+    db.exec("PRAGMA busy_timeout=10000;BEGIN IMMEDIATE;");
+    try{
+      for(const t of ["queued_research_jobs","memory_paused_jobs"])
+        need(db.prepare("SELECT count(*) n FROM "+t).get().n===0,"ROLLBACK_QUEUE_BUSY");
+      const prev=readPayload(db,sourceId);
+      need(prev.digest===cp.saby_restart_input.previous_checkpoint_sha256,"ROLLBACK_ORIGINAL_CHANGED");
+      const r=db.prepare("SELECT payload,phase,status FROM research_checkpoints WHERE id=?").get(id);
+      if(r){
+        need(sha(r.payload)===digest&&r.phase==="saby"&&r.status==="resumable","ROLLBACK_NEW_SOURCE_CHANGED");
+        need(db.prepare("DELETE FROM research_checkpoints WHERE id=? AND payload=?").run(id,r.payload).changes===1,
+          "ROLLBACK_DELETE");
+      }
+      db.exec("COMMIT");
+      return {prepared_source_id:id,removed:Boolean(r),previous_checkpoint_unchanged:true};
+    }catch(error){try{db.exec("ROLLBACK");}catch{}throw error;}
+  }finally{db.close();}
+}
+
 if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(fileURLToPath(import.meta.url))){
   try{
     const [mode,sourceId,file,id,digest]=process.argv.slice(2);
     selftest();
     need(uid(sourceId)&&typeof file==="string"&&path.isAbsolute(file),"ARGUMENTS");
     const value=mode==="prepare"?await prepare(sourceId,file):
-      mode==="register"?await register(sourceId,file,id,digest):null;
+      mode==="register"?await register(sourceId,file,id,digest):
+      mode==="rollback"?await rollback(sourceId,file,id,digest):null;
     need(value,"MODE");
     await new Promise((ok,fail)=>process.stdout.write(JSON.stringify(value)+"\n",e=>e?fail(e):ok()));
     process.exit(0);
