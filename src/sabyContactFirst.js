@@ -14,6 +14,8 @@ import {loadSabyHistoricalNavigation,applySabyHistoricalNavigationPlan} from "./
 import {loadSabyNativeNavigation} from "./sabyNativeNavigationStore.js";
 import {lookupSabyRegistryNavigation,saveSabyRegistryRow,lookupSabyRegistryFleetRetryClear} from "./sabyCompanyRegistryRuntime.js";
 import {sabyFleetRetryAvailability} from "./sabyFleetAvailabilityRetry.js";
+import {restoreSabyRetryScheduling,recordSabyRetryScheduling,summarizeSabyRetryScheduling}
+  from "./sabyRetrySchedulingStats.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
 import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending} from "./sabyBulkCatalogRuntime.js";
@@ -240,6 +242,14 @@ export async function runSabyContactFirst({
   };
   const attempted=new Set(state.attempted),verifiedInns=new Set(state.verified_inns);
   const planned=state.planned_inns.map(id=>byInn.get(id)).filter(Boolean);
+  const retryScheduling=ownerRebuild?restoreSabyRetryScheduling(passState?.xlsx_retry_scheduling,state.planned_inns,attempted):null;
+  const observeRetryScheduling=(entry,sections,visitOmitted)=>{
+    if(!retryScheduling||ceased.has(entry))return;
+    const id=sabyInn(entry.row["ИНН"]);
+    if(Object.hasOwn(scopedEmpty,id))return; // separately counted exact search proof
+    const ordinary=fullCardNeeds(gaps.get(entry),"retry",fullCounts.get(id));
+    recordSabyRetryScheduling(retryScheduling,id,ordinary,sections,visitOmitted);
+  };
   refreshFleetRetryClear();
   const contactRetryProofs=Object.create(null);
   if(useExcel&&fullCard&&passState?.xlsx_pipeline_id===state.xlsx_pipeline_id){
@@ -348,7 +358,8 @@ export async function runSabyContactFirst({
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
       scoped_empty_searches:{...scopedEmpty},
-      ...(state.xlsx_pipeline_id?{xlsx_contact_retry_proofs:{...contactRetryProofs}}:{})}:{})});
+      ...(state.xlsx_pipeline_id?{xlsx_contact_retry_proofs:{...contactRetryProofs},
+        ...(retryScheduling?{xlsx_retry_scheduling:structuredClone(retryScheduling)}:{})}:{})}:{})});
   const snapshot=(returned=false)=>{
     const deferred=[],done=[],skipped=[];
     for(const entry of entries){
@@ -386,6 +397,7 @@ export async function runSabyContactFirst({
           xlsxOwnerPendingDeferrals:Object.keys(state.xlsx_owner_deferrals||{}).length,
           xlsxOverlappedVisitTimes:true,xlsxBlocked}:{}),
         regionalTiming:regionalClock,regionalWorkload:summarizeSabySweepAttempts(attempted,state.full_card_attempts),
+        ...(retryScheduling?{retryScheduling:summarizeSabyRetryScheduling(retryScheduling)}:{}),
         combinedDetailVisits:Object.keys(state.combined_detail_attempts).length,
         ...(fullCard?{fullCardVisits:Object.keys(state.full_card_attempts).length,
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
@@ -708,6 +720,7 @@ export async function runSabyContactFirst({
           error=new SabyReview("Saby: bulk owner KPP conflict",{scope:"company",code:"card_changed"});
         }
         if(error||!record)requireSabyBrowserSession(page,ctx.context);
+        if(phase==="retry")observeRetryScheduling(entry,sections,false);
         let visitTiming=record?{timing:record.timing}:{timing:error?.sabyTiming};
         recordSabyVisitTiming(state.timing,visitTiming,visitMs);
         let appliedOk=false;
@@ -950,6 +963,11 @@ export async function runSabyContactFirst({
       if(ownerRebuild&&pendingTasks.some(e=>held(e)&&any(needs(e,phase))&&!attempted.has(taskKey(e)))){
         log("SABY_STAGE12_OWNER_QUEUE_HELD",{phase,held:pendingTasks.filter(e=>held(e)&&any(needs(e,phase))&&!attempted.has(taskKey(e))).length});
         return "owner_deferred";
+      }
+      if(phase==="retry"&&retryScheduling)for(const e of planned){
+        const id=sabyInn(e.row["ИНН"]),sections=needs(e,phase);
+        if(!attempted.has(taskKey(e))&&!any(sections)&&!Object.hasOwn(retryScheduling.items,id))
+          observeRetryScheduling(e,sections,true);
       }
       state.phase_index++;
       await save();
