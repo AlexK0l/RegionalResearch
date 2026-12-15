@@ -7,6 +7,7 @@ import {DatabaseSync} from "node:sqlite";
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {fileURLToPath} from "node:url";
 import {parsePhoneEntries,formatPhoneCell} from "../src/phoneExport.js";
 import {parseEmailEntries,formatEmailCell,companyEmailCell} from "../src/emailContact.js";
 import {sabyInn,sabyEligibleRows,sabyWorkGaps,sabyHasWork} from "../src/sabyEnrichment.js";
@@ -151,11 +152,11 @@ function readPayload(db,id){
 }
 function pending(result){
   return sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}).eligible
-    .filter(e=>!acceptedLegalStatusProof(e.row)&&sabyHasWork(sabyWorkGaps(e,{allVehicleCategories:true})))
+    .filter(e=>sabyHasWork(sabyWorkGaps(e,{allVehicleCategories:true})))
     .map(e=>sabyInn(e.row["ИНН"]));
 }
 function validatePrepared(p,id,env){
-  const v={...env,SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID:id};
+  const v={...env,SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID:id,SABY_ALL_COMPANY_FLEETS_ENABLED:"true",SABY_ALL_VEHICLE_CATEGORIES_ENABLED:"true"};
   const checked=validateSabyOnlySource(p,{contactFirst:true,env:v});
   need(checked.ok&&sabyOnlyConfigReady(v)&&sabyWholeRegionFreshSource(checked.checkpoint),"SOURCE_VALIDATION");
   const effective=sabyOwnerAcceptanceEnv(v,checked.checkpoint,id);
@@ -203,11 +204,12 @@ async function prepare(sourceId,file){
     const derived=exact?null:deriveFreshInput(p.final_result),result=exact?exact.p.final_result:derived.result;
     const source=exact?exact.p:p;
     const id=randomUUID(),now=new Date().toISOString(),work=pending(result);
+    const ceased=sabyEligibleRows(result,{includeAll:true,includeFinanceGaps:true,allCompanyFleets:true}).eligible.filter(e=>work.includes(sabyInn(e.row["ИНН"]))&&acceptedLegalStatusProof(e.row)).length;
     need(work.length>0&&roster(result)===currentRoster,"EMPTY_OR_CHANGED_PLAN");
     const summary={method:exact?"exact_saved_pre_saby":"derived_from_completed_result",
       exact_historical_input:Boolean(exact),previous_checkpoint_id:sourceId,previous_checkpoint_sha256:original.digest,
       ...(exact?{archived_input_id:exact.id,archived_input_sha256:exact.digest}:{}),
-      roster_sha256:currentRoster,baseline:sabyWholeRegionBaseline(result),planned:work.length,
+      roster_sha256:currentRoster,baseline:sabyWholeRegionBaseline(result),planned:work.length-ceased,legal_cessation_skipped:ceased,
       ...(derived?{removed_prior_contributions:derived.counts}:{}),
       preserved_registry:true,new_saby_attempts:0,new_openai_requests:0};
     const contactStats={...source.contact_stats};
@@ -253,7 +255,7 @@ async function register(sourceId,file,id,digest){
   }finally{verify.close();}
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(new URL(import.meta.url).pathname)){
+if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(fileURLToPath(import.meta.url))){
   try{
     const [mode,sourceId,file,id,digest]=process.argv.slice(2);
     selftest();
