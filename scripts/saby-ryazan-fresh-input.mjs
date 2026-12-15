@@ -221,7 +221,12 @@ async function prepare(sourceId,file){
       saby_stats:{enabled:false,processed:0,totalAttempts:0},
       saby_completed_inns:[],saby_deferred_inns:work,saby_attempted_inns:[],
       saby_restart_input:{version:1,prepared_source_id:id,...summary},created_at:now,updated_at:now};
-    validatePrepared(cp,id,process.env);
+    // Prepare against the exact post-install scoped configuration, even
+    // when the already installed target was set to global owner mode by
+    // the earlier full-research installer. Register checks the real env.
+    validatePrepared(cp,id,{...process.env,SABY_STAGE12_LOOKUP_OVERLAP:"poll",
+      SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID:"",SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID:"",
+      SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS:"false",SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:""});
     const bytes=JSON.stringify(cp);
     need(Buffer.byteLength(bytes)<=maxBytes,"PREPARED_SIZE");
     await fs.writeFile(file,bytes,{flag:"wx",mode:0o600});
@@ -241,6 +246,12 @@ async function register(sourceId,file,id,digest){
     for(const t of ["queued_research_jobs","memory_paused_jobs"])
       need(db.prepare("SELECT count(*) n FROM "+t).get().n===0,"QUEUE_BUSY");
   }finally{db.close();}
+  need(process.env.SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID===id&&
+    process.env.SABY_STAGE12_LOOKUP_OVERLAP==="poll"&&
+    !process.env.SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID&&
+    !process.env.SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID&&
+    process.env.SABY_ALL_COMPANY_FLEETS_ENABLED==="true"&&process.env.SABY_ALL_VEHICLE_CATEGORIES_ENABLED==="true",
+    "ACTUAL_CONFIG_MISMATCH");
   validatePrepared(cp,id,process.env);
   const {saveCheckpoint}=await import("../src/checkpointStore.js");
   const saved=await saveCheckpoint(id,cp);

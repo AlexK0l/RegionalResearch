@@ -28,7 +28,8 @@ REGISTRY=APP/'data/saby_companies.sqlite'
 LEDGER=APP/'data/saby-native-exports'
 CATALOG=APP/'data/saby-catalog-acquisition'
 ENV=APP/'.env'
-OLD='9949382b5feecd358f4c2e73fe8c8ad77c24b8ff'
+BASE='9949382b5feecd358f4c2e73fe8c8ad77c24b8ff'
+OLD=None
 NEW='0aab6f0c0e308e3e0017dddcd01b61b62cd47fb6'
 SOURCE='66246f15-f3d1-4cb7-8200-540619b30e99'
 SELECTED=None
@@ -40,8 +41,19 @@ BULK={
  'ffb70c67a61466274ba86a9cb33e89a10d0d3c98e787572b77c17ba5312c6ec9':('all',3),
  '7dcb2ce603d62e526c18466910f3fd5456d604ca2b8992b8324b46669ca2743d':('fleet_any',4107)
 }
-# Set a new exact source pin only after read-only candidate validation.
-CONFIG={}
+# A previous full-research installer may already have activated the
+# exact NEW revision and the global owner mode. Retire that global
+# experiment and the completed historical acceptance pins. The new
+# owner mode must be confined to the newly prepared Saby-only source.
+CONFIG={
+ 'SABY_STAGE12_LOOKUP_OVERLAP':'poll',
+ 'SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID':'',
+ 'SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID':'',
+ 'SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS':'false',
+ 'SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE':'',
+ 'SABY_ALL_COMPANY_FLEETS_ENABLED':'true',
+ 'SABY_ALL_VEHICLE_CATEGORIES_ENABLED':'true'
+}
 USER=['sudo','-n','-u','regionalresearch']
 MIB=1024*1024
 
@@ -181,13 +193,29 @@ j.jobs.some(x=>!["completed","failed","cancelled","interrupted"].includes(x.stat
 const v=process.env;
 if(path.resolve(v.CHECKPOINT_DB_PATH||"data/checkpoints.sqlite")!=="/opt/regionalresearch/data/checkpoints.sqlite"||
 path.resolve(v.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports")!=="/opt/regionalresearch/data/saby-native-exports"||
-v.SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID!=="9daa5c7b-36f6-47a6-b23c-b3cf22266638"||
-v.SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID!=="d902599a-3838-4beb-bdf7-2dd77cbbba31"||
-String(v.SABY_STAGE12_LOOKUP_OVERLAP||"poll").toLowerCase()!=="poll"||
 String(v.SABY_STAGE12_XLSX_PIPELINE_ENABLED).toLowerCase()!=="true"||
-String(v.SABY_STAGE12_OWNER_ACCEPTANCE_PHASE)!=="registry_retry"||
 String(v.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()!=="true"||
 String(v.SABY_COMPANY_REGISTRY_BULK_ENABLED).toLowerCase()!=="true")throw Error("LIVE_CONFIG_CHANGED");
+const phase=process.argv[1],head=process.argv[3],base=process.argv[4],target=process.argv[5];
+const overlap=String(v.SABY_STAGE12_LOOKUP_OVERLAP||"poll").toLowerCase();
+const oldSource=String(v.SABY_STAGE12_OWNER_ACCEPTANCE_SOURCE_JOB_ID||"").trim();
+const oldSweep=String(v.SABY_STAGE12_OWNER_ACCEPTANCE_SWEEP_ID||"").trim();
+const legacy=overlap==="poll"&&oldSource==="9daa5c7b-36f6-47a6-b23c-b3cf22266638"&&
+ oldSweep==="d902599a-3838-4beb-bdf7-2dd77cbbba31"&&v.SABY_STAGE12_OWNER_ACCEPTANCE_PHASE==="registry_retry";
+const retired=overlap==="poll"&&!oldSource&&!oldSweep&&!String(v.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE||"").trim();
+const previousFullInstaller=head===target&&overlap==="owner"&&!oldSource&&!oldSweep&&
+ v.SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS==="false"&&
+ !String(v.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE||"").trim()&&v.SABY_STAGE12_EXPORT_MAX_PENDING==="1"&&
+ v.SABY_STAGE12_XLSX_PROFILE_MODE==="isolated";
+if(phase==="existing"){
+ if(!(legacy||retired||previousFullInstaller))throw Error("UNRECOGNIZED_SABY_CONFIG");
+ if(head!==base&&head!==target)throw Error("UNRECOGNIZED_RELEASE");
+ console.log("LIVE_SABY_PROFILE",legacy?"historical_pilot":retired?"poll_without_old_pins":"previous_full_installer");
+}else if(phase==="enabled"){
+ if(overlap!=="poll"||oldSource||oldSweep||v.SABY_INTERNAL_OWNER_ACCEPTANCE_FIRST_PASS!=="false"||
+ String(v.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE||"").trim()||v.SABY_ALL_COMPANY_FLEETS_ENABLED!=="true"||
+ v.SABY_ALL_VEHICLE_CATEGORIES_ENABLED!=="true")throw Error("FRESH_SCOPED_CONFIG_NOT_APPLIED");
+}else throw Error("UNKNOWN_PHASE");
 if(process.argv[1]==="enabled"&&(v.SABY_CATALOG_AUTO_ENABLED!=="true"||
 v.SABY_CATALOG_AUTO_STATE_DIR!=="/opt/regionalresearch/data/saby-catalog-acquisition"||
 v.SABY_STAGE12_FIRST_RESULT_ENABLED!=="true"||
@@ -215,7 +243,7 @@ console.log("LIVE_QUEUE_IDLE_CONFIG_VERIFIED");
 
 def idle(node,phase):
     cmd(USER+[node,'--env-file='+str(ENV),'--input-type=module','-e',IDLE_JS,phase,
-        SELECTED['prepared_source_id'] if phase=='enabled' else ''],timeout=30)
+        SELECTED['prepared_source_id'] if phase=='enabled' else '',OLD,BASE,NEW],timeout=30)
 
 @contextlib.contextmanager
 def paused_backup_timers():
@@ -322,11 +350,13 @@ if(r.status!==202||j.mode!=="saby_only"||j.resumedFrom!==id||!j.id){
 '''
 
 def main(stage):
-    global SELECTED,REGISTERED
+    global SELECTED,REGISTERED,OLD
     need(os.geteuid()==0,'RUN_AS_ROOT')
     os.umask(0o077)
     need(APP.resolve()==APP and ROOT.resolve()==ROOT and ROOT.is_dir(),'APP_BACKUP_PATH')
-    need(git('rev-parse','HEAD')==OLD,'LIVE_VERSION_CHANGED')
+    OLD=git('rev-parse','HEAD')
+    log('LIVE_REVISION',OLD,'EXPECTED_BASE',BASE,'EXPECTED_TARGET',NEW)
+    need(OLD in (BASE,NEW),'LIVE_VERSION_UNSUPPORTED')
     need(git('remote','get-url','origin') in ('https://github.com/AlexK0l/RegionalResearch','https://github.com/AlexK0l/RegionalResearch.git'),'REMOTE_CHANGED')
     need(not git('status','--porcelain','--untracked-files=no'),'TRACKED_WORKTREE_CHANGED')
     need(service_active(),'SERVICE_NOT_ACTIVE')
@@ -343,7 +373,8 @@ def main(stage):
     need(git('rev-parse','FETCH_HEAD')==NEW,'RELEASE_BRANCH_CHANGED')
     git('merge-base','--is-ancestor',OLD,NEW)
     changed=git('diff','--name-only',OLD,NEW).splitlines()
-    need(changed and all(p.startswith(('src/','scripts/','test/','docs/')) for p in changed),'UNEXPECTED_RELEASE_FILES')
+    need((OLD==NEW and not changed) or (OLD==BASE and changed and
+         all(p.startswith(('src/','scripts/','test/','docs/')) for p in changed)),'UNEXPECTED_RELEASE_FILES')
     need('src/checkpointStore.js' not in changed,'CHECKPOINT_SCHEMA_CHANGED')
     # The pinned candidate is verified offline; its live speed is unmeasured.
     # Do not reopen exhausted company attempts or repeat the regional export.
@@ -387,7 +418,9 @@ def main(stage):
              catalog_check(source)==catalog_files and ENV.read_bytes()==original,'SOURCE_CHANGED_AFTER_BACKUP')
         log('BACKUP_VERIFIED',backup)
         need(git('rev-parse','HEAD')==OLD and not git('status','--porcelain','--untracked-files=no'),'LIVE_CODE_CHANGED')
-        git('switch','--detach',NEW,capture=False);changed_code=True
+        if OLD!=NEW:
+            git('switch','--detach',NEW,capture=False);changed_code=True
+        else: log('TARGET_ALREADY_INSTALLED; NO_CODE_SWITCH')
         atomic_env(new_env,env_stat);changed_env=True
         log('=== REGISTER ONLY NEW STAGE12 SOURCE ===')
         registered=run_input(node,stage,user,'register',SELECTED['prepared_source_id'],SELECTED['prepared_sha256'])
@@ -438,7 +471,7 @@ def main(stage):
     log('PLANNED_ELIGIBLE',SELECTED['planned'])
     log('BACKUP',backup)
     log('ORIGINAL_CURSOR_UNCHANGED; NEW_SOURCE_ZERO_ATTEMPTS')
-    log('LIVE_SPEED_NOT_CERTIFIED; REGISTRY_REUSE_PRESERVED')
+    log('LIVE_SPEED_NOT_CERTIFIED; REGISTRY_REUSE_PRESERVED; OWNER_SCOPE_ONLY_NEW_SOURCE')
     # Deliberately outside rollback block: if admission is ambiguous, do
     # not retry the POST, restart the service, or remove the new source.
     log('=== START ONLY SABY (NO OPENAI) ===')
