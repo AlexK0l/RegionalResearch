@@ -175,6 +175,14 @@ export async function settleRestoredExport({quiet,guard,hasPeer,reconcile,emit,w
   }
   emit({stage:"restored_export_quiet"});
 }
+export async function closeUnsubmittedSabyExportDialog({page,dialog,timeout}){
+  const dialogs=visible(page.locator(UI.dialog));
+  need(await dialogs.count()===1,"LATE_DIALOG_AMBIGUOUS");
+  const close=visible(dialog.locator('[data-qa="controls-stack-Button__close"][title="Закрыть"]'));
+  need(await close.count()===1,"LATE_DIALOG_CLOSE_AMBIGUOUS");
+  await close.click({timeout});
+  await dialogs.waitFor({state:"hidden",timeout});
+}
 export function classifySabyExportNotice(evidence){
   if(evidence?.header_count!==1||evidence?.success===evidence?.secondary||
     typeof evidence?.ready_message!=="boolean")return "unknown";
@@ -708,12 +716,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         // This path is before durable reservation or Save. Close only the
         // unique visible control inside the verified export dialog.
         await guard();
-        const dialogs=visible(page.locator(UI.dialog));
-        need(await dialogs.count()===1,"LATE_DIALOG_AMBIGUOUS");
-        const close=visible(dialog.locator('[data-qa="controls-stack-Button__close"][title="Закрыть"]'));
-        need(await close.count()===1,"LATE_DIALOG_CLOSE_AMBIGUOUS");
-        await close.click({timeout:uiTimeout});
-        await dialogs.waitFor({state:"hidden",timeout:uiTimeout});
+        await closeUnsubmittedSabyExportDialog({page,dialog,timeout:uiTimeout});
         await guard();
         need(!otherKeys().length,"PARALLEL_UI_BUSY");
         await reconcileOldNotifications(owner,onDiagnostic);
