@@ -2048,11 +2048,12 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
   // One passive hydration window starts at the fresh ownership proof,
   // not again for each section. Contacts retain first priority. Full lazy
   // finance and fleet recovery below is NOT limited by this deadline.
-  const newReadiness=()=>sharedReadiness?createSabyCardReadiness({
+  const newReadiness=(fleetStartedAt=null)=>sharedReadiness?createSabyCardReadiness({
+    fleetStartedAt,
     timeoutMs:Math.min(7000,settings.timeoutMs||45000),
     sameCard,readVisible:kind=>readFullCardWidgetVisible(page,kind)
   }):null;
-  let readiness=newReadiness();
+  let readiness=newReadiness(repairOwner&&openedOverride?settings.sameCardFleetStartedAt:null);
   // Snapshot once before section interactions. The shared hydration
   // deadline includes this read; an incomplete snapshot never shortens
   // the original active section recovery or consumes another visit.
@@ -2084,7 +2085,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
         Math.round(performance.now()-begin);
       console.info("[SABY_FULL_CARD_READY] "+JSON.stringify({
         section:kind,status:outcome?.status||"unavailable",
-        polls:outcome?.polls||0,remaining_ms:Math.round(readiness.remaining())
+        polls:outcome?.polls||0,remaining_ms:Math.round(readiness.remaining(kind))
       }));
       return;
     }

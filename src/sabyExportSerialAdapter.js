@@ -590,7 +590,21 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
     },
     // A card-only route consumes the verified, unsubmitted handoff.
     // It never opens a menu, reserves a receipt, or clicks Save.
-    async takeUnsubmittedCard(owner){
+    async takeUnsubmittedCard(owner,{disabledFleet=null}={}){
+      // Only before reservation, for a fleet-only task with a positively
+      // disabled fleet control. Discard the prepared Save capability
+      // before closing the exact dialog. A failure goes to normal reset.
+      if(disabledFleet){
+        need(!poisoned&&!active&&!completedCard&&prepared&&!prepared.peers.length&&
+          !otherKeys().length&&disabledFleet.fleet_unavailable===true&&
+          sameOwner(card?.owner,owner)&&page.url()===owner.source_url&&
+          await adapter.canSubmitPrepared(owner,disabledFleet),"DISABLED_FLEET_SCOPE");
+        const {dialog}=prepared;
+        prepared=null;
+        await guard();
+        need(page.url()===owner.source_url&&!otherKeys().length&&await quiet(),"DISABLED_FLEET_BUSY");
+        await closeUnsubmittedSabyExportDialog({page,dialog,timeout:uiTimeout});
+      }
       need(!poisoned&&!active&&!prepared&&!completedCard&&card&&sameOwner(card.owner,owner)&&
         page.url()===owner.source_url,"CARD_ONLY_SCOPE");
       await guard();

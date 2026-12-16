@@ -12,6 +12,7 @@ import {sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "./s
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
+import {parseSabyReportOnce} from "./sabyReportNameCheck.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
 import {verifiedSabyVehicleFleet} from "./sabyVehicleInventory.js";
@@ -66,6 +67,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // This optimization is a live-browser acceptance option, never
   // inherited by the old card-only collector or a smoke script.
   const lookupSettings={...settings,
+    reportNameCheck:ownerEngine&&settings.publicIdentityFallback===true&&
+      env.SABY_STAGE12_REPORT_NAME_CHECK_ENABLED==="true",
     exportFirstResult:String(env.SABY_STAGE12_FIRST_RESULT_ENABLED??"true").toLowerCase()==="true",
     exportDetailRecovery:
     String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
@@ -477,9 +480,19 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // Never translate a disabled Fleet checkbox into zero vehicles.
         if(ownerEngine&&selection?.fleet_unavailable===true&&!task.sections.contacts&&!task.sections.financials){
           emit("stage12_fleet_only_no_useful_export",{inn:task.inn,new_save:false,absence_verified:false});
+          if(!active.size&&store?.canSave()&&typeof l.adapter.takeUnsubmittedCard==="function"){
+            try{
+              const c=await l.adapter.takeUnsubmittedCard(owner,{disabledFleet:selection});
+              if(c&&sameSabyExportVerifiedOwner(c.owner,owner)&&l.page.url()===owner.source_url){
+                l.card=c;l.modalAttempted=false;
+                emit("stage12_disabled_fleet_same_card",{inn:task.inn,new_save:false});
+                return {kind:"card",mask:task.sections};
+              }
+            }catch(e){if(isMemoryPause(e)||signal?.aborted||isSabyBrowserSessionLost(e))throw e;}
+          }
           return {kind:"card",selection,mask:task.sections};
         }
-        return {kind:"export",owner,selection,evidence:l.evidence};
+        return {kind:"export",owner,selection,evidence:l.evidence,preparedAt:performance.now()};
       },
       async submit(prepared,task,i){
         const l=lanes[i];abort();await l.page.bringToFront();
@@ -517,7 +530,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           const d=await l.adapter.download(ready);
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"DOWNLOAD");
           let observation;
-          try{observation=parseSabyExportPilot(d.bytes,t.owner,t,x.prepared.evidence);}
+          try{observation=await parseSabyReportOnce({bytes:d.bytes,ticket:t,evidence:x.prepared.evidence,
+            row:x.task.row,page:l.page,parse:parseSabyExportPilot,enabled:lookupSettings.reportNameCheck,
+            onCheck:reason=>emit("stage12_report_name_check",{inn:x.task.inn,reason,new_save:false})});}
           catch(e){
             const parse_code=sabyNativeParseCode(e);
             await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),
@@ -551,11 +566,13 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           await l.page.bringToFront();
           const c=x.card;
           if(!c)return x.record;
-          if(!x.plan)return collectOnCard(l.page,x.task.row,settings,x.task.sections,c);
+          const repairSettings=ownerEngine&&c===l.card&&c.owner?.source_url===l.page.url()?
+            {...settings,sameCardFleetStartedAt:x.prepared.preparedAt}:settings;
+          if(!x.plan)return collectOnCard(l.page,x.task.row,repairSettings,x.task.sections,c);
           if(!any(x.plan.fallback))return x.record;
           const mask=sabyWorkbookSupplementSections(x.task.sections,x.plan),started=performance.now();
           try{
-            const supplement=await collectOnCard(l.page,x.task.row,settings,mask,c);
+            const supplement=await collectOnCard(l.page,x.task.row,repairSettings,mask,c);
             return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
           }finally{emit("stage12_same_card_supplement",{inn:x.task.inn,contacts:mask.contacts,financials:mask.financials,
             fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}

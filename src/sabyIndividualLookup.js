@@ -16,8 +16,9 @@ import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
 import {submitSabyCompanySearch} from "./sabySearch.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
 import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js";
-import {classifySabyIpOwner,isSabyExplicitIp} from "./sabyIpOwner.js";
+import {classifySabyIpOwner,isSabyExplicitIp,sameSabyIpFullName} from "./sabyIpOwner.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
+import {checkSabyReportNames} from "./sabyReportNameCheck.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
  constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;
@@ -102,6 +103,12 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
  if(inn.length===12&&!verifiedInnChecksum(inn))fail("card_ip_inn_unverified");
  if(inn.length===10&&isSabyExplicitIp(name))fail("card_identity_type_conflict");
  if(inn.length===12?kpps.length>0:kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
+ // An incomplete source cannot match any card under the full-name rule.
+ // Keep the same company review and avoid a pointless search or reopen.
+ if(inn.length===12&&!sameSabyIpFullName(name,name)){
+   emit({stage:"ip_source_name_incomplete"});
+   fail("card_legal_name_unverified");
+ }
  const started=performance.now();let submitted=false,stage="catalog",silentRecovered=false;
  // Reuse the production transport observer, before navigation. Only
  // counts are recorded; no new API call or hidden provider state.
@@ -280,10 +287,19 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      // The actual card title is the positively observed own title.
      // The result cell also includes the city/activity, and is not
      // a reliable legal-name string for the independent alias proof.
-     const alias=await verifySabyPublicNameFallback(p,inn,name,{
+     let alias=await verifySabyPublicNameFallback(p,inn,name,{
        reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
      },{selectedSearchTitle:card.title,maxHydrationPolls:1});
      emit({stage:"registered_alias_outcome",...safeSabyAliasDiagnostic(alias)});
+     // Never override a contradiction, a failed independent lookup or a
+     // changed route. The historical report is only an OGRN lookup hint.
+     if(settings.reportNameCheck===true&&!alias?.ok&&p.url()===card.route&&
+       alias?.public_verification?.reason==="public_route_untrusted"&&
+       alias?.private_registry?.reason==="private_registry_triplet_missing"&&
+       alias.private_registry.attempted===false){
+       alias=await checkSabyReportNames({page:p,row,inn,kpp:card.kpp,title:card.title,route:card.route});
+       emit({stage:"report_name_check",reason:alias.reason,accepted:alias.ok});
+     }
      if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
        const current=await readSabyIndividualOwner(p,inn);
        if(current&&JSON.stringify(current)===JSON.stringify(card)){
