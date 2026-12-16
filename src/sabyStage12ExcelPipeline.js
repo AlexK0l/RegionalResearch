@@ -14,6 +14,7 @@ import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookS
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
 import {createSabyReviewNavigation} from "./sabyReviewNavigation.js";
 import {lookupSabyRegistrationHint} from "./sabyRegistrationHint.js";
+import {newSabyNameLookup} from "./sabyGirBoNames.js";
 import {parseSabyReportOnce} from "./sabyReportNameCheck.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
@@ -68,7 +69,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
   // inherited by the old card-only collector or a smoke script.
-  const lookupSettings={...settings,
+  const lookupSettings={...settings,girBoLookup:undefined,
     reportNameCheck:ownerEngine&&settings.publicIdentityFallback===true&&
       env.SABY_STAGE12_REPORT_NAME_CHECK_ENABLED==="true",
     exportFirstResult:String(env.SABY_STAGE12_FIRST_RESULT_ENABLED??"true").toLowerCase()==="true",
@@ -80,6 +81,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const settingsFor=task=>reviewFor?{...lookupSettings,reviewNav:reviewFor(task)}:lookupSettings;
   if(optimized&&String(env.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()==="true"&&settings.login)
     lookupSettings.lookupRegistration=target=>lookupSabyRegistrationHint({env,login:settings.login,...target});
+  if(optimized&&env.SABY_STAGE12_GIRBO_NAMES_ENABLED==="true")
+    lookupSettings.girBoLookup=()=>{abort();return newSabyNameLookup(signal);};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   // This is an inert catalog page, not another mutation-capable export
@@ -540,7 +543,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           let observation;
           try{observation=await parseSabyReportOnce({bytes:d.bytes,ticket:t,evidence:x.prepared.evidence,
             row:x.task.row,page:l.page,parse:parseSabyExportPilot,enabled:lookupSettings.reportNameCheck,
-            lookupRegistration:lookupSettings.lookupRegistration,
+            lookupRegistration:lookupSettings.lookupRegistration,girBoLookup:lookupSettings.girBoLookup,
             onCheck:(reason,diagnostic)=>emit("stage12_report_name_check",{
               inn:x.task.inn,reason,diagnostic,new_save:false})});}
           catch(e){

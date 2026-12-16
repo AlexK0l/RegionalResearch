@@ -126,7 +126,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      alias?.private_registry?.reason==="private_registry_triplet_missing"&&
      alias.private_registry.attempted===false){
      alias=await checkSabyReportNames({page:p,row,inn,kpp:card.kpp,title:card.title,route:card.route,
-       lookupRegistration:settings.lookupRegistration});
+       lookupRegistration:settings.lookupRegistration,girBoLookup:settings.girBoLookup});
      if(!alias.ok&&unique&&["report_anchor_missing","report_registry_unverified",
          "report_verification_unavailable"].includes(alias.reason)&&p.url()===card.route&&
          settings.reviewNav?.remember?.(row,card))

@@ -148,3 +148,117 @@ test("the production registry reader follows the exact OGRN and closes the isola
     assert.equal(result.ok,!redirect,result.reason);
   }
 });
+
+import {freshGirBoNames} from "../src/sabyGirBoNames.js";
+import {registryTransportCode,registryTransportUnavailable,verifyIndependentRegistryAlias} from "../src/sabyIndependentNameBridge.js";
+
+function secondary(name=full){
+  const x=input(name);
+  const old=x.row.__evidence.girbo_finance_backfill.projection;
+  const search={content:[{id:1,inn,ogrn,shortName:short,statusCode:"ACTIVE",bfo:structuredClone(old.search)}],
+    totalElements:1,first:true,last:true,number:0};
+  const reports=[{...old.report,id:2,period:String(old.year),isCb:false,knd:old.knd,publishedCorrectionNumber:0,
+    publishedCorrectionDate:old.published_date,organizationInfo:{inn,kpp,fullName:full},typeCorrections:[{type:12,
+      correction:{id:3,periodType:12,knd:old.knd,correctionVersion:0,bfoOrganizationInfo:{id:3,bfoId:2,inn,kpp,fullName:full},
+        financialResult:{id:3,okud:"0710002",current2110:12}}}]}];
+  const lookup={search:async i=>{assert.equal(i,inn);x.calls.push("search");return search;},
+    reports:async id=>{assert.equal(id,1);x.calls.push("reports");return reports;}};
+  const events={};
+  delete x.verify;
+  x.page.context=()=>({newPage:async()=>({on:(e,f)=>{events[e]=f;},
+    goto:async()=>{x.calls.push("primary");throw Error("page.goto: net::ERR_CONNECTION_RESET at https://private.test/");},
+    close:async()=>{x.calls.push("close");}})});
+  return Object.assign(x,{ogrn,search,reports,events,lookup,girBoLookup:()=>lookup});
+}
+test("a transport-only failure can use two current official responses and fresh private reads",async()=>{
+  const x=secondary(),initial=structuredClone(x.row),answer=await checkSabyReportNames(x);
+  assert.equal(answer.ok,true,answer.reason);
+  assert.equal(answer.identity.name_provider,"gir_bo");
+  assert.match(answer.girbo_projection_sha256,/^[a-f0-9]{64}$/);
+  assert.deepEqual(x.calls,["read","read","primary","close","read","search","reports","read"]);
+  assert.deepEqual(initial,x.row);
+  assert.equal(answer.alias.full_name,full);assert.equal(answer.alias.visible_name,short);
+});
+test("official fallback never follows contradictory, unavailable, denied, redirected or unknown primary results",async()=>{
+  for(const key of ["independent_registry_identifier_mismatch","independent_registry_legal_form_conflict",
+    "independent_registered_name_mismatch","independent_short_name_mismatch","independent_registry_route_untrusted",
+    "independent_registry_http_error","independent_requisites_unavailable","independent_registry_navigation_failed"]){
+    const x=secondary();x.verify=async()=>({status:"review",reason:key});
+    assert.equal((await checkSabyReportNames(x)).ok,false);
+    assert.deepEqual(x.calls,["read","read"]);
+  }
+  const x=secondary();delete x.girBoLookup;
+  assert.equal((await checkSabyReportNames(x)).ok,false);assert(!x.calls.includes("search"));
+  const y=secondary();y.verify=async()=>y.proof;
+  assert.equal((await checkSabyReportNames(y)).ok,true);assert(!y.calls.includes("search"));
+});
+test("transport diagnostics allow known codes only, no redirect, certificate, response or raw exception fallback",async()=>{
+  for(const [msg,respond,code] of [["net::ERR_CONNECTION_RESET",true,"ERR_CONNECTION_RESET"],
+    ["net::ERR_CERT_AUTHORITY_INVALID",false,"ERR_CERT_AUTHORITY_INVALID"],["net::ERR_PRIVATE_NAME",false,"unknown"]]){
+    const events={};
+    const tab={on:(k,f)=>events[k]=f,goto:async()=>{if(respond)events.response();throw Error(msg+" https://secret.invalid/"+inn);},close:async()=>{}};
+    const p=await verifyIndependentRegistryAlias({context:()=>({newPage:async()=>tab})},{expectedOgrn:ogrn},{transportDiagnostics:true});
+    assert.equal(p.transport,code);assert(!registryTransportUnavailable(p));
+    assert(!JSON.stringify(p).includes("secret"));assert(!JSON.stringify(p).includes(inn));
+  }
+  assert.equal(registryTransportCode({name:"TimeoutError"}),"timeout");
+});
+test("official lookup rejects ambiguous, stale, changed, inactive or incompletely corroborated reports",async()=>{
+  for(const change of [
+    x=>x.search.content.push(x.search.content[0]),x=>x.search.first=false,x=>x.search.content[0].statusCode="INACTIVE",
+    x=>x.search.content[0].id=77,x=>x.search.content[0].ogrn="1024701329377",x=>x.search.content[0].bfo.period="2020",
+    x=>x.search.content[0].shortName="ООО Другое",x=>x.search.content[0].bfo.gainSum++,
+    x=>x.reports[0].organizationInfo.kpp="770201001",x=>x.reports[0].typeCorrections[0].correction.bfoOrganizationInfo.inn="7707083894",
+    x=>x.reports[0].typeCorrections[0].correction.bfoOrganizationInfo.fullName=short,
+    x=>x.reports[0].publishedCorrectionDate="2099-01-01",x=>x.reports[0].publishedCorrectionDate="2020-01-01",
+    x=>x.reports[0].publishedCorrectionNumber++,x=>x.reports.push(x.reports[0]),
+    x=>x.lookup.search=async()=>{throw Error("sensitive exception");},
+    x=>x.lookup.reports=async()=>{x.scope.title="Изменилось";return x.reports;},
+    x=>x.lookup.reports=async()=>{x.page.url=()=>route+"#moved";return x.reports;}
+  ]){
+    const x=secondary();change(x);const r=await checkSabyReportNames(x);
+    assert.equal(r.ok,false,String(change));assert(!JSON.stringify(r).includes("sensitive"));
+  }
+});
+test("current FNS evidence can confirm an exact catalog lookup, never bypass a bad annual report",async()=>{
+  const x=secondary();delete x.row.__evidence.girbo_finance_backfill;
+  const candidate={inn,kpp,ogrn,name:title,payload_hash:"c".repeat(64)};
+  x.lookupRegistration=async()=>candidate;
+  const r=await checkSabyReportNames(x);
+  assert.equal(r.ok,true,r.reason);assert.equal(r.catalog_payload_sha256,candidate.payload_hash);
+  x.row.__evidence.girbo_finance_backfill=null;
+  assert.equal((await checkSabyReportNames(x)).ok,false);
+  const bad=secondary();bad.lookup.reports=async()=>{throw Error("GIRBO_RATE_LIMITED");};
+  assert.deepEqual(await freshGirBoNames(bad),{ok:false,reason:"GIRBO_RATE_LIMITED"});
+});
+test("FNS confirmation reparses only the unmodified submitted bytes and keeps the original receipt",async()=>{
+  const x=secondary(short),data=bytes(),ticket=structuredClone(x.ticket),old=hash(data);
+  const a=await parseSabyReportOnce({...x,bytes:data});
+  assert.equal(a.registered_name_check.provider,"gir_bo");
+  assert.match(a.registered_name_check.girbo_projection_sha256,/^[a-f0-9]{64}$/);
+  assert.equal(a.file_sha256,old);assert.equal(hash(data),old);assert.deepEqual(x.ticket,ticket);
+  for(const state of ["uncertain","fallback","parsed","ready","reserved"]){
+    const y=secondary(short);y.ticket.state=state;
+    await assert.rejects(parseSabyReportOnce({...y,bytes:bytes()}),/FULL_SHORT_NAME/);
+    assert.deepEqual(y.calls,[]);
+  }
+  const y=secondary(short),changed=bytes();
+  await assert.rejects(parseSabyReportOnce({...y,bytes:changed,onCheck:()=>{changed[0]^=1;}}),/FULL_SHORT_NAME/);
+});
+test("owner mode exposes the official verifier only with explicit rollout flags and cannot inherit an injected lookup",async()=>{
+  for(const [enabled,nav,expected] of [["true","true",true],["false","true",false],["true","false",false]]){
+    const row=input().row;
+    let observed;
+    const session=await createSabyStage12ExcelSession({page:{url:()=>route,bringToFront:async()=>{}},context:{},
+      env:{SABY_STAGE12_LOOKUP_OVERLAP:"owner",SABY_STAGE12_REPORT_NAME_CHECK_ENABLED:"true",
+        SABY_STAGE12_REVIEW_NAVIGATION_ENABLED:nav,SABY_STAGE12_GIRBO_NAMES_ENABLED:enabled},
+      settings:{login:"fixture",publicIdentityFallback:true,girBoLookup:()=>assert.fail()},
+      sweepId:"fixture",sessionReady:async()=>true,transferPreflight:async()=>({ok:true}),
+      openStore:async()=>({canSave:()=>true,excludedKeys:()=>[],ticketFor:()=>null,close:async()=>{},
+        queue:{reserve:()=>assert.fail()}}),makeAdapter:()=>({submit:()=>assert.fail()}),
+      collectCard:async(page,r,settings)=>{observed=typeof settings.girBoLookup==="function";return {ok:true};}});
+    try{await session.collectWindow([{inn,row,key:"full:"+inn,sections:{contacts:true}}]);}
+    finally{await session.close();}
+    assert.equal(observed,expected);
+  }
+});

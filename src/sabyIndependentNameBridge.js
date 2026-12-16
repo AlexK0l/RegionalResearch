@@ -188,16 +188,37 @@ export function compareIndependentRegistryAlias({
   return {status:"verified",reason:"independent_registry_alias_verified",
     official_full_name:record.full_name,official_short_name:record.short_name,inn,kpp,ogrn,...roles};
 }
+const transient=new Set(["ERR_CONNECTION_RESET","ERR_CONNECTION_CLOSED","ERR_CONNECTION_TIMED_OUT",
+  "ERR_CONNECTION_REFUSED","ERR_NAME_NOT_RESOLVED","ERR_TIMED_OUT","ERR_ADDRESS_UNREACHABLE",
+  "ERR_EMPTY_RESPONSE","ERR_HTTP2_PROTOCOL_ERROR","ERR_SSL_PROTOCOL_ERROR","ERR_NETWORK_CHANGED",
+  "ERR_INTERNET_DISCONNECTED","ERR_DNS_TIMED_OUT","ERR_NAME_RESOLUTION_FAILED","timeout"]);
+const other=new Set(["ERR_ABORTED","ERR_FAILED","ERR_BLOCKED_BY_CLIENT","ERR_BLOCKED_BY_RESPONSE",
+  "ERR_CERT_AUTHORITY_INVALID","ERR_CERT_DATE_INVALID","ERR_CERT_COMMON_NAME_INVALID",
+  "ERR_SSL_VERSION_OR_CIPHER_MISMATCH","ERR_TOO_MANY_REDIRECTS","ERR_PROXY_CONNECTION_FAILED"]);
+export function registryTransportCode(error){
+  if(error?.name==="TimeoutError")return "timeout";
+  const code=/net::(ERR_[A-Z0-9_]{1,60})\b/.exec(String(error?.message||"").split("\n",1)[0])?.[1];
+  return transient.has(code)||other.has(code)?code:"unknown";
+}
+export function registryTransportUnavailable(value){
+  return value?.status==="review"&&value.reason==="independent_registry_navigation_failed"&&
+    value.no_response===true&&transient.has(value.transport);
+}
 export async function verifyIndependentRegistryAlias(page,options,{
-  timeoutMs=12000
+  timeoutMs=12000,transportDiagnostics=false
 }={}){
   const url=independentRegistryRoute(options?.expectedOgrn);
   if(!url||typeof page?.context!=="function")
     return {status:"review",reason:"invalid_registry_request"};
   let tab;
-  let phase="open_tab";
+  let phase="open_tab",responded=false,tracking=false;
   try {
     tab=await page.context().newPage();
+    if(transportDiagnostics&&typeof tab.on==="function"){
+      tab.on("response",()=>{responded=true;});
+      tab.on("request",r=>{if(r.isNavigationRequest()&&(r.redirectedFrom()||r.url()!==url))responded=true;});
+      tracking=true;
+    }
     phase="navigate";
     // A third-party SPA may commit an HTTP response long before firing
     // DOMContentLoaded. Await only a committed document; the bounded,
@@ -221,7 +242,10 @@ export async function verifyIndependentRegistryAlias(page,options,{
       if(attempt+1<checks)await tab.waitForTimeout(650);
     }
     return {status:"review",reason:"independent_requisites_unavailable"};
-  } catch{
+  } catch(error){
+    if(phase==="navigate"&&transportDiagnostics)
+      return {status:"review",reason:"independent_registry_navigation_failed",
+        no_response:tracking&&!responded,transport:registryTransportCode(error)};
     // Do not disclose the browser exception, target URL, page HTML or
     // identifiers. Distinguish an unreachable site from a broken page
     // reader so the operator can test network access without running Saby.
