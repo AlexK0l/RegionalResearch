@@ -695,16 +695,34 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       }
       await guard();
       need(await toasts().count()===0&&await histories().count()===0,"PREEXISTING_NOTIFICATION");
-      const dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
-      const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
-      // A late notification may have been restored during dialog
-      // hydration. Stop before reservation, not after Save.
-      if(!await quiet()){
+      for(let attempt=0;attempt<2;attempt++){
+        const dialog=await openSabyExportDialog({page,card:card.root,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
+        const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
+        if(await quiet()){
+          prepared={dialog,selection,parallelBefore,peers:[...peers]};emit("prepare",started);return structuredClone(selection);
+        }
         onDiagnostic({stage:"late_export_ui",history_count:await histories().count(),
           states:(await noticeEvidence()).slice(0,8).map(classifySabyExportNotice)});
-        need(false,peers.length?"PARALLEL_UI_BUSY":"LATE_PREEXISTING_NOTIFICATION");
+        need(!peers.length&&!otherKeys().length,"PARALLEL_UI_BUSY");
+        need(attempt===0&&!active&&!poisoned,"LATE_PREEXISTING_NOTIFICATION");
+        // This path is before durable reservation or Save. Close only the
+        // unique visible control inside the verified export dialog.
+        await guard();
+        const dialogs=visible(page.locator(UI.dialog));
+        need(await dialogs.count()===1,"LATE_DIALOG_AMBIGUOUS");
+        const close=visible(dialog.locator('[data-qa="controls-stack-Button__close"][title="Закрыть"]'));
+        need(await close.count()===1,"LATE_DIALOG_CLOSE_AMBIGUOUS");
+        await close.click({timeout:uiTimeout});
+        await dialogs.waitFor({state:"hidden",timeout:uiTimeout});
+        await guard();
+        need(!otherKeys().length,"PARALLEL_UI_BUSY");
+        await reconcileOldNotifications(owner,onDiagnostic);
+        await guard();
+        need(!otherKeys().length&&await quiet()&&lastHistory!==null&&
+          lastHistory.every(r=>r.ready&&!r.pending),"LATE_BASELINE_UNAVAILABLE");
+        onDiagnostic({stage:"late_export_reconciled",new_save:false});
       }
-      prepared={dialog,selection,parallelBefore,peers:[...peers]};emit("prepare",started);return structuredClone(selection);
+      throw Error("SABY_EXPORT_SERIAL_LATE_PREEXISTING_NOTIFICATION");
     },
     async canSubmitPrepared(owner,request){
       if(!prepared||active||poisoned||!sameOwner(card?.owner,owner)||!sameSabyExportSelection(prepared.selection,request))return false;
@@ -1013,3 +1031,4 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
   }
   return adapter;
 }
+
