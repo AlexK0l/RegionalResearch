@@ -12,6 +12,8 @@ import {sabyLocalReceiptDisposition,remainingSabyLocalReceiptSections} from "./s
 import {isSabyProfileUrl,sabyNameMatches} from "./sabyEnrichment.js";
 import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookSupplementSections} from "./sabyWorkbookFirstRecord.js";
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
+import {createSabyReviewNavigation} from "./sabyReviewNavigation.js";
+import {lookupSabyRegistrationHint} from "./sabyRegistrationHint.js";
 import {parseSabyReportOnce} from "./sabyReportNameCheck.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
@@ -72,6 +74,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     exportFirstResult:String(env.SABY_STAGE12_FIRST_RESULT_ENABLED??"true").toLowerCase()==="true",
     exportDetailRecovery:
     String(env.SABY_STAGE12_DETAIL_RECOVERY_ENABLED??"false").toLowerCase()==="true"};
+  const optimized=lookupSettings.reportNameCheck&&lookupSettings.exportFirstResult&&
+    env.SABY_STAGE12_REVIEW_NAVIGATION_ENABLED==="true";
+  const reviewFor=optimized?createSabyReviewNavigation({baselineState,sweepId,account:settings.login}):null;
+  const settingsFor=task=>reviewFor?{...lookupSettings,reviewNav:reviewFor(task)}:lookupSettings;
+  if(optimized&&String(env.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()==="true"&&settings.login)
+    lookupSettings.lookupRegistration=target=>lookupSabyRegistrationHint({env,login:settings.login,...target});
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   // This is an inert catalog page, not another mutation-capable export
@@ -159,7 +167,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   };
   const lookup=async(l,row)=>{
     if(await reusable(l,row)){emit("stage12_lookup_reused",{inn:row.inn});return l.card;}
-    await pace();l.card=await openCard(l.page,row,lookupSettings,{sourceRow:l.task.row,onEvent,
+    await pace();l.card=await openCard(l.page,row,settingsFor(l.task),{sourceRow:l.task.row,onEvent,
       ...(catalogResolver?{catalogResolver}:{})});
     l.evidence=await readEvidence(l.page,l.card,{onEvent});return l.card;
   };
@@ -277,7 +285,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
       // dialog is not a valid contact/fleet scope.
       if(!error&&!prepared?.selection)return collectOnCard(l.page,task.row,settings,mask,l.card);
     }
-    await pace();return collectCard(l.page,task.row,lookupSettings,mask);
+    await pace();return collectCard(l.page,task.row,settingsFor(task),mask);
   };
   // Resume only previously acknowledged receipt keys using their
   // original pre-Save evidence. A failed/missing history remains blocked;
@@ -532,7 +540,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           let observation;
           try{observation=await parseSabyReportOnce({bytes:d.bytes,ticket:t,evidence:x.prepared.evidence,
             row:x.task.row,page:l.page,parse:parseSabyExportPilot,enabled:lookupSettings.reportNameCheck,
-            onCheck:reason=>emit("stage12_report_name_check",{inn:x.task.inn,reason,new_save:false})});}
+            lookupRegistration:lookupSettings.lookupRegistration,
+            onCheck:(reason,diagnostic)=>emit("stage12_report_name_check",{
+              inn:x.task.inn,reason,diagnostic,new_save:false})});}
           catch(e){
             const parse_code=sabyNativeParseCode(e);
             await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),

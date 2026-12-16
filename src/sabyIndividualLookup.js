@@ -19,6 +19,7 @@ import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js
 import {classifySabyIpOwner,isSabyExplicitIp,sameSabyIpFullName} from "./sabyIpOwner.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
 import {checkSabyReportNames} from "./sabyReportNameCheck.js";
+import {trySabyReviewRoute} from "./sabyReviewNavigation.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
 export class SabyIndividualReview extends Error{
  constructor(code,scope="company"){super(code);this.code=code;this.scope=scope;
@@ -110,14 +111,65 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    fail("card_legal_name_unverified");
  }
  const started=performance.now();let submitted=false,stage="catalog",silentRecovered=false;
- // Reuse the production transport observer, before navigation. Only
- // counts are recorded; no new API call or hidden provider state.
+ const verifyAlias=async(card,unique)=>{
+   // The actual card title is the positively observed own title.
+   // The result cell also includes the city/activity, and is not
+   // a reliable legal-name string for the independent alias proof.
+   let alias=await verifySabyPublicNameFallback(p,inn,name,{
+     reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
+   },{selectedSearchTitle:card.title,maxHydrationPolls:1});
+   emit({stage:"registered_alias_outcome",...safeSabyAliasDiagnostic(alias)});
+   // Never override a contradiction, a failed independent lookup or a
+   // changed route. The historical report is only an OGRN lookup hint.
+   if(settings.reportNameCheck===true&&!alias?.ok&&p.url()===card.route&&
+     alias?.public_verification?.reason==="public_route_untrusted"&&
+     alias?.private_registry?.reason==="private_registry_triplet_missing"&&
+     alias.private_registry.attempted===false){
+     alias=await checkSabyReportNames({page:p,row,inn,kpp:card.kpp,title:card.title,route:card.route,
+       lookupRegistration:settings.lookupRegistration});
+     if(!alias.ok&&unique&&["report_anchor_missing","report_registry_unverified",
+         "report_verification_unavailable"].includes(alias.reason)&&p.url()===card.route&&
+         settings.reviewNav?.remember?.(row,card))
+       emit({stage:"name_retry_route_recorded"});
+     emit({stage:"report_name_check",reason:alias.reason,accepted:alias.ok});
+   }
+   if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
+     const current=await readSabyIndividualOwner(p,inn);
+     if(current&&JSON.stringify(current)===JSON.stringify(card)){
+       emit({stage:"registered_alias_verified"});
+       return {identity:alias.identity,verifiedRoute:card.route};
+     }
+   }
+   fail("card_legal_name_unverified");
+ };
+ // Observe only request counts before navigation.
  const transport=observeSabySearchTransport(p,inn,{armed:false});
  try{
+   const retry=settings.reportNameCheck===true&&settings.publicIdentityFallback===true&&
+     settings.reviewNav?.take?.(row);
+   if(retry){
+     stage="retry_navigation";
+     const probe=await trySabyReviewRoute(p,retry,waitOwner,settings.timeoutMs||45000);
+     if(probe?.blocked)fail("search_service_unavailable","systemic");
+     const hit=Boolean(probe?.card&&retry.inn===inn&&retry.name===row["Организация"]&&
+       classifySabyIndividualOwner({inn,name,kpps,card:probe.card})==="card_legal_name_unverified");
+     emit({stage:"name_retry_route",hit,elapsed_ms:Math.round(performance.now()-started)});
+     if(hit){
+       transport.stop();
+       if(timing)timing.search_ms=Math.round(performance.now()-started);
+       stage="registered_alias";
+       return await verifyAlias(probe.card,false);
+     }
+   }
+   stage="catalog";
    let mounted=list(p)?await readDirectSabyCatalog(p,inn):null;
+   let coldStart=null;
    if(!mounted||mounted.panelOpen){
      const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
-     if(!n.historyHit)await sleep(1400);
+     if(!n.historyHit){
+       if(settings.reviewNav)coldStart=performance.now();
+       else await sleep(1400);
+     }
    }
    if(!list(p))fail("search_input_failed","systemic");
    // The real list and the dedicated input are sufficient to start.
@@ -130,7 +182,21 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      }
      return state;
    };
-   let baseline=await ready();
+   // waitDirectCatalog requires two matching visible states 350 ms apart.
+   // Shorten the initial sleep only for a populated, editable cold list.
+   // Keep the original quiet period for silent-query and filter recovery.
+   let baseline=null;
+   if(coldStart!==null){
+     baseline=await waitDirectCatalog(p,inn,s=>!s.busy&&!s.panelOpen&&!s.capped&&
+       !s.serviceError&&!s.explicitEmpty&&s.visibleRows>0&&s.innCells>0,1000);
+     if(baseline){
+       const field=p.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
+       if(await field.count()!==1||!await field.isEditable({timeout:300}).catch(()=>false)||!list(p))baseline=null;
+     }
+     if(!baseline)await sleep(Math.max(0,1400-(performance.now()-coldStart)));
+     emit({stage:"cold_catalog_probe",ready:!!baseline,elapsed_ms:Math.round(performance.now()-coldStart)});
+   }
+   baseline??=await ready();
    emit({stage:"catalog_ready",list:safeListDiag(baseline)});
    const findSearch=async(page,{timeoutMs=5000}={})=>{
      const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
@@ -284,29 +350,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(inn.length===10&&code==="card_legal_name_unverified"&&!card.ceased&&!card.branch&&!selected.branch&&
       settings.publicIdentityFallback===true){
      stage="registered_alias";
-     // The actual card title is the positively observed own title.
-     // The result cell also includes the city/activity, and is not
-     // a reliable legal-name string for the independent alias proof.
-     let alias=await verifySabyPublicNameFallback(p,inn,name,{
-       reason:"legal_name_not_verified",detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}
-     },{selectedSearchTitle:card.title,maxHydrationPolls:1});
-     emit({stage:"registered_alias_outcome",...safeSabyAliasDiagnostic(alias)});
-     // Never override a contradiction, a failed independent lookup or a
-     // changed route. The historical report is only an OGRN lookup hint.
-     if(settings.reportNameCheck===true&&!alias?.ok&&p.url()===card.route&&
-       alias?.public_verification?.reason==="public_route_untrusted"&&
-       alias?.private_registry?.reason==="private_registry_triplet_missing"&&
-       alias.private_registry.attempted===false){
-       alias=await checkSabyReportNames({page:p,row,inn,kpp:card.kpp,title:card.title,route:card.route});
-       emit({stage:"report_name_check",reason:alias.reason,accepted:alias.ok});
-     }
-     if(alias?.ok&&alias.identity?.kpp===card.kpp&&p.url()===card.route){
-       const current=await readSabyIndividualOwner(p,inn);
-       if(current&&JSON.stringify(current)===JSON.stringify(card)){
-         emit({stage:"registered_alias_verified"});
-         return {identity:alias.identity,verifiedRoute:card.route};
-       }
-     }
+     return await verifyAlias(card,state.rows.length===1);
    }
    fail(code);
  }catch(e){

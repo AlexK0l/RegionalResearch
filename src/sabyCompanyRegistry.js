@@ -239,6 +239,33 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       need(sabyRegistryDigest(x.body)===payloadHash,"OBSERVATION_HASH");
       return JSON.parse(x.body);
     };
+    // A numeric search hint only. Scope to one account and require one
+    // unambiguous bulk identity. A native observation can veto the hint,
+    // never supply it. Validate the original hashed payload, not just
+    // the fast projection, before using that number in a registry lookup.
+    const registrationHint=inn=>{
+      if(!readOnly||!/^\d{10}$/.test(inn)||!verifiedInnChecksum(inn))return null;
+      const records=lookup.all(inn,account);
+      if(!records.length||records.length>500)return null;
+      const bulk=records.filter(x=>x.kind==="bulk");
+      if(!bulk.length||bulk.length>32)return null;
+      let first=null;
+      for(const x of bulk){
+        if(!["all","fleet_any"].includes(x.scope)||!hex(x.source_ref)||
+           x.id!==sabyRegistryDigest(JSON.stringify([account,"bulk",x.source_ref,x.source_ref])))return null;
+        const body=observation({sourceId:x.id,payloadHash:x.payload_hash});
+        if(!body||body.inn!==inn||!body.ogrn||!body.name||!body.kpp)return null;
+        const {raw,...projection}=body;
+        if(JSON.stringify(projection)!==x.body)return null;
+        if(first&&(first.kpp!==body.kpp||first.ogrn!==body.ogrn||first.name!==body.name))return null;
+        first??={inn,kpp:body.kpp,ogrn:body.ogrn,name:body.name,payload_hash:x.payload_hash};
+      }
+      for(const x of records){
+        const p=JSON.parse(x.body);
+        if(p.inn!==inn||p.kpp!==first.kpp||p.ogrn&&p.ogrn!==first.ogrn)return null;
+      }
+      return first;
+    };
     const resolve=(row,{navigationOnly=false}={})=>{
       const inn=sabyInn(row?.["ИНН"]),name=label(row?.["Организация"]);
       if(!verifiedInnChecksum(inn)||!name)return {status:"unmatched"};
@@ -331,7 +358,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
       importRegionalBulkRows:input=>importRegionalBulkRows({...input,db,account,filename,readOnly,
         normalizeRow:normalizeSabyBulkRow,validateRow,contacts:bulkContacts,validInn:verifiedInnChecksum}),
       regionalImportInfo:id=>regionalImportInfo(db,account,id),
-      resolve,resolveOfficialBulk,hasPositiveFleet,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
+      resolve,resolveOfficialBulk,registrationHint,hasPositiveFleet,observation,summary,sourceInfo,hasCompetingPhoneClaim,close:()=>db.close()};
   }catch(e){db.close();throw e;}
 }
 

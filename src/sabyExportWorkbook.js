@@ -6,6 +6,7 @@ import {createHash} from "node:crypto";
 import {inflateRawSync} from "node:zlib";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {parsePhoneEntries} from "./phoneExport.js";
+import {sameSabyExplicitLegalForm,sabyAnchoredHeadNames} from "./sabyOfficialHeadMatch.js";
 import {matchedSabyNativeReportNames} from "./sabyNativeRegisteredNames.js";
 import {parseSabyMoneyRub} from "./sabyFinancials.js";
 import {isSabyTruckVehicleLabel} from "./sabyVehicleLabels.js";
@@ -261,7 +262,20 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   need(kpp===expected.kpp,"IDENTITY_MISMATCH_KPP");
   need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
   const independentlyRegistered=matchedSabyNativeReportNames(expected,fullName,shortName);
-  need(sabyNameMatches(fullName,shortName)||independentlyRegistered,"IDENTITY_MISMATCH_FULL_SHORT_NAME");
+  if(!sabyNameMatches(fullName,shortName)&&!independentlyRegistered){
+    // Diagnostic only. No raw captions or identifiers in the exception.
+    // These flags never relax the rejection or authorize an alias.
+    const error=Error("SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME");
+    try{
+      error.nameReview=Object.freeze({
+        owner_match:sabyNameMatches(name,shortName)?"short":sabyNameMatches(name,fullName)?"full":"neither",
+        explicit_form_match:sameSabyExplicitLegalForm(fullName,shortName),
+        abbreviation_pattern:sabyAnchoredHeadNames(fullName,shortName),
+        ogrn_present:ogrn!==null
+      });
+    }catch{/* Preserve the original rejection even for unusual text. */}
+    throw error;
+  }
   need(sabyNameMatches(name,shortName)||independentlyRegistered,"IDENTITY_MISMATCH_EXPECTED_NAME");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>

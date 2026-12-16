@@ -8,6 +8,7 @@ import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
 import {sameRegisteredName,verifyIndependentRegistryAlias} from "./sabyIndependentNameBridge.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
   extractSabyPrivateRegistryTriplet} from "./sabyPublicIdentityFallback.js";
+import {eligibleRegistrationHint} from "./sabyRegistrationHint.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 
 const method="registered_independent_private_requisites";
@@ -20,13 +21,20 @@ const digest=b=>createHash("sha256").update(b).digest("hex");
 // Exact current private INN and KPP, unchanged heading and route across
 // three scoped reads. Never replace a contradictory or malformed OGRN.
 export async function checkSabyReportNames({page,row,inn,kpp,title,route,
-  verify=verifyIndependentRegistryAlias,now=Date.now()}={}){
+  verify=verifyIndependentRegistryAlias,now=Date.now(),lookupRegistration}={}){
   try{
     const name=String(row?.["Организация"]??"").trim();
     if(invalid(name)||invalid(title)||!sameSabyExplicitLegalForm(name,title)||
       !route||safeSabyNavigationUrl(route)!==route||route!==page.url())
       return reject("report_scope_unverified");
-    const report=sabyOfficialBulkOwner(row,{now});
+    let report=sabyOfficialBulkOwner(row,{now});
+    // A stale, invalid or conflicting annual report must never be
+    // bypassed with a different source. No workbook title is consulted.
+    if(!report&&typeof lookupRegistration==="function"&&
+       !Object.hasOwn(row?.__evidence||{},"girbo_finance_backfill")){
+      const candidate=await lookupRegistration({inn});
+      report=eligibleRegistrationHint({row,inn,kpp,title,candidate});
+    }
     if(!report||report.inn!==inn||report.kpp!==kpp)return reject("report_anchor_missing");
     const {ogrn,registered_names:prior}=report;
     const read=async()=>{
@@ -57,9 +65,12 @@ export async function checkSabyReportNames({page,row,inn,kpp,title,route,
       return reject("report_alias_conflict");
     const alias=normalizedSabyNativeNames({name,registered_alias:{method,full_name:full,visible_name:short}});
     if(!alias||!await read())return reject("report_final_owner_mismatch");
-    return {ok:true,reason:"report_registry_verified",alias,ogrn,projection:report.projection_sha256,
+    const catalog=report.catalog_payload_sha256;
+    return {ok:true,reason:catalog?"catalog_registry_verified":"report_registry_verified",alias,ogrn,
+      ...(catalog?{catalog_payload_sha256:catalog}:{projection:report.projection_sha256}),
       identity:{inn,kpp,name,verified:true,registered_name:full,public_title:title,
-        verification:method,private_pair_basis:"scoped_private_pair_independent_report"}};
+        verification:method,private_pair_basis:catalog?
+          "scoped_private_pair_independent_catalog":"scoped_private_pair_independent_report"}};
   }catch{return reject("report_verification_unavailable");}
 }
 
@@ -67,7 +78,7 @@ export async function checkSabyReportNames({page,row,inn,kpp,title,route,
 // download controls, storage, recovery or a new ticket. Reparse the same
 // immutable bytes once through the unmodified strict two-sheet parser.
 export async function parseSabyReportOnce({bytes,ticket,evidence,row,page,parse,enabled=false,
-  verify,onCheck=()=>{}}){
+  verify,lookupRegistration,onCheck=()=>{}}){
   const owner=ticket.owner;
   try{return parse(bytes,owner,ticket,evidence);}
   catch(original){
@@ -76,8 +87,8 @@ export async function parseSabyReportOnce({bytes,ticket,evidence,row,page,parse,
       !Buffer.isBuffer(bytes))throw original;
     const hash=digest(bytes);
     const check=await checkSabyReportNames({page,row,inn:owner.inn,kpp:owner.kpp,
-      route:owner.source_url,title:owner.name,verify});
-    onCheck(check.reason);
+      route:owner.source_url,title:owner.name,verify,lookupRegistration});
+    onCheck(check.reason,original.nameReview);
     if(!check.ok||digest(bytes)!==hash)throw original;
     const expected={...owner,ogrn:check.ogrn,registered_alias:check.alias};
     const result=parse(bytes,expected,ticket,evidence);
@@ -85,6 +96,7 @@ export async function parseSabyReportOnce({bytes,ticket,evidence,row,page,parse,
       result.identity.inn!==owner.inn||result.identity.kpp!==owner.kpp||
       result.identity.ogrn!=null&&result.identity.ogrn!==check.ogrn)throw original;
     return {...result,registered_name_check:{provider:"tbank",ogrn:check.ogrn,
-      report_projection_sha256:check.projection}};
+      ...(check.catalog_payload_sha256?{catalog_payload_sha256:check.catalog_payload_sha256}:
+        {report_projection_sha256:check.projection})}};
   }
 }
