@@ -157,6 +157,24 @@ export function canReuseSabyCompletedHistory(previous,snapshots,key){
   if(!snapshots.every(rows=>Array.isArray(rows)&&rows.every(r=>known.has(r.receipt_key)&&r.ready===true&&!r.pending)))return false;
   return snapshots.slice(-2).every(rows=>inspectSabySerialReady(rows,key)==="ready");
 }
+// After a session rebuild the UI may restore old exports after the first
+// card check. Reconcile outside the dialog, using the existing history proof.
+export async function settleRestoredExport({quiet,guard,hasPeer,reconcile,emit,wait=sleep}){
+  for(let poll=0;poll<=30;poll++){
+    if(hasPeer())throw Error("SABY_EXPORT_SERIAL_PARALLEL_UI_BUSY");
+    if(!await quiet()){
+      await guard();
+      if(hasPeer())throw Error("SABY_EXPORT_SERIAL_PARALLEL_UI_BUSY");
+      emit({stage:"restored_export_seen",poll});
+      await reconcile();
+      await guard();
+      if(hasPeer()||!await quiet())throw Error("SABY_EXPORT_SERIAL_PREEXISTING_NOTIFICATION");
+      return;
+    }
+    if(poll<30)await wait(500);
+  }
+  emit({stage:"restored_export_quiet"});
+}
 export function classifySabyExportNotice(evidence){
   if(evidence?.header_count!==1||evidence?.success===evidence?.secondary||
     typeof evidence?.ready_message!=="boolean")return "unknown";
@@ -661,7 +679,12 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
         parallelBefore=await parallel.peerWindow(owner,peers);
         need(parallelBefore&&await quiet(),"PARALLEL_UI_BUSY");
       }else{
+        const cold=first&&lastHistory===null;
         await reconcileOldNotifications(owner,onDiagnostic);
+        if(cold&&lastHistory===null&&process.env.SABY_STAGE12_RESTORE_WAIT==="1"){
+          await settleRestoredExport({quiet,guard,hasPeer:()=>otherKeys().length>0,
+            reconcile:()=>reconcileOldNotifications(owner,onDiagnostic),emit:onDiagnostic});
+        }
         const shared=parallel?.readBaseline?.();
         if(shared){
           lastHistory=mergeSabySerialBaseline(lastHistory||[],shared);
@@ -676,7 +699,11 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       const selection=await configureSabyExportDialog({dialog,verifyOwner:card.verifyOwner,timeout:uiTimeout,onDiagnostic});
       // A late notification may have been restored during dialog
       // hydration. Stop before reservation, not after Save.
-      need(await quiet(),peers.length?"PARALLEL_UI_BUSY":"LATE_PREEXISTING_NOTIFICATION");
+      if(!await quiet()){
+        onDiagnostic({stage:"late_export_ui",history_count:await histories().count(),
+          states:(await noticeEvidence()).slice(0,8).map(classifySabyExportNotice)});
+        need(false,peers.length?"PARALLEL_UI_BUSY":"LATE_PREEXISTING_NOTIFICATION");
+      }
       prepared={dialog,selection,parallelBefore,peers:[...peers]};emit("prepare",started);return structuredClone(selection);
     },
     async canSubmitPrepared(owner,request){
