@@ -17,8 +17,7 @@ USER = SERVICE = "regionalresearch"
 OLD = "71a02a67b04049cea9af35f1c7a8512f0b2af4f3"
 NEW = "e966630e80aa9d827ef7775cb47f18459e8de75b"
 BRANCH = "wip/saby-verified-names-20261216"
-AUDIT = "05a9fee8c93a437b8760e858ebe31dfc09350a03"
-AUDIT_PATH = "scripts/saby-continuation-audit.mjs"
+AUDIT_BLOB = "475b305ef37df019de21b9d0e29387b9babde180"
 DROP = Path("/etc/systemd/system/regionalresearch.service.d/64-saby-report-names.conf")
 FLAG = "SABY_STAGE12_REPORT_NAME_CHECK_ENABLED"
 CHANGES = {"src/saby"+x+".js" for x in ("Browser","CardReadiness","ExportSerialAdapter",
@@ -40,18 +39,29 @@ async function get(path){
 }
 const {jobs,queue}=await get(""),j=jobs.find(x=>x.id===job);
 if(!j||j.mode!=="saby_only"||j.region!=="Рязанская область")throw Error("CHILD_NOT_FOUND");
-const idle=queue.active===0&&queue.pending===0&&
- jobs.every(x=>["completed","failed","cancelled","canceled"].includes(x.state));
+const terminal=x=>["completed","failed","cancelled","canceled"].includes(x.state);
+const idle=queue.active===0&&queue.pending===0&&jobs.every(terminal);
+const latest=jobs[0]?.id===job&&!jobs.some(x=>x.id!==job&&x.createdAt>j.createdAt);
+const alone=latest&&queue.pending===0&&jobs.every(x=>x.id===job||terminal(x));
+if(process.argv[2]==="poll"){
+ console.log(JSON.stringify({latest,alone,idle,state:j.state,percent:j.percent}));
+ process.exitCode=0;
+}else{
 const cp=await get("/"+job+"/checkpoint"),s=cp.saby_pass_state;
 if(cp.source_mode!=="saby"||!cp.saby_continuation_source_job_id||!cp.saby_continuation_root_job_id||
  cp.saby_continuation_root_job_id!==cp.saby_whole_region_run?.root_source_id||
  cp.saby_continuation_root_job_id!==env.SABY_STAGE12_WHOLE_REGION_SOURCE_JOB_ID||
  !s?.xlsx_pipeline_id||!Array.isArray(s.attempted)||!Array.isArray(s.planned_inns))throw Error("SCOPE");
-console.log(JSON.stringify({parent:cp.saby_continuation_source_job_id,idle,latest:jobs[0]?.id===job,
+console.log(JSON.stringify({parent:cp.saby_continuation_source_job_id,idle,latest,alone,
  state:j.state,phase:cp.phase,attempts:s.attempted.length,planned:s.planned_inns.length,
+ retry:s.attempted.filter(v=>v.startsWith("retry:")).length,pass_total:cp.saby_stats?.passTotal,
+ pass_done:cp.saby_stats?.passProcessed,finished:cp.saby_stats?.fullSweepCompleted===true,
+ scope:createHash("sha256").update(JSON.stringify([cp.saby_continuation_root_job_id,
+ cp.saby_continuation_source_job_id,s.xlsx_pipeline_id,s.planned_inns])).digest("hex"),
  full:s.attempted.filter(v=>v.startsWith("full:")).length,blocked:cp.saby_stats?.xlsxBlocked===true,
  digest:createHash("sha256").update(JSON.stringify([cp.saby_continuation_root_job_id,
  s.xlsx_pipeline_id,s.attempted,s.planned_inns,cp.final_result])).digest("hex")}));
+}
 """
 
 def need(ok,reason):
@@ -64,12 +74,41 @@ def run(*a, **kw):
 def git(*a):
     return run(*AS,"git",*a,stdout=sp.PIPE,text=True).stdout.strip()
 
-def probe(job, quiet=False):
-    p=run(*NODE,PROBE,job,stdout=sp.PIPE,stderr=sp.PIPE if quiet else None,text=True,timeout=50)
+def probe(job, quiet=False, poll=False):
+    p=run(*NODE,PROBE,job,"poll" if poll else "full",stdout=sp.PIPE,stderr=sp.PIPE if quiet else None,text=True,timeout=50)
     return json.loads(p.stdout)
 
+def wait_for_target(job,initial,seconds=21600):
+    # Only ever wait for this single running job. No POST, resume,
+    # service management or browser work while the queue is busy.
+    if initial["state"]!="active" or not initial["alone"]:
+        return initial
+    deadline=time.monotonic()+seconds
+    last=None
+    while True:
+        remaining=deadline-time.monotonic()
+        need(remaining>0,"WAIT_TIMEOUT_NO_CHANGES")
+        status=probe(job,poll=True)
+        need(status["latest"] and status["alone"],"QUEUE_CHANGED_NO_CHANGES")
+        if status["state"]=="completed" and status["idle"]:
+            break
+        need(status["state"] in ("active","completed"),"TARGET_STOPPED_NO_CHANGES")
+        mark=(status["state"],status.get("percent"))
+        if mark!=last:
+            print("WAITING_FOR_CURRENT_JOB",time.strftime("%Y-%m-%dT%H:%M:%S%z"),*mark,flush=True)
+            last=mark
+        time.sleep(min(30,remaining))
+    # Wait for the matching JOB_FINISH entry before taking a single
+    # report. The API can show completed just before the journal flush.
+    time.sleep(2)
+    final=probe(job)
+    need(final["latest"] and final["idle"] and final["state"]=="completed" and
+         final["scope"]==initial["scope"] and final["full"]>=initial["full"] and
+         final["attempts"]>=initial["attempts"],"CONTINUATION_CHANGED_NO_CHANGES")
+    return final
+
 def report(job,parent):
-    code=git("show",AUDIT+":"+AUDIT_PATH)
+    code=git("cat-file","blob",AUDIT_BLOB)
     fd,name=tempfile.mkstemp(prefix="rr-saby-audit-",suffix=".json",dir="/root")
     try:
         with os.fdopen(fd,"wb") as out, sp.Popen(["journalctl","-u",SERVICE,"--since",
@@ -95,6 +134,9 @@ def reconciled(d):
     n=parsed+rejected
     runs=[d["parent"],d["child"]]
     return (all(r["finished"] and r.get("new_openai_requests") is False for r in runs)
+        and c.get("cursor_duplicate_keys")==0 and c.get("stored_visits_without_log")==0
+        and all(not r["visits"].get("repeat_same_phase") for r in runs)
+        and c["full"]+c["retry"]==c["attempts"]
         and not c["blocked"] and not c["circuit_open"] and c["logged_visits_absent"]==0
         and not any(s[k] for k in ("artifact_issues","repeat_inn_in_log","duplicate_inns",
             "duplicate_receipts","orders_missing_from_ledger"))
@@ -193,6 +235,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("job")
     parser.add_argument("--install",action="store_true")
+    parser.add_argument("--wait",action="store_true",help="Wait up to six hours for this active job only")
     args=parser.parse_args()
     need(os.geteuid()==0 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",args.job),"ROOT_AND_JOB_REQUIRED")
     os.umask(0o077)
@@ -201,7 +244,11 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         run("systemctl","is-active","--quiet",SERVICE)
         before=probe(args.job)
-        print("CHECKPOINT", {k:before[k] for k in ("state","phase","idle","attempts","full","planned","blocked")},flush=True)
+        fields=("state","phase","idle","attempts","full","retry","pass_done","pass_total","planned","blocked","finished")
+        print("CHECKPOINT", {k:before.get(k) for k in fields},flush=True)
+        if args.wait and before["state"]=="active":
+            before=wait_for_target(args.job,before)
+            print("CHECKPOINT_AFTER_WAIT", {k:before.get(k) for k in fields},flush=True)
         data=report(args.job,before["parent"])
         if not before["idle"] or before["state"]!="completed" or not before["latest"]:
             print("BUSY_OR_NEWER_JOB_NO_CHANGES")

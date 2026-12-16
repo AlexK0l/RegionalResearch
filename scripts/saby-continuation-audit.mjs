@@ -26,9 +26,24 @@ async function get(route){
 }
 function runStats(){
   return {started:false,finished:false,from_attempts:null,plans:[],visits:codes(),review:codes(),aliases:codes(),
+    by_phase:codes(),order_phase:codes(),rejected_by_code:codes(),rollup:null,
     ip_name_reviews:0,late_seen:0,late_reconciled:0,deferrals:0,clicks:0,orders:[],parsed:0,rejected:0,
     checkpoints_ms:0,steps:codes(),readiness:codes(),timeouts:codes(),same_card:0,
     session_count:0,export_steps_ms:codes(),fleet_outcomes:codes(),first_log:null,last_log:null};
+}
+// Summarize the two passes independently. A retry is a visit, not an
+// additional Excel order. Never expose raw page text or arbitrary log fields.
+const numbers=(source,fields)=>Object.fromEntries(fields.filter(k=>Number.isSafeInteger(source?.[k])&&source[k]>=0)
+  .map(k=>[k,source[k]]));
+function summary(d){
+  const counts=["commercial","eligible","invalid","duplicates","unresolved","phones_missing",
+    "emails_missing","employees_missing","revenue_missing","fleet_missing","prior_saby_evidence"];
+  return {before:numbers(d.baseline,counts),after:numbers(d.after,counts),
+    completed:d.full_sweep_completed===true,no_openai_requests:d.no_openai_requests===true,
+    timing:numbers(d.regional_timing,["segments","recorded_active_ms","segment_ms"]),
+    workload:numbers(d.regional_workload,["attempts","unique_visited","repeat_visits","owners_with_repeats"]),
+    scheduling:numbers(d.retry_scheduling,["companies","contact_sections_avoided","fleet_sections_avoided","visits_avoided"]),
+    native:numbers(d.native_metrics,["cacheHits","visibleCards","cardFallbacks","reusedLookups","recoveredReceipts","blockedRecoveries"])};
 }
 async function main(){
   requireOk(uuid(child)&&uuid(parent)&&child!==parent,'JOB_IDS');
@@ -36,12 +51,12 @@ async function main(){
   const account=hash(env.SABY_LOGIN.trim().toLowerCase());
   const a=runStats(),b=runStats(),jobs=new Map([[parent,a],[child,b]]);
   const problems=new Set(),outcomes=new Map(),people=new Set(),attempts=new Set();
-  const prepareMs=new Map();let active=null;
+  const prepareMs=new Map(),namePhases=new Map();let active=null,phase="unknown";
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     if(line.length>200000)continue;
     const m=/\[([A-Z_0-9]+)\] (\{.*\})\s*$/.exec(line);if(!m)continue;
     const k=m[1];let d;try{d=JSON.parse(m[2])}catch{continue}
-    if(k==='JOB_START'){active=jobs.get(d.id);if(active){prepareMs.clear();requireOk(d.mode==='saby_only'&&!active.started,'AMBIGUOUS_RUN');active.started=true}continue}
+    if(k==='JOB_START'){active=jobs.get(d.id);if(active){prepareMs.clear();phase="unknown";requireOk(d.mode==='saby_only'&&!active.started,'AMBIGUOUS_RUN');active.started=true}continue}
     if(!active)continue;
     const time=line.split(' ',1)[0];
     if(/^\d{4}-\d{2}-\d{2}T/.test(time)&&Number.isFinite(Date.parse(time))){
@@ -53,7 +68,21 @@ async function main(){
       if(s===b)requireOk(d.source_job_id===parent,'WRONG_PARENT');
       s.from_attempts=d.prior_attempts;s.new_openai_requests=d.new_openai_requests;
     }
-    if(k==='SABY_SECTION_PLAN')s.plans.push({phase:safe(d.phase),scheduled:d.scheduled,visited:d.visited});
+    if(k==='SABY_WHOLE_REGION_RESULT')s.rollup=summary(d);
+    if(k==='SABY_SECTION_PLAN'){
+      phase=safe(d.phase);
+      s.plans.push({phase,scheduled:d.scheduled,visited:d.visited});
+    }
+    if(k==='SABY_SECTION_TIMING'||k==='SABY_SECTION_REVIEW'){
+      const agg=s.by_phase[safe(d.phase)]??={totals:codes(),review:codes(),requested:codes()};
+      if(k==='SABY_SECTION_TIMING'){
+        for(const [key,n] of Object.entries(numbers(d,["visit_ms","checkpoint_ms","saved_card_hits","saved_card_misses",
+          "full_searches","ready_contacts_ms","ready_financials_ms","ready_fleet_ms","contacts_ms","financials_ms","fleet_ms"])))
+          tick(agg.totals,key,n);
+        const sections=["contacts","financials","trucks"].filter(key=>d[key]===true).join("+");
+        tick(agg.requested,sections||"unspecified");
+      }else tick(agg.review,safe(d.code));
+    }
     if(k==='SABY_SECTION_TIMING'){
       const key=d.phase+':'+i; if(attempts.has(key))tick(s.visits,'repeat_same_phase');
       attempts.add(key);tick(s.visits,safe(d.phase));s.checkpoints_ms+=Number(d.checkpoint_ms)||0;
@@ -61,7 +90,11 @@ async function main(){
     if(k==='SABY_SECTION_REVIEW'){
       tick(s.review,safe(d.code));
       if(d.code==='card_legal_name_unverified'){
-        if(corp(i))problems.add(i);
+        if(corp(i)){
+          problems.add(i);
+          if(!namePhases.has(i))namePhases.set(i,new Set());
+          namePhases.get(i).add(safe(d.phase));
+        }
         else if(/^\d{12}$/.test(i)){s.ip_name_reviews++;people.add(i)}
       }
     }
@@ -86,9 +119,9 @@ async function main(){
       case 'late_export_reconciled':if(d.new_save===false)s.late_reconciled++;break;
       case 'stage12_owner_deferred':s.deferrals++;break;
       case 'save_click_start':s.clicks++;break;
-      case 'stage12_export_in_flight':if(corp(i)){s.orders.push(i);tick(s.export_steps_ms,'prepare',prepareMs.get(i)||0)}break;
+      case 'stage12_export_in_flight':if(corp(i)){s.orders.push(i);tick(s.order_phase,phase);tick(s.export_steps_ms,'prepare',prepareMs.get(i)||0)}break;
       case 'stage12_export_parsed':s.parsed++;break;
-      case 'stage12_export_rejected':s.rejected++;break;
+      case 'stage12_export_rejected':s.rejected++;tick(s.rejected_by_code,safe(d.parse_code));break;
       case 'stage12_same_card_supplement':s.same_card++;break;
     }
   }
@@ -131,7 +164,8 @@ async function main(){
     const query=db.prepare("SELECT DISTINCT o.kpp,json_extract(p.projection,'$.name') AS name,json_extract(p.projection,'$.ogrn') AS ogrn FROM observations o JOIN sources s ON s.id=o.source_id JOIN payloads p ON p.hash=o.payload_hash WHERE s.account=? AND o.inn=? AND s.kind='bulk' ORDER BY o.kpp,name,ogrn LIMIT 11");
     for(const i of new Set([...problems,...rejected.keys()])){
       const row=sources.get(i),bulk=query.all(account,i),v=row?.__evidence?.girbo_finance_backfill?.projection;
-      rows.push({inn:i,source:caption(row?.['Организация']),name_review:problems.has(i),rejection:rejected.get(i)||null,
+      rows.push({inn:i,source:caption(row?.['Организация']),name_review:problems.has(i),
+        name_review_phases:[...(namePhases.get(i)||[])],rejection:rejected.get(i)||null,
         bulk_truncated:bulk.length>10,bulk:bulk.slice(0,10).map(x=>({name:caption(x.name),kpp:x.kpp,ogrn:/^\d{13}$/.test(x.ogrn)?x.ogrn:null,
           same_triplet_as_saved_report:!!v&&v.inn===i&&v.kpp===x.kpp&&/^\d{13}$/.test(x.ogrn)&&v.ogrn===x.ogrn}))});
     }
@@ -139,7 +173,9 @@ async function main(){
   const all=[...a.orders,...b.orders],receipts=items.map(x=>x.receipt_key).filter(Boolean);
   for(const run of [a,b]){run.order_count=run.orders.length;delete run.orders}
   const keys=s.attempted,stored=new Set(keys);
-  const result={version:1,parent:a,child:b,checkpoint:{phase:safe(cp.phase),phase_index:s.phase_index,
+  const result={version:2,parent:a,child:b,checkpoint:{phase:safe(cp.phase),phase_index:s.phase_index,
+    retry:keys.filter(x=>x.startsWith('retry:')).length,unique_visited:unique(keys.map(x=>x.split(':')[1])),
+    cursor_duplicate_keys:keys.length-stored.size,stored_visits_without_log:keys.filter(k=>!attempts.has(k)).length,
     full:keys.filter(x=>x.startsWith('full:')).length,attempts:keys.length,finished:cp.saby_stats?.fullSweepCompleted===true,
     circuit_open:cp.saby_stats?.circuitOpen,pass_total:cp.saby_stats?.passTotal,pass_done:cp.saby_stats?.passProcessed,
     pending_deferrals:Object.keys(s.xlsx_owner_deferrals||{}).length,
@@ -149,6 +185,9 @@ async function main(){
       repeat_inn_in_log:all.length-unique(all),orders_missing_from_ledger:all.filter(i=>!ledgerInns.has(i)).length,
       artifact_issues:issues},ip_unique:people.size,corporate_unique:problems.size,rejections:rejected.size,rows};
   process.stdout.write(JSON.stringify(result,null,2)+'\n');
-  console.error('AUDIT_OK',JSON.stringify({full:result.checkpoint.full,attempts:keys.length,job_finished:b.finished,states:stats,issues:issues.length}));
+  console.error('AUDIT_OK',JSON.stringify({full:result.checkpoint.full,retry:result.checkpoint.retry,
+    attempts:keys.length,unique_visited:result.checkpoint.unique_visited,job_finished:b.finished,
+    sweep_finished:result.checkpoint.finished,states:stats,issues:issues.length,repeat_orders:result.sweep.repeat_inn_in_log,
+    duplicate_receipts:result.sweep.duplicate_receipts,after:b.rollup?.after}));
 }
 main().catch(e=>{console.error('AUDIT_STOP',/^[A-Z_0-9]{1,65}$/.test(e.message)?e.message:e.code||'READ_FAILURE');process.exitCode=1});
