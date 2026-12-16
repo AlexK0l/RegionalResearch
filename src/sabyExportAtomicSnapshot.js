@@ -5,7 +5,7 @@
 import {scanSabyMarkupOwnerDOM} from "./sabyMarkupOwnerDOM.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair} from "./sabyPublicIdentityFallback.js";
 import {matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
-import {verifiedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
+import {verifiedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 import {sabyNameMatches,sabyNameTokens,SABY_LEGAL_NAME_WORDS} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyFleetNavigationDOM} from "./sabyVehicleNavigation.js";
@@ -13,7 +13,6 @@ import {scanSabyVehicleSummaryDOM,validateSabyVehicleSummary} from "./sabyVehicl
 import {verifiedSabyVehiclePartial} from "./sabyVehicleInventory.js";
 import {scanSabyFinancialDOM,parseSabyFinancialSnapshot,validSabyFinancialEvidence} from "./sabyFinancials.js";
 
-const aliasMethods=new Set(["registered_public_requisites","registered_independent_private_requisites"]);
 const kppValid=k=>typeof k==="string"&&/^\d{9}$/.test(k);
 const positiveTotal=n=>Number.isSafeInteger(n)&&n>=1&&n<=35000;
 const navTotal=x=>x?.status==="found"&&positiveTotal(x.total)?x.total:null;
@@ -87,7 +86,7 @@ export async function readSabyExportAtomicSnapshot(page,{route,inn,name,identity
   if(safeSabyNavigationUrl(route)!==route||page.url()!==route)return null;
   let raw;
   try{raw=await readDom(page,{inn,nameTokens:sabyNameTokens(name),legalWords:SABY_LEGAL_NAME_WORDS,
-    allowAlias:aliasMethods.has(identity?.verification)&&kppValid(identity?.kpp),navigation,summary,finance});}
+    allowAlias:isSabyAliasMethod(identity?.verification)&&kppValid(identity?.kpp),navigation,summary,finance});}
   catch{return null;}
   if(page.url()!==route)return null;
   const owner=projectSabyAtomicOwner(raw,{inn,name,route,identity,expectedOwner,now});

@@ -14,7 +14,6 @@ import {buildSabyWorkbookFirstRecord,mergeSabyWorkbookCardFallback,sabyWorkbookS
 import {parseSabyExportPilot} from "./sabyExportPilot.js";
 import {createSabyReviewNavigation} from "./sabyReviewNavigation.js";
 import {lookupSabyRegistrationHint} from "./sabyRegistrationHint.js";
-import {newSabyNameLookup} from "./sabyGirBoNames.js";
 import {parseSabyReportOnce} from "./sabyReportNameCheck.js";
 import {SABY_EXPORT_REQUEST,sameSabyExportSelection} from "./sabyExportPolicy.js";
 import {selectSabyWorkbookVisibleRoute} from "./sabySelectiveExportPolicy.js";
@@ -69,7 +68,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   const deferDisabledFleet=String(env.SABY_STAGE12_DEFER_DISABLED_FLEET??"true").toLowerCase()!=="false";
   // This optimization is a live-browser acceptance option, never
   // inherited by the old card-only collector or a smoke script.
-  const lookupSettings={...settings,girBoLookup:undefined,
+  const lookupSettings={...settings,girBoLookup:undefined,lookupRegistration:undefined,
     reportNameCheck:ownerEngine&&settings.publicIdentityFallback===true&&
       env.SABY_STAGE12_REPORT_NAME_CHECK_ENABLED==="true",
     exportFirstResult:String(env.SABY_STAGE12_FIRST_RESULT_ENABLED??"true").toLowerCase()==="true",
@@ -79,10 +78,8 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
     env.SABY_STAGE12_REVIEW_NAVIGATION_ENABLED==="true";
   const reviewFor=optimized?createSabyReviewNavigation({baselineState,sweepId,account:settings.login}):null;
   const settingsFor=task=>reviewFor?{...lookupSettings,reviewNav:reviewFor(task)}:lookupSettings;
-  if(optimized&&String(env.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()==="true"&&settings.login)
+  if(lookupSettings.reportNameCheck&&String(env.SABY_COMPANY_REGISTRY_ENABLED).toLowerCase()==="true"&&settings.login)
     lookupSettings.lookupRegistration=target=>lookupSabyRegistrationHint({env,login:settings.login,...target});
-  if(optimized&&env.SABY_STAGE12_GIRBO_NAMES_ENABLED==="true")
-    lookupSettings.girBoLookup=()=>{abort();return newSabyNameLookup(signal);};
   const lanes=[{page}],active=new Map(),trackers=[];
   let store=null,closed=false,lastVisitStart=null,unsafe=false,authenticated=false,transferReady=false;
   // This is an inert catalog page, not another mutation-capable export
@@ -322,7 +319,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
           catch(error){
             const parse_code=sabyNativeParseCode(error);
-            terminal=await store.rejectRecovered(descriptor,{reason:"parse_failed",parse_code,byte_count:d.bytes.length,
+            terminal=await store.rejectRecovered(descriptor,{bytes:d.bytes,reason:"parse_failed",parse_code,byte_count:d.bytes.length,
               file_sha256:createHash("sha256").update(d.bytes).digest("hex")});
             emit("stage12_export_rejected",{inn:t.owner.inn,parse_code,byte_count:d.bytes.length,recovery:true});
           }
@@ -543,12 +540,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           let observation;
           try{observation=await parseSabyReportOnce({bytes:d.bytes,ticket:t,evidence:x.prepared.evidence,
             row:x.task.row,page:l.page,parse:parseSabyExportPilot,enabled:lookupSettings.reportNameCheck,
-            lookupRegistration:lookupSettings.lookupRegistration,girBoLookup:lookupSettings.girBoLookup,
+            lookupRegistration:lookupSettings.lookupRegistration,
             onCheck:(reason,diagnostic)=>emit("stage12_report_name_check",{
               inn:x.task.inn,reason,diagnostic,new_save:false})});}
           catch(e){
             const parse_code=sabyNativeParseCode(e);
-            await store.persistRejected(ready,{file_sha256:createHash("sha256").update(d.bytes).digest("hex"),
+            await store.persistRejected(ready,{bytes:d.bytes,file_sha256:createHash("sha256").update(d.bytes).digest("hex"),
               reason:"parse_failed",parse_code,byte_count:d.bytes.length});
             const terminal=await store.queue.fallback(t.id,"parse_failed",{confirmedTerminal:true});
             active.delete(t.id);emit("stage12_export_rejected",{inn:x.task.inn,parse_code,byte_count:d.bytes.length});return {terminal,record:null,plan:null};

@@ -61,7 +61,7 @@ export function matchSabyExportDocumentOwner(text,owner){
   const found=[...value.matchAll(/Сведения по контрагенту\s+(.{1,300}?)\s*\(ИНН\s*:?\s*(\d{10})\)/giu)];
   if(!found.length)return false;
   return found.every(m=>m[2]===owner.inn&&
-    (owner.registered_alias?sameSabyNativeDocumentName(owner,m[1]):sabyNameMatches(owner.name,m[1])));
+    (sameSabyNativeDocumentName(owner,m[1])));
 }
 export function matchSabyExportFilename(name,owner){
   const s=norm(name);

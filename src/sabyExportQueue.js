@@ -8,7 +8,7 @@ import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {validateSabyDurableReceiptProof} from "./sabySerialReceiptProof.js";
 import {validateRyazanLegacyProof} from "./sabyLegacyReceiptRecovery.js";
-import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
+import {normalizedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 
 import {SABY_EXPORT_REQUEST,matchesSabyExportRequest,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
 
@@ -110,6 +110,7 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
       need(s.items.filter(x=>active.has(x.state)).length<maxPending,"CAPACITY");
       need(owner?.verified===true,"FRESH_OWNER_REQUIRED");
       const verified=ownerOf(owner);
+      need(!verified.registered_alias||isSabyAliasMethod(verified.registered_alias.method),"SABY_ALIAS_REQUIRED");
       need(!s.items.some(x=>x.owner.inn===verified.inn),"DUPLICATE_OWNER");
       const selected_request=normalizeSabyExportSelection(selection);
       need(selected_request,"SELECTION_REQUIRED");
@@ -199,3 +200,4 @@ export function createSabyExportQueue({snapshot=null,maxPending=MAX_PENDING,pers
     });}
   };
 }
+

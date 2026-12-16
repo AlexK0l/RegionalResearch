@@ -14,7 +14,7 @@ import {applySabyRegistryNavigation} from "./sabyCompanyRegistry.js";
 import {planSabyRegistryBulkFields,applySabyRegistryBulkPlan,storedBulkRegistryConflicts} from "./sabyCompanyRegistryBulk.js";
 import {sabyBulkTargetKpp} from "./sabyCompanyRegistryBulkEvidence.js";
 import {validSabyBulkOgrn} from "./sabyBulkCompanyWorkbook.js";
-import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 const any=sabyHasWork;
 export function auditSabyRegistryOptimization(registry,original,cursor,{policy,now=Date.now()}={}){
   if(!validSabyPassCursor(cursor)||cursor.strategy!==SABY_FULL_CARD_STRATEGY||

@@ -8,7 +8,7 @@ import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.
 import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {readSabyExportAtomicSnapshot,readSabyExportAtomicBundle} from "./sabyExportAtomicSnapshot.js";
-import {verifiedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
+import {verifiedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -1116,7 +1116,7 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
       // and current private title, then demand the same labelled KPP.
       // No new public query, fuzzy matching, or historical KPP copy.
       const identity=opened.identity;
-      if(!["registered_public_requisites","registered_independent_private_requisites"].includes(identity?.verification))
+      if(!isSabyAliasMethod(identity?.verification))
         return lost("scoped_identity_missing");
       const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
       if(page.url()!==url)return lost("route_changed");

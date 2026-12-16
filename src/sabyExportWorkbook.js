@@ -4,9 +4,10 @@
 import XLSX from "xlsx";
 import {createHash} from "node:crypto";
 import {inflateRawSync} from "node:zlib";
-import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
+import {sabyInn} from "./sabyEnrichment.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {sameSabyExplicitLegalForm,sabyAnchoredHeadNames} from "./sabyOfficialHeadMatch.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {matchedSabyNativeReportNames} from "./sabyNativeRegisteredNames.js";
 import {parseSabyMoneyRub} from "./sabyFinancials.js";
 import {isSabyTruckVehicleLabel} from "./sabyVehicleLabels.js";
@@ -17,6 +18,14 @@ import {SABY_EXPORT_SHEETS,normalizeSabyExportSelection} from "./sabyExportPolic
 export {SABY_EXPORT_SHEETS} from "./sabyExportPolicy.js";
 const [ABOUT,FLEET]=SABY_EXPORT_SHEETS;
 const MAX_ROWS=10000,MAX_COLS=64,MAX_FILE=32*1024*1024,MAX_EXPANDED=128*1024*1024;
+// Do not attach raw labels to a thrown error, log, diagnostic or ticket.
+// Only the live parser can consume this exact error's labelled pair once.
+const rejectedLabels=new WeakMap();
+export function takeSabyRejectedLabels(error){
+  const pair=rejectedLabels.get(error);
+  rejectedLabels.delete(error);
+  return pair;
+}
 const fail=code=>{throw Error("SABY_EXPORT_"+code);};
 const need=(ok,code)=>{if(!ok)fail(code);};
 const norm=v=>typeof v==="string"?v.replace(/\s+/gu," ").trim():
@@ -262,21 +271,22 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   need(kpp===expected.kpp,"IDENTITY_MISMATCH_KPP");
   need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
   const independentlyRegistered=matchedSabyNativeReportNames(expected,fullName,shortName);
-  if(!sabyNameMatches(fullName,shortName)&&!independentlyRegistered){
+  if(!sameRegisteredName(fullName,shortName)&&!independentlyRegistered){
     // Diagnostic only. No raw captions or identifiers in the exception.
     // These flags never relax the rejection or authorize an alias.
     const error=Error("SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME");
     try{
       error.nameReview=Object.freeze({
-        owner_match:sabyNameMatches(name,shortName)?"short":sabyNameMatches(name,fullName)?"full":"neither",
+        owner_match:sameRegisteredName(name,shortName)?"short":sameRegisteredName(name,fullName)?"full":"neither",
         explicit_form_match:sameSabyExplicitLegalForm(fullName,shortName),
         abbreviation_pattern:sabyAnchoredHeadNames(fullName,shortName),
         ogrn_present:ogrn!==null
       });
     }catch{/* Preserve the original rejection even for unusual text. */}
+    rejectedLabels.set(error,Object.freeze({inn,kpp,ogrn,full:fullName,short:shortName}));
     throw error;
   }
-  need(sabyNameMatches(name,shortName)||independentlyRegistered,"IDENTITY_MISMATCH_EXPECTED_NAME");
+  need(sameRegisteredName(name,shortName)&&sameRegisteredName(name,fullName)||independentlyRegistered,"IDENTITY_MISMATCH_EXPECTED_NAME");
   const rawPhones=block(about,"Телефоны"),rawEmails=block(about,"Электронная почта");
   const phones=unique(rawPhones.flatMap(v=>
     /^[+78][\d ().-]{10,30}$/.test(v)&&v.replace(/\D/g,"").length===11?

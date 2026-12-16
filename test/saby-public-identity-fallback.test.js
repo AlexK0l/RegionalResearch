@@ -115,7 +115,7 @@ test("confirmed registered full title and private short Saby title can accept al
   assert.equal(str.includes(name),false);
 });
 
-test("only independently registered full/short aliases can reconcile private title form order",()=>{
+test("a first-party pair reconciles order but a legacy third-party bridge cannot authorize a new identity",()=>{
   const companyInn="4703144282",companyKpp="470401001";
   const expectedName='ГУП «Водоканал Ленинградской области»';
   const full='ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ "ВОДОКАНАЛ ЛЕНИНГРАДСКОЙ ОБЛАСТИ"';
@@ -137,15 +137,11 @@ test("only independently registered full/short aliases can reconcile private tit
       match_type:"independent_registry_full_short_bridge"
     }
   };
+  assert.equal(acceptSabyPublicIdentityFallback(params).ok,false);
+  params.publicResult.match_type="registered_full_name";
   const verified=acceptSabyPublicIdentityFallback(params);
   assert.equal(verified.ok,true);
-  assert.equal(verified.reason,"registered_alias_verified");
   assert.equal(verified.identity.registered_name,full);
-  const withoutIndependent=acceptSabyPublicIdentityFallback({
-    ...params,publicResult:{...params.publicResult,match_type:""}
-  });
-  assert.equal(withoutIndependent.ok,false);
-  assert.equal(withoutIndependent.reason,"private_public_name_disconnected");
   const wrong=acceptSabyPublicIdentityFallback({
     ...params,privateHeadings:["МУП «Леноблводоканал»"],
     selectedSearchTitle:"МУП «Леноблводоканал»"
@@ -179,7 +175,7 @@ test("registered-short source is preserved after verified public/private identit
     publicResult:{
       status:"verified",official_inn:i,official_kpp:k,
       official_name:full,public_short_name:publicTitle,
-      match_type:"independent_registry_full_short_bridge"
+      match_type:"short_title_registered_alias"
     }
   });
   assert.equal(out.ok,true);

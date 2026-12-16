@@ -3,8 +3,8 @@
 import {setTimeout as sleep} from "node:timers/promises";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
-import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
-import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
+import {normalizedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 const changed=()=>Error("SABY_EXPORT_OWNER_CHANGED");
 
 export function sameSabyExportVerifiedOwner(a,b){
@@ -117,10 +117,11 @@ export async function readSabyExportEvidenceWithRecovery({card,row,currentRoute,
 export function matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle,pair}={}){
   if(identity?.verified!==true||identity.inn!==inn||
     !sameRegisteredName(name,identity.name)||
-    !["registered_public_requisites","registered_independent_private_requisites"].includes(identity.verification)||
+    !isSabyAliasMethod(identity.verification)||
     !identity.registered_name||!/^\d{9}$/.test(identity.kpp||"")||
     pair?.kpp!==identity.kpp||!privateTitle||
     !["strict_private_block","audited_private_label_block"].includes(pair.basis))return false;
   return [identity.public_title,identity.registered_name].some(t=>
     typeof t==="string"&&t.trim()&&sameRegisteredName(t,privateTitle));
 }
+

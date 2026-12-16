@@ -3,14 +3,12 @@
 // No source JSON changes here; Stage12 contacts may be written only AFTER
 // three concordant identities: source INN, authenticated detail INN/KPP,
 // and registered name+INN/KPP on canonical first-party public profile.
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {sabyCardRoute} from "./sabyCard.js";
 import {compareSabyPrivateDetailUrl,summarizeSabyPrivateRouteDelta} from "./sabyPrivateDetailUrl.js";
-import {sabyInn,sabyNameMatches,sabyNameTokens} from "./sabyEnrichment.js";
-import {auditSelectSearchResult,auditExtractRequisites} from "./sabyIdentityAudit.js";
+import {sabyInn,sabyNameTokens} from "./sabyEnrichment.js";
+import {auditSelectSearchResult,auditExtractRequisites,auditLegalForm} from "./sabyIdentityAudit.js";
 import {verifyPublicSabyIdentity} from "./sabyPublicRegisteredIdentity.js";
-import {sameRegisteredName,sameRegisteredSabyDisplayName,verifyIndependentRegistryAlias} from "./sabyIndependentNameBridge.js";
-import {verifyVbrIndependentRegistryAlias} from "./sabyIndependentVbrBridge.js";
-import {compareSabyVerifiedFleetDetail} from "./sabyFleetRouteContinuity.js";
 
 const label=(line,key)=>{
   const s=String(line||"").trim();
@@ -287,60 +285,9 @@ export function scanSabyPrivateRegistryOwner({inn}={}){
   if(!text||text.length>150000)return null;
   return {title,text};
 }
-const privateRegistryTransportReasons=new Set([
-  "independent_registry_unavailable","independent_registry_navigation_failed",
-  "independent_registry_browser_unavailable","independent_registry_snapshot_unavailable",
-  "independent_registry_http_error","independent_requisites_unavailable"
-]);
-export async function verifySabyPrivateRegistryAlias(page,{inn,kpp,name,selectedSearchTitle,
-  originalUrl,readOwner=()=>page.evaluate(scanSabyPrivateRegistryOwner,{inn}),
-  verifyIndependent=verifyIndependentRegistryAlias,verifyVbr=verifyVbrIndependentRegistryAlias,
-  wait=ms=>page.waitForTimeout(ms)
-}={}){
-  const fail=(reason,attempted=false)=>({ok:false,reason,attempted});
-  const same=()=>compareSabyVerifiedFleetDetail(originalUrl,page?.url?.()).ok===true;
-  if(!same()||!selectedSearchTitle||!sabyNameTokens(name).length)return fail("private_registry_not_authorized");
-  const read=async()=>{
-    if(!same())return null;
-    const x=await readOwner();
-    if(!same()||!x?.title||!sabyNameMatches(x.title,selectedSearchTitle))return null;
-    const pair=extractSabyPrivateRegistryTriplet(x.text,inn,kpp);
-    return pair?{...pair,title:x.title}:null;
-  };
-  try{
-    const first=await read();
-    if(!first)return fail("private_registry_triplet_missing");
-    await wait(350);
-    const second=await read();
-    if(!second||JSON.stringify(second)!==JSON.stringify(first))return fail("private_registry_triplet_unstable");
-    const query={expectedInn:inn,expectedKpp:kpp,expectedOgrn:first.ogrn,
-      sourceName:name,sabyShortName:first.title,sabyPublicTitle:first.title};
-    let proof,provider="tbank";
-    try{proof=await verifyIndependent(page,query);}catch{
-      proof={status:"review",reason:"independent_registry_unavailable"};
-    }
-    if(!same())return fail("private_route_changed",true);
-    if(proof?.status!=="verified"&&privateRegistryTransportReasons.has(proof?.reason)&&
-       typeof verifyVbr==="function"){
-      provider="vbr";
-      try{proof=await verifyVbr(page,query);}catch{
-        proof={status:"review",reason:"vbr_browser_unavailable"};
-      }
-    }
-    if(!same())return fail("private_route_changed",true);
-    if(proof?.status!=="verified"||proof.inn!==inn||proof.kpp!==kpp||proof.ogrn!==first.ogrn||
-       !proof.official_full_name||!proof.official_short_name||
-       ![proof.official_full_name,proof.official_short_name].some(x=>sameRegisteredName(name,x))||
-       ![proof.official_full_name,proof.official_short_name].some(x=>sameRegisteredSabyDisplayName(first.title,x)))
-      return fail("private_registry_identity_unverified",true);
-    const last=await read();
-    if(!last||JSON.stringify(last)!==JSON.stringify(first))
-      return fail("private_registry_owner_changed",true);
-    return {ok:true,reason:"registered_private_alias_verified",attempted:true,provider,
-      identity:{inn,name,verified:true,kpp,registered_name:proof.official_full_name,
-        public_title:first.title,verification:"registered_independent_private_requisites",
-        private_pair_basis:"scoped_private_triplet"}};
-  }catch{return fail("private_registry_read_failed");}
+// Compatibility only. The first-party scoped verifier is in sabyReportNameCheck.
+export async function verifySabyPrivateRegistryAlias(){
+  return {ok:false,reason:"private_registry_disabled",attempted:false};
 }
 
 export function acceptSabyPublicIdentityFallback({
@@ -371,23 +318,16 @@ export function acceptSabyPublicIdentityFallback({
   // The current authenticated heading must still identify the clicked
   // search company; a related-company page is not sufficient.
   if(selectedSearchTitle && !titles.some(x=>
-      sabyNameMatches(x,selectedSearchTitle)))
+      sameRegisteredName(x,selectedSearchTitle)))
     return reject("selected_private_heading_disconnected");
   const publicName=String(publicResult.public_short_name||"");
   const registered=String(publicResult.official_name||"");
-  const independentlyProven=
-    publicResult.match_type==="independent_registry_full_short_bridge";
-  const privateName=titles.find(x=>
-    (publicName&&sabyNameMatches(x,publicName)) ||
-    sabyNameMatches(x,registered) ||
-    // A registered full/short bridge may place the organizational form
-    // at opposite ends of Saby's title. Allow only strict form-aware
-    // comparison after all independent INN/KPP/OGRN proof succeeded.
-    (independentlyProven&&(
-      (publicName&&sameRegisteredName(x,publicName)) ||
-      sameRegisteredName(x,registered) ||
-      (publicResult.official_short_name&&
-        sameRegisteredSabyDisplayName(x,publicResult.official_short_name)))));
+  if(publicResult.match_type==="independent_registry_full_short_bridge")
+    return reject("public_identity_unverified");
+  if(new Set([expectedName,registered,publicName,selectedSearchTitle].map(auditLegalForm).filter(Boolean)).size>1)
+    return reject("public_identity_unverified");
+  const privateName=titles.find(x=>(publicName&&sameRegisteredName(x,publicName))||
+    sameRegisteredName(x,registered));
   if(!privateName)return reject("private_public_name_disconnected");
   return {
     ok:true,reason:"registered_alias_verified",
@@ -485,7 +425,6 @@ async function captureSabyPrivateIdentitySnapshot(page) {
 export async function verifySabyPublicNameFallback(page,inn,name,
   cardAssessment,{
     verifyPublic=verifyPublicSabyIdentity,
-    verifyPrivateRegistry=verifySabyPrivateRegistryAlias,
     selectedSearchTitle="",
     maxHydrationPolls=17,
     hydrationIntervalMs=950
@@ -609,30 +548,17 @@ export async function verifySabyPublicNameFallback(page,inn,name,
   // unrelated private title simply because both show the searched INN.
   if(selectedSearchTitle &&
      !(snapshot.headings||[]).some(title=>
-       sabyNameMatches(title,selectedSearchTitle)))
+       sameRegisteredName(title,selectedSearchTitle)))
     return record("selected_private_heading_disconnected");
   const publicResult=await verifyPublic(page,inn,pair.kpp,name);
   if(!stillSameDetail())return record("private_route_changed");
-  let privateRegistry=null;
-  // A missing/unrendered public page cannot settle the registered
-  // alias. Reuse the independent private triplet verifier only for
-  // absence/transport failures, never for a contradictory identity.
-  if(["public_route_untrusted","public_page_unavailable","http_status_not_ok",
-      "public_body_empty","requisites_section_not_rendered","registered_name_not_rendered",
-      "requisites_unavailable"].includes(publicResult?.reason)&&typeof verifyPrivateRegistry==="function"){
-    privateRegistry=await verifyPrivateRegistry(page,{inn,kpp:pair.kpp,name,
-      selectedSearchTitle,originalUrl:route});
-    if(!stillSameDetail())return record("private_route_changed");
-  }
-  const result=privateRegistry?.ok===true?privateRegistry:acceptSabyPublicIdentityFallback({
+  const result=acceptSabyPublicIdentityFallback({
     expectedInn:inn,expectedName:name,privateRoute:route,
     cardAssessment,privateText:snapshot.text,
     privateHeadings:snapshot.headings,publicResult,
     selectedSearchTitle
   });
   return {...result,private_diagnostic:privateDiagnostic,
-    ...(privateRegistry?{private_registry:{reason:privateRegistry.reason,
-      attempted:privateRegistry.attempted,ok:privateRegistry.ok}}:{}),
     public_verification:{
       reason:safePublicReason(publicResult?.reason),
       independent_attempted:publicResult?.diagnostic?.independent_bridge_attempted===true,

@@ -3,12 +3,10 @@
 // The parent snapshot is immutable; a new job ID persists a Saby-only copy.
 
 import {PIPELINE_VERSION, normalizeCheckpoint} from "./checkpointStore.js";
-import {costEnvLimitUsd} from "./researchCostPolicy.js";
 import {STEPS} from "./constants.js";
 import {applyPriorityStage13} from "./priorityStage13.js";
 import {finalizeStage13CommercialOutput} from "./priorityStage13Finalize.js";
 import {recoverPriorityCheckpointOffline} from "./priorityCheckpointRecovery.js";
-import {classifyStage13UnknownModels} from "./priorityStage13AI.js";
 import {sabyStage12Settings} from "./sabyStage12.js";
 import {sabyFleetTreeProductionEnabled} from "./sabyBrowser.js";
 import {runCheckpointedSabyStage12} from "./sabyCheckpointIntegration.js";
@@ -17,7 +15,7 @@ import {runSabyOnlyWithRecovery} from "./sabyOnlyRecovery.js";
 import {sabyEligibleRows,sabyInn,sabyStoredSectionCoverage,sabyWorkGaps,sabyHasWork} from "./sabyEnrichment.js";
 import {sabyFleetScope,SABY_ALL_FLEETS_SCOPE,validSabyPassCursor,
   sabyVehicleCategoryScope,SABY_ALL_VEHICLE_CATEGORIES} from "./sabyVisitPolicy.js";
-import {contactPhoneCoverage} from "./publicContactEnrichment.js";
+import {contactPhoneCoverage} from "./contactPhoneCoverage.js";
 import {sabyPassFinished} from "./sabyPassCursor.js";
 import {repairSabyRyazanInterruptedCursor} from "./sabyRyazanInterruptedCursor.js";
 import {sabyWholeRegionOwnerScope,sabyWholeRegionBaseline} from "./sabyWholeRegionOwner.js";
@@ -328,10 +326,9 @@ export async function runSabyOnlyContinuation({
     // a memory resume preserves the exact per-section cursor.
     outcome=await runCheckpointedSabyStage12({
       result,env:{...env,SABY_CHECKPOINT_EVERY:"1"},signal,startedAt,
-      girboPriorOutcomes:source.girbo_backfill_outcomes||{},contactFirst:true,passState:contactPassState,navigationRegion:source.region,
+      contactFirst:true,passState:contactPassState,navigationRegion:source.region,
       acquireSabyBrowser,sessionRunner,collectSections,
       onProgress:stats=>report(stats),
-      onGirboProgress:stats=>onProgress({phase:"saby",step:12,percent:0,statuses:stageStatuses,girboStats:stats}),
       persistCheckpoint:(phase,patch)=>persist(phase,patch,true)
     });
   }else{
@@ -349,7 +346,6 @@ export async function runSabyOnlyContinuation({
       const options={
         result,completedInns,attemptedInns,maxDurationMs,
         env:{...env,SABY_CHECKPOINT_EVERY:"1"},signal,startedAt,
-        girboPriorOutcomes:source.girbo_backfill_outcomes||{},
         acquireSabyBrowser:acquireForPass,
         onProgress,persistCheckpoint:(phase,patch)=>persist(phase,patch,true)
       };
@@ -385,29 +381,8 @@ export async function runSabyOnlyContinuation({
       ?{...s,status:"done",detail:"Текущий проход Saby окончен"}:
       i===12?{...s,status:"running",detail:"Расчёт итогового коэффициента"}:s),
     sabyStats:outcome.stats});
-  // Saby-only continuation historically promises no OpenAI costs. Keep that
-  // promise unless specifically enabled for this mode and an API key exists.
-  let priorityAIStats=null;
-  if(String(env.STAGE13_AI_SABY_ONLY_ENABLED??"false").toLowerCase()==="true" &&
-     String(env.STAGE13_AI_ENABLED??"true").toLowerCase()!=="false"){
-    if(!String(env.OPENAI_API_KEY||"").trim())
-      throw new Error("STAGE13_AI_SABY_ONLY_ENABLED requires OPENAI_API_KEY");
-    const {default:OpenAI}=await import("openai");
-    const aiClient=new OpenAI({apiKey:env.OPENAI_API_KEY});
-    const priorCost=Number(source.api_usage?.estimated_cost_usd||0);
-    let stage13Cost=0;
-    priorityAIStats=await classifyStage13UnknownModels(result,{
-      client:aiClient,env,signal,
-      previousRows:source.final_result?.direct_buyers||[],
-      remainingOverallUsd:()=>Math.max(0,costEnvLimitUsd(env)-priorCost-stage13Cost),
-      onBatchComplete:aiState=>{
-        stage13Cost=Number(aiState.estimated_cost_usd||0);
-        return persist("priority",{
-          completed_stage:12,final_result:result,priority_ai_stats:aiState,...stage12Timing
-        });
-      }
-    });
-  }
+  // Keep the existing results and compute the final score locally.
+  const priorityAIStats=null;
   const priorityStats=applyPriorityStage13(result,{aiStats:priorityAIStats});
   priorityStats.commercial_postprocess=finalizeStage13CommercialOutput(result);
   const paused=Boolean(outcome.stats.xlsxAcceptanceLimited || outcome.stats.circuitOpen || outcome.stats.browserError ||

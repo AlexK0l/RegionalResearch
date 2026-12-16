@@ -23,7 +23,7 @@ import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
 import {acceptedLegalStatusProof} from "./qualificationSafety.js";
-import {contactPhoneCoverage} from "./publicContactEnrichment.js";
+import {contactPhoneCoverage} from "./contactPhoneCoverage.js";
 import {applySabyEnrichment,sabyEligibleRows,sabyInn,
   sabyWorkGaps,sabyHasWork,sabyFleetCoverage,reconcileStoredSabyPhones,
   sabyNameMatches,isSabyProfileUrl} from "./sabyEnrichment.js";

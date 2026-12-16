@@ -5,11 +5,6 @@
 // the checkpoint or the Saby authenticated account.
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {auditLegalForm,auditCompareName} from "./sabyIdentityAudit.js";
-import {verifyIndependentRegistryAlias}
-  from "./sabyIndependentNameBridge.js";
-import {verifyVbrIndependentRegistryAlias}
-  from "./sabyIndependentVbrBridge.js";
-
 const compact=s=>String(s??"").normalize("NFKC")
   .replace(/\s+/g," ").trim();
 const linesOf=text=>String(text??"").slice(0,200000)
@@ -254,9 +249,7 @@ export function safeSabyVisibleRequisitesText(text) {
  * contact details, or remote addresses.
  */
 export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
-  timeoutMs=14000,
-  verifyIndependent=verifyIndependentRegistryAlias,
-  verifyVbr=verifyVbrIndependentRegistryAlias
+  timeoutMs=14000
 }={}) {
   const url=sabyPublicProfileRoute(inn,kpp);
   if(!url||!sourceName)return {status:"review",reason:"invalid_request"};
@@ -266,6 +259,12 @@ export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
   let diagnostic=null;
   try {
     tab=await page.context().newPage();
+    // Reject redirects to an unrelated origin before a document is loaded.
+    if(typeof tab.route==="function")await tab.route("**/*",route=>{
+      const u=new URL(route.request().url());
+      return u.protocol==="https:"&&/^(?:[a-z0-9-]+[.])*saby[.]ru$/.test(u.hostname)&&
+        !u.port&&!u.username&&!u.password?route.continue():route.abort();
+    });
     const response=await tab.goto(url,{
       waitUntil:"domcontentloaded",timeout:Math.min(20000,timeoutMs)
     });
@@ -325,85 +324,6 @@ export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
           expectedInn:inn,expectedKpp:kpp,expectedName:sourceName,
           publicTitle:owner.title,records,url:tab.url()
         });
-        // Saby sometimes prints only the REGISTERED short name as
-        // "Название". A mismatch cannot be fixed by token overlap.
-        // Require an INDEPENDENT public registrar profile to link
-        // source full title <-> registered full title and Saby short title
-        // <-> registered short title, on one exact INN/KPP/OGRN.
-        // This conditional does not change the original matching path.
-        if(checked.reason==="name_not_matched_to_registered_entity"&&
-          records.length===1&&exact.length===1&&
-          /^\d{13}$/.test(exact[0].ogrn||"")&&owner.title&&
-          typeof verifyIndependent==="function"){
-          diagnostic.independent_bridge_attempted=true;
-          let proof;
-          try {
-            proof=await verifyIndependent(page,{
-              expectedInn:inn,expectedKpp:kpp,expectedOgrn:exact[0].ogrn,
-              sourceName, sabyShortName:exact[0].name,
-              sabyPublicTitle:owner.title
-            });
-          } catch {
-            proof={status:"review",reason:"independent_registry_unavailable"};
-          }
-          // Only a transport/UI failure can fall back to VBR.
-          // A verified contradictory identity from T-Bank remains a hard
-          // rejection: never shop for a more favourable registered name.
-          const recoverable=new Set([
-            "independent_registry_unavailable",
-            "independent_registry_navigation_failed",
-            "independent_registry_browser_unavailable",
-            "independent_registry_snapshot_unavailable",
-            "independent_registry_http_error",
-            "independent_requisites_unavailable"
-          ]);
-          let provider="tbank";
-          if(proof?.status!=="verified"&&
-            recoverable.has(String(proof?.reason||""))&&
-            typeof verifyVbr==="function"){
-            provider="vbr";
-            try{
-              proof=await verifyVbr(page,{
-                expectedInn:inn,expectedKpp:kpp,
-                expectedOgrn:exact[0].ogrn,
-                sourceName,sabyShortName:exact[0].name,
-                sabyPublicTitle:owner.title
-              });
-            }catch{
-              proof={status:"review",reason:"vbr_browser_unavailable"};
-            }
-          }
-          const verified=proof?.status==="verified"&&
-            proof.inn===sabyInn(inn)&&
-            proof.kpp===String(kpp)&&proof.ogrn===exact[0].ogrn&&
-            typeof proof.official_full_name==="string"&&
-            proof.official_full_name.length>0;
-          diagnostic.independent_bridge_verified=verified;
-          diagnostic.independent_bridge_provider=provider;
-          diagnostic.independent_bridge_reason=String(proof?.reason||"unknown");
-          // Only role labels leave the verifier; never log names or DOM.
-          const roleNames=new Set(["full","short","both","none"]);
-          diagnostic.independent_source_name_role=
-            roleNames.has(proof?.source_role)?
-              proof.source_role:"unknown";
-          diagnostic.independent_requisites_name_role=
-            roleNames.has(proof?.requisites_role)?
-              proof.requisites_role:"unknown";
-          diagnostic.independent_title_name_role=
-            roleNames.has(proof?.title_role)?
-              proof.title_role:"unknown";
-          if(verified){
-            return {
-              ...checked,status:"verified",
-              reason:"independent_registry_alias_verified",
-              match_type:"independent_registry_full_short_bridge",
-              official_name:proof.official_full_name,
-              ...(typeof proof.official_short_name==="string"&&proof.official_short_name?
-                {official_short_name:proof.official_short_name}:{}),
-              diagnostic
-            };
-          }
-        }
         return {...checked,diagnostic};
       }
       // Saby public pages can mount sections much later than

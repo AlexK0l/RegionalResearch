@@ -8,8 +8,9 @@ import {createHash} from "node:crypto";
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {openSabyCompanyRegistry,sabyRegistryAccount,sabyRegistryPath} from "../src/sabyCompanyRegistry.js";
-import {sameSabyExplicitLegalForm} from "../src/sabyOfficialHeadMatch.js";
-import {sabyOfficialBulkOwner} from "../src/sabyOfficialBulkOwner.js";
+import {sabyAnchoredHeadNames,sameSabyExplicitLegalForm} from "../src/sabyOfficialHeadMatch.js";
+import {sameSabyIpFullName} from "../src/sabyIpOwner.js";
+import {sameRegisteredName} from "../src/sabyRegisteredName.js";
 import {eligibleRegistrationHint} from "../src/sabyRegistrationHint.js";
 import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
 import {normalizeSabyExportSelection} from "../src/sabyExportPolicy.js";
@@ -25,7 +26,7 @@ function readJSON(file){
   return JSON.parse(fs.readFileSync(file,"utf8"));
 }
 
-export async function reviewTimings(lines,jobs,attempts){
+export async function reviewTimings(lines,jobs,attempts,ipReviews=new Set()){
   const keys=new Set(attempts),visits=new Map(),reviews=new Set();
   let active=false,duplicate=false;
   for await(const line of lines){
@@ -47,6 +48,7 @@ export async function reviewTimings(lines,jobs,attempts){
   }
   if(duplicate||visits.size!==keys.size||keys.size!==attempts.length)
     return {timing:{complete:false},companies:[]};
+  for(const key of reviews)if(/^(?:full|retry):\d{12}$/.test(key))ipReviews.add(key.split(":")[1]);
   const repeated=[...reviews].filter(k=>k.startsWith("retry:")&&reviews.has("full:"+k.slice(6)));
   const sum=list=>list.reduce((n,k)=>n+visits.get(k),0);
   return {timing:{complete:true,visits:visits.size,repeat_name_reviews:repeated.length,
@@ -83,20 +85,21 @@ export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
     const i=String(r["ИНН"]||"").trim();
     if(/^\d{10}$/.test(i))sources.set(i,sources.has(i)?null:r);
   }
-  const bucket=()=>({total:0,annual_report:0,catalog_candidate:0,unresolved:0});
+  const bucket=()=>({total:0,exact_caption:0,abbreviation:0,other_caption:0,scope_conflict:0,no_unique_catalog_record:0});
   const names=bucket(),files=bucket(),rejections=new Map();
   const assess=(group,inn,owner)=>{
     group.total++;
     const row=sources.get(inn);
     need(row,"SOURCE");
-    const report=sabyOfficialBulkOwner(row);
-    if(report&&(!owner||owner.kpp===report.kpp&&sameSabyExplicitLegalForm(row["Организация"],owner.name))){group.annual_report++;return;}
-    const candidate=registry?.registrationHint(inn);
-    // For reviews the private heading is not recorded. This is only
-    // potential coverage using the catalog caption, never a proof.
-    if(candidate&&eligibleRegistrationHint({row,inn,kpp:owner?.kpp??candidate.kpp,
-       title:owner?.name??candidate.name,candidate}))group.catalog_candidate++;
-    else group.unresolved++;
+    const c=registry?.registrationHint(inn);
+    if(!c){group.no_unique_catalog_record++;return;}
+    const name=row["Организация"],title=owner?.name??c.name;
+    // This classifies saved captions only. It never simulates a live H1.
+    if(!sameSabyExplicitLegalForm(name,title)||!eligibleRegistrationHint({row,inn,kpp:owner?.kpp??c.kpp,
+       title,candidate:c})){group.scope_conflict++;return;}
+    if(sameRegisteredName(name,c.name))group.exact_caption++;
+    else if(sabyAnchoredHeadNames(name,c.name))group.abbreviation++;
+    else group.other_caption++;
   };
   if(registry)for(const inn of companies)assess(names,inn);
   for(const t of tickets){
@@ -116,11 +119,10 @@ export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
     }
   }
   const matched=new Set(),diagnostics=[];
-  if(copies){
-    const folder=path.resolve(copies);
+  for(const folder of new Set([path.resolve(dir),...(copies?[path.resolve(copies)]:[])])){
     need(fs.realpathSync(folder)===folder&&fs.lstatSync(folder).isDirectory(),"COPY_DIRECTORY");
     const sizes=new Set([...rejections.values()].map(x=>x.artifact.byte_count));
-    const entries=fs.readdirSync(folder,{withFileTypes:true});
+    const entries=fs.readdirSync(folder,{withFileTypes:true}).filter(x=>x.isFile()&&/[.]xlsx$/i.test(x.name));
     need(entries.length<=1000,"DIRECTORY_LIMIT");
     for(const entry of entries){
       if(!entry.isFile()||!/[.]xlsx$/i.test(entry.name))continue;
@@ -137,7 +139,7 @@ export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
     matching_files:matched.size,diagnostics,new_saves:0};
 }
 
-async function main(){
+export async function reviewSabySources(){
   const [job,copies]=process.argv.slice(2),env=process.env;
   need(uuid(job)&&env.API_ACCESS_TOKEN?.trim()&&env.SABY_LOGIN?.trim(),"CONFIG");
   const r=await fetch("http://127.0.0.1:10000/api/jobs/"+job+"/checkpoint",{
@@ -150,13 +152,18 @@ async function main(){
     uuid(cp.saby_continuation_source_job_id),"SCOPE");
   const account=sabyRegistryAccount(env.SABY_LOGIN);
   const dir=path.resolve(env.SABY_STAGE12_EXPORT_STATE_DIR||"data/saby-native-exports",account,"sweep-"+s.xlsx_pipeline_id);
+  const people=new Set();
   const {timing,companies}=await reviewTimings(createInterface({input:process.stdin,crlfDelay:Infinity}),
-    [cp.saby_continuation_source_job_id,job],s.attempted);
+    [cp.saby_continuation_source_job_id,job],s.attempted,people);
+  const ipRows=["direct_buyers","intermediaries","leasing"].flatMap(k=>cp.final_result[k])
+    .filter(r=>people.has(String(r["ИНН"]||"").trim()));
+  const ip_reviews=timing.complete?{unique:people.size,rows:ipRows.length,incomplete_source:ipRows.filter(r=>
+    !sameSabyIpFullName(r["Организация"],r["Организация"])).length}:null;
   const registry=openSabyCompanyRegistry({filename:sabyRegistryPath(env),account,readOnly:true});
   try{
     const totals=reviewLedger({dir,cp,registry,companies,copies});
-    console.log("REVIEW_COVERAGE",JSON.stringify({timing,...totals}));
+    console.log("REVIEW_COVERAGE",JSON.stringify({timing,ip_reviews,...totals}));
   }finally{registry.close();}
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
-  main().catch(e=>{console.error(/^REVIEW_[A-Z_]+$/.test(e.message)?e.message:"REVIEW_READ_FAILED");process.exitCode=1;});
+  reviewSabySources().catch(e=>{console.error(/^REVIEW_[A-Z_]+$/.test(e.message)?e.message:"REVIEW_READ_FAILED");process.exitCode=1;});

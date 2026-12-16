@@ -170,224 +170,28 @@ test("public verifier cannot accept different company after unmatched H1s",async
   assert.equal(stats().closed,1);
 });
 
-test("source legal full name is linked to public Saby short name only by independent registered aliases",async()=>{
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const registryName='ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ "ВОДОКАНАЛ ЛЕНИНГРАДСКОЙ ОБЛАСТИ"';
-  const i="4703144282",k="470401001",o="1167847156300";
-  const sabyTitle="Леноблводоканал, ГУП";
-  const sabyProfile="https://saby.ru/profile/"+i+"-"+k;
-  const publicBody=[
-    "Реквизиты","Название",sabyTitle,
-    "ИНН",i,"КПП",k,"ОГРН",o,"Контакты"
-  ].join("\n");
-  const {page,stats}=fakeBrowser({
-    title:sabyTitle,body:publicBody,landed:sabyProfile
-  });
-  let calls=0;
-  const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-    verifyIndependent:async(_page,requested)=>{
-      calls++;
-      assert.equal(requested.expectedInn,i);
-      assert.equal(requested.expectedKpp,k);
-      assert.equal(requested.expectedOgrn,o);
-      assert.equal(requested.sourceName,sourceName);
-      assert.equal(requested.sabyShortName,sabyTitle);
-      assert.equal(requested.sabyPublicTitle,sabyTitle);
-      return {status:"verified",reason:"independent_registry_alias_verified",
-        official_full_name:registryName,inn:i,kpp:k,ogrn:o};
-    }
-  });
-  assert.equal(result.status,"verified");
-  assert.equal(result.reason,"independent_registry_alias_verified");
-  assert.equal(result.match_type,"independent_registry_full_short_bridge");
-  assert.equal(result.official_name,registryName);
-  assert.equal(result.official_inn,i);
-  assert.equal(result.official_kpp,k);
-  assert.equal(result.official_ogrn,o);
-  assert.equal(result.diagnostic.independent_bridge_verified,true);
-  assert.equal(calls,1);
-  assert.equal(stats().closed,1);
-});
-
-test("public aliases remain unverified when independent registry rejects or proof is incomplete",async()=>{
-  const i="4703144282",k="470401001",o="1167847156300";
-  const title="Леноблводоканал, ГУП";
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const body=["Реквизиты","Название",title,"ИНН",i,
-    "КПП",k,"ОГРН",o,"Контакты"].join("\n");
-  for(const proof of [
-    {status:"review",reason:"independent_short_name_mismatch"},
-    {status:"verified",reason:"independent_registry_alias_verified",
-      official_full_name:"ДРУГАЯ КОМПАНИЯ",inn:i,kpp:k,ogrn:"1167847156301"}
-  ]){
-    const {page,stats}=fakeBrowser({
-      title,body,landed:"https://saby.ru/profile/"+i+"-"+k
-    });
-    const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-      verifyIndependent:async()=>proof
-    });
+test("unmatched Saby public names cannot call a secondary provider, even if injected",async()=>{
+  for(const landed of [route,"https://saby.ru/","https://example.test/"]){
+    let calls=0;
+    const external=async()=>{calls++;return {status:"verified"};};
+    const {page,stats}=fakeBrowser({landed});
+    const result=await verifyPublicSabyIdentity(page,inn,kpp,"ООО Чужое Название",{
+      verifyIndependent:external,verifyVbr:external});
     assert.equal(result.status,"review");
-    assert.equal(result.reason,"name_not_matched_to_registered_entity");
-    assert.equal(result.diagnostic.independent_bridge_attempted,true);
-    assert.equal(result.diagnostic.independent_bridge_verified,false);
-    assert.equal(stats().closed,1);
+    assert.equal(calls,0);
+    assert.deepEqual(stats(),{opened:1,closed:1,requested:route});
   }
 });
-
-test("VBR fallback can prove registered aliases only after T-Bank transport failure",async()=>{
-  const i="4703144282",k="470401001",o="1167847156300";
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const title="Леноблводоканал, ГУП";
-  const full='ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ "ВОДОКАНАЛ ЛЕНИНГРАДСКОЙ ОБЛАСТИ"';
-  const body=["Реквизиты","Название",title,"ИНН",i,"КПП",k,
-    "ОГРН",o,"Контакты"].join("\n");
-  let fallbackCalled=0,primaryCalled=0;
-  const {page,stats}=fakeBrowser({
-    title,body,landed:"https://saby.ru/profile/"+i+"-"+k
-  });
-  const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-    verifyIndependent:async()=>{
-      primaryCalled++;
-      return {status:"review",reason:"independent_registry_navigation_failed"};
-    },
-    verifyVbr:async(_page,expected)=>{
-      fallbackCalled++;
-      assert.deepEqual(expected,{
-        expectedInn:i,expectedKpp:k,expectedOgrn:o,sourceName,
-        sabyShortName:title,sabyPublicTitle:title
-      });
-      return {status:"verified",reason:"independent_registry_alias_verified",
-        official_full_name:full,inn:i,kpp:k,ogrn:o};
-    }
-  });
-  assert.equal(result.status,"verified");
-  assert.equal(result.reason,"independent_registry_alias_verified");
-  assert.equal(result.official_name,full);
-  assert.equal(result.diagnostic.independent_bridge_provider,"vbr");
-  assert.equal(result.diagnostic.independent_bridge_verified,true);
-  assert.equal(primaryCalled,1);
-  assert.equal(fallbackCalled,1);
-  assert.equal(stats().closed,1);
-});
-
-test("Saby public verifier accepts VBR full registered requisites plus short owner H1",async()=>{
-  const i="4703144282",k="470401001",o="1167847156300";
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const full='ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ "ВОДОКАНАЛ ЛЕНИНГРАДСКОЙ ОБЛАСТИ"';
-  const short='ГУП "ЛЕНОБЛВОДОКАНАЛ"';
-  const title="Леноблводоканал, ГУП";
-  // The company's Saby "Название" is FULL, not necessarily SHORT.
-  const body=["Реквизиты","Название",full,"ИНН",i,"КПП",k,
-    "ОГРН",o,"Контакты"].join("\n");
-  const {page,stats}=fakeBrowser({
-    title,body,landed:"https://saby.ru/profile/"+i+"-"+k
-  });
-  let vbrCalls=0;
-  const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-    verifyIndependent:async()=>({
-      status:"review",reason:"independent_registry_navigation_failed"
-    }),
-    verifyVbr:async(_page,options)=>{
-      vbrCalls++;
-      const {compareIndependentRegistryAlias}=await import(
-        "../src/sabyIndependentNameBridge.js");
-      return compareIndependentRegistryAlias({...options,
-        record:{full_name:full,short_name:short,inn:i,kpp:k,ogrn:o}
-      });
-    }
-  });
-  assert.equal(result.status,"verified");
-  assert.equal(result.match_type,"independent_registry_full_short_bridge");
-  assert.equal(result.official_name,full);
-  assert.equal(result.public_short_name,title);
-  assert.equal(result.diagnostic.independent_bridge_provider,"vbr");
-  assert.equal(result.diagnostic.independent_requisites_name_role,"full");
-  assert.equal(result.diagnostic.independent_title_name_role,"short");
-  assert.equal(result.diagnostic.independent_bridge_verified,true);
-  assert.equal(vbrCalls,1);
-  assert.equal(stats().closed,1);
-});
-
-test("public VBR bridge accepts registered SHORT source with full Saby requisites/H1",async()=>{
-  const i="7725104641",k="504301001",o="1027739058258";
-  const full='АКЦИОНЕРНОЕ ОБЩЕСТВО "ДОРОЖНО-СТРОИТЕЛЬНАЯ КОМПАНИЯ "АВТОБАН"';
-  const short='ДСК "Автобан", АО';
-  const body=["Реквизиты","Название",full,"ИНН",i,"КПП",k,
-    "ОГРН",o,"Контакты"].join("\n");
-  const {page,stats}=fakeBrowser({
-    title:full,body,landed:"https://saby.ru/profile/"+i+"-"+k
-  });
-  let used=0;
-  const result=await verifyPublicSabyIdentity(page,i,k,short,{
-    verifyIndependent:async()=>({
-      status:"review",reason:"independent_registry_navigation_failed"
-    }),
-    verifyVbr:async(_page,options)=>{
-      used++;
-      const {compareIndependentRegistryAlias}=await import(
-        "../src/sabyIndependentNameBridge.js");
-      return compareIndependentRegistryAlias({...options,
-        record:{full_name:full,short_name:short,inn:i,kpp:k,ogrn:o}
-      });
-    }
-  });
-  assert.equal(used,1);
-  assert.equal(result.status,"verified");
-  assert.equal(result.match_type,"independent_registry_full_short_bridge");
-  assert.equal(result.official_name,full);
-  assert.equal(result.diagnostic.independent_bridge_verified,true);
-  assert.equal(result.diagnostic.independent_bridge_provider,"vbr");
-  assert.equal(result.diagnostic.independent_source_name_role,"short");
-  assert.equal(result.diagnostic.independent_requisites_name_role,"full");
-  assert.equal(result.diagnostic.independent_title_name_role,"full");
-  assert.equal(stats().closed,1);
-});
-
-test("explicit T-Bank name conflict cannot be bypassed using VBR",async()=>{
-  const i="4703144282",k="470401001",o="1167847156300";
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const title="Леноблводоканал, ГУП";
-  const body=["Реквизиты","Название",title,"ИНН",i,"КПП",k,
-    "ОГРН",o,"Контакты"].join("\n");
-  let called=0;
-  const {page}=fakeBrowser({
-    title,body,landed:"https://saby.ru/profile/"+i+"-"+k
-  });
-  const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-    verifyIndependent:async()=>({
-      status:"review",reason:"independent_registered_name_mismatch"
-    }),
-    verifyVbr:async()=>{
-      called++;
-      return {status:"verified"};
-    }
-  });
-  assert.equal(result.status,"review");
-  assert.equal(called,0);
-  assert.equal(result.diagnostic.independent_bridge_provider,"tbank");
-});
-
-test("incomplete VBR evidence is rejected after transport failure",async()=>{
-  const i="4703144282",k="470401001",o="1167847156300";
-  const sourceName='ГУП «Водоканал Ленинградской области»';
-  const title="Леноблводоканал, ГУП";
-  const body=["Реквизиты","Название",title,"ИНН",i,"КПП",k,
-    "ОГРН",o,"Контакты"].join("\n");
-  const {page}=fakeBrowser({
-    title,body,landed:"https://saby.ru/profile/"+i+"-"+k
-  });
-  const result=await verifyPublicSabyIdentity(page,i,k,sourceName,{
-    verifyIndependent:async()=>({
-      status:"review",reason:"independent_registry_navigation_failed"
-    }),
-    verifyVbr:async()=>({
-      status:"verified",reason:"independent_registry_alias_verified",
-      official_full_name:"UNVERIFIED COMPANY",inn:i,kpp:k,ogrn:"1167847156301"
-    })
-  });
-  assert.equal(result.status,"review");
-  assert.equal(result.diagnostic.independent_bridge_provider,"vbr");
-  assert.equal(result.diagnostic.independent_bridge_verified,false);
+test("Saby public tab refuses an outbound navigation or a lookalike origin",async()=>{
+  let handler;
+  const {page}=fakeBrowser();
+  const tab=await page.context().newPage();
+  tab.route=async(p,h)=>{handler=h;};
+  await verifyPublicSabyIdentity({context:()=>({newPage:async()=>tab})},inn,kpp,source);
+  const allow=url=>handler({request:()=>({url:()=>url}),continue:()=>true,abort:()=>false});
+  assert.equal(allow(route),true);
+  for(const url of ["https://saby.ru.example.org/","https://example.org/","http://saby.ru/","https://login@saby.ru/"])
+    assert.equal(allow(url),false);
 });
 
 test("public browser verified request preserves original tab and closes child tab",async()=>{

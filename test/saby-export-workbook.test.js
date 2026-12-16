@@ -276,12 +276,14 @@ test("identity mismatch diagnostic distinguishes each exact guard without exposi
   }
 });
 
-test("exact native workbook accepts only independently verified distinct full and short names",()=>{
+test("exact native workbook accepts only verified Saby names, ignoring legacy third-party aliases",()=>{
   const b=fixture(),full="ООО Рязанский фанерный завод",short="РФЗ, ООО";
   b.Sheets["О компании"].B3.v=full;b.Sheets["О компании"].B4.v=short;
   const expected={...owner,name:full};
   assert.throws(()=>parseSabyExportWorkbook(b,expected),/IDENTITY_MISMATCH_FULL_SHORT_NAME/);
   const alias={method:"registered_independent_private_requisites",full_name:full,visible_name:short};
+  assert.throws(()=>parseSabyExportWorkbook(b,{...expected,registered_alias:alias}),/IDENTITY_MISMATCH_FULL_SHORT_NAME/);
+  alias.method="registered_saby_private_requisites";
   const parsed=parseSabyExportWorkbook(b,{...expected,registered_alias:alias});
   assert.equal(parsed.identity.name,full);
   assert.equal(parsed.identity.reported_short_name,short);

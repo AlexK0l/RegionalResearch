@@ -1,9 +1,7 @@
-// An official, independently accepted INN/KPP/OGRN head-office anchor
-// is stronger than an abbreviated commercial caption. Keep the extra
-// allowance limited to general fields from exact bulk records. Never
-// use it to identify an unverified card, route, branch or fleet.
+// Strict name comparison for previously bound head-office identifiers.
+// A caption pattern alone does not establish a card or workbook owner.
 import {auditLegalForm} from "./sabyIdentityAudit.js";
-import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {sabyNameTokens} from "./sabyEnrichment.js";
 import {numberedLegalNameConflict} from "./legalIdentity.js";
 const branch=/(?:филиал|представительств|обособленн|подразделени)/iu;
@@ -15,7 +13,8 @@ const explicitForm=x=>{
     ["ГУП",/^(?:ГУП|ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ)(?=$|[\s«"])/iu],
     ["МУП",/^(?:МУП|МУНИЦИПАЛЬНОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ)(?=$|[\s«"])/iu]
   ])if(re.test(s))return code;
-  return auditLegalForm(s);
+  const extra=/^(СПК|КФХ|МКП|НАО)(?=$|[\s«"])/iu.exec(s)??/,\s*(СПК|КФХ|МКП|НАО|ФГУП|ГУП|МУП)$/iu.exec(s);
+  return extra?extra[1].toUpperCase():auditLegalForm(s);
 };
 export function sameSabyExplicitLegalForm(a,b){
   const form=explicitForm(a);
@@ -53,3 +52,4 @@ export function sabyAnchoredHeadNames(a,b,registered=null){
   const x=words(a),y=words(b);
   return match(x,y)||match(y,x);
 }
+

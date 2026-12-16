@@ -29,7 +29,7 @@ const privateText=["Реквизиты","ИНН",inn,"КПП",kpp].join("\n");
 const record=["Реквизиты","Полное название",full,"Краткое название",short,"ИНН",inn,"КПП",kpp,"ОГРН",ogrn].join("\n");
 const settings={reportNameCheck:true,publicIdentityFallback:true,exportFirstResult:true};
 
-function fakeBrowser({rows=1,initial=catalog}={}){
+function fakeBrowser({rows=1,initial=catalog,scopedText=privateText}={}){
   const actions=[],events=[];
   let url=initial,submitted=false;
   const locator={
@@ -46,13 +46,12 @@ function fakeBrowser({rows=1,initial=catalog}={}){
         serviceError:false,visibleRows:rows,innCells:rows,chips:0,capped:false,explicitEmpty:false,restrictions:[],
         gridStamp:"one",rows:submitted?Array.from({length:rows},()=>({display:title,branch:false})):[]};
       actions.push("private");
-      return {title,text:privateText,headings:[title]};
+      return {title,text:scopedText,headings:[title]};
     },
     context:()=>({newPage:async()=>{
       let current;
-      return {goto:async u=>{const bank=u.startsWith("https://www.tbank.ru/");
-          actions.push(bank?"independent":"public");
-          current=bank?u:"https://saby.ru/";return {status:()=>200};},
+      return {goto:async u=>{assert.equal(new URL(u).hostname,"saby.ru");
+          actions.push("public");current="https://saby.ru/";return {status:()=>200};},
         url:()=>current,evaluate:async()=>record,close:async()=>{}};
     }})};
   return {page,actions,events,options:{emit:x=>events.push(x)}};
@@ -99,19 +98,19 @@ test("changed live title, KPP, route or status cannot return a review hit and a 
   assert.equal(await trySabyReviewRoute(page,card,()=>assert.fail(),5000),null);
 });
 
-test("cold lookup records only an observed route, rotation retries without the grid and requires new independent proof",async()=>{
+test("cold lookup records only an observed route, rotation retries without the grid and requires current Saby proof",async()=>{
   const ctx=context(),row=source(),a=fakeBrowser({initial:"about:blank"});
   await assert.rejects(openSabyIndividualCard(a.page,row,{...settings,reviewNav:nav(ctx,row)},a.options),
     e=>e.code==="card_legal_name_unverified"&&e.scope==="company");
   assert.ok(a.events.some(e=>e.stage==="cold_catalog_probe"&&e.ready));
   assert.ok(a.events.some(e=>e.stage==="name_retry_route_recorded"));
   assert.deepEqual(a.actions.slice(0,3),["catalog","fill","result"]);
-  const b=fakeBrowser();
+  const b=fakeBrowser({scopedText:record});
   const out=await openSabyIndividualCard(b.page,row,{...settings,reviewNav:nav(ctx,row,"retry"),
     lookupRegistration:async()=>candidate},b.options);
-  assert.equal(out.identity.verification,"registered_independent_private_requisites");
+  assert.equal(out.identity.verification,"registered_saby_private_requisites");
   assert.equal(out.verifiedRoute,route);
-  assert.deepEqual(b.actions.filter(x=>x!=="private"),["direct","public","independent"]);
+  assert.deepEqual(b.actions.filter(x=>x!=="private"),["direct"]);
   assert.ok(b.actions.filter(x=>x==="private").length>=6);
   assert.equal(b.events.some(e=>e.stage==="name_retry_route"&&e.hit),true);
   assert.ok(!JSON.stringify(b.events).includes(route));
@@ -173,12 +172,12 @@ test("registry hint checks account, competing branches and body digest in read-o
   assert.equal(await lookupSabyRegistrationHint({env,login,inn}),null);
 });
 
-test("a catalog number cannot override existing GIR BO, branch, owner, explicit ID or conflicting evidence",()=>{
+test("a catalog number cannot override branch, owner, explicit ID or conflicting evidence",()=>{
   const check=(row,extra={})=>eligibleRegistrationHint({row,inn,kpp,title,candidate:{...candidate,...extra}});
   assert.equal(check(source()).ogrn,ogrn);
   for(const delta of [{inn:"7707083894"},{kpp:"771101001"},{ogrn:"1027700132196"},{name:"ООО Другая"},
       {name:"АО РТ"},{name:"ООО РТ, филиал"},{payload_hash:"untrusted"}])assert.equal(check(source(),delta),null);
-  for(const evidence of [{girbo_finance_backfill:{}},{legal_identity_conflicts:["old"]},
+  for(const evidence of [{legal_identity_conflicts:["old"]},
     {identity_verification:{inn:"7707083894"}},{saby_navigation_hint:{inn,kpp:"771101001"}}])
     assert.equal(check({...source(),__evidence:evidence}),null);
   assert.equal(check({...source(),ОГРН:"1027700132196"}),null);
@@ -191,7 +190,7 @@ function spreadsheet(){
     ["Численность сотрудников","12 чел."]]),"О компании");
   return XLSX.write(book,{type:"buffer",bookType:"xlsx",compression:true});
 }
-test("a matched catalog hint can reparse the identical download only with independent legal names and a stable private card",async()=>{
+test("a matched catalog hint can reparse the identical download only with exact Saby names and a stable private card",async()=>{
   const x=fakeBrowser({initial:route}),row={...source(),Организация:short},bytes=spreadsheet();
   const at=new Date().toISOString(),owner={inn,kpp,name:title,source_url:route,verified_at:at};
   const ticket={state:"submitted",receipt_key:"a".repeat(64),created_at:at,owner,
@@ -203,11 +202,9 @@ test("a matched catalog hint can reparse the identical download only with indepe
   assert.equal(result.file_sha256,digest);assert.equal(hash(bytes),digest);assert.deepEqual(ticket,before);
   assert.equal(result.registered_name_check.catalog_payload_sha256,candidate.payload_hash);
   assert.equal(result.identity.reported_full_name,full);
-  assert.deepEqual(x.actions,["private","private","independent","private"]);
-  for(const proof of [{status:"review"},{status:"verified",inn,kpp,ogrn,official_full_name:"ООО Другая",official_short_name:short},
-      {status:"verified",inn,kpp:"771101001",ogrn,official_full_name:full,official_short_name:short}]){
-    await assert.rejects(parseSabyReportOnce({...cfg,verify:async()=>proof}),/FULL_SHORT_NAME/);
-  }
+  assert.deepEqual(x.actions,["private","private","private"]);
+  for(const delta of [{name:"ООО Чужая"},{kpp:"771101001"},{name:"АО РТ"},{payload_hash:"invalid"}])
+    await assert.rejects(parseSabyReportOnce({...cfg,lookupRegistration:async()=>({...candidate,...delta})}),/FULL_SHORT_NAME/);
   for(const state of ["uncertain","fallback","parsed","ready","reserved"])
     await assert.rejects(parseSabyReportOnce({...cfg,ticket:{...ticket,state},lookupRegistration:()=>assert.fail()}),/FULL_SHORT_NAME/);
   assert.deepEqual(ticket,before);
@@ -221,7 +218,7 @@ test("unavailable catalog and stale annual reports never authorize a substitute"
     const out=await checkSabyReportNames({page,inn,kpp,title,row,route,lookupRegistration:async()=>{
       n++;throw Error("unavailable");}});
     assert.equal(out.ok,false);
-    assert.equal(n,stale?0:1);assert.deepEqual(actions,[]);
+    assert.equal(n,1);assert.deepEqual(actions,["private"]);
   }
 });
 

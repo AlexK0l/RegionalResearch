@@ -1,10 +1,14 @@
 // The durable export owner keeps the exact registered name pair already
 // verified by the independent public/private identity path. This does
 // NOT infer aliases from a workbook, title, filename, or INN alone.
-import {sameRegisteredName} from "./sabyIndependentNameBridge.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {sameSabyExplicitLegalForm} from "./sabyOfficialHeadMatch.js";
 import {numberedLegalNameConflict} from "./legalIdentity.js";
-const methods=new Set(["registered_public_requisites","registered_independent_private_requisites"]);
+// Decode completed legacy receipts without letting old provider aliases
+// establish a new card proof, identify a new download or authorize a Save.
+const liveMethods=new Set(["registered_public_requisites","registered_saby_private_requisites","registered_saby_catalog_pair"]);
+export const isSabyAliasMethod=method=>liveMethods.has(method);
+const methods=new Set([...liveMethods,"registered_independent_private_requisites"]);
 const safeName=x=>typeof x==="string"&&x.trim()===x&&x.length>=3&&x.length<=300&&
   !/[\/;\r\n]/u.test(x)&&!/(?:филиал|представительств|подразделени|обособленн)/iu.test(x);
 export function normalizedSabyNativeNames(owner){
@@ -15,22 +19,23 @@ export function normalizedSabyNativeNames(owner){
   return {method:a.method,full_name:a.full_name,visible_name:a.visible_name};
 }
 export function verifiedSabyNativeNames(identity,visibleTitle){
-  if(identity?.verified!==true||!methods.has(identity.verification)||
+  if(identity?.verified!==true||!isSabyAliasMethod(identity.verification)||
     !/^\d{10}$/.test(identity.inn||"")||!/^\d{9}$/.test(identity.kpp||"")||
     !safeName(visibleTitle)||![identity.registered_name,identity.public_title].some(x=>sameRegisteredName(x,visibleTitle)))
     return null;
   return normalizedSabyNativeNames({name:identity.name,registered_alias:{method:identity.verification,
-    full_name:String(identity.registered_name||"").trim(),visible_name:visibleTitle}});
+    full_name:String(identity.registered_name||"").trim(),visible_name:identity.verification==="registered_saby_private_requisites"?identity.public_title:visibleTitle}});
 }
 export function sameSabyNativeDocumentName(owner,title){
   if(sameRegisteredName(owner?.name,title))return true;
   const a=normalizedSabyNativeNames(owner);
-  return Boolean(a&&[a.full_name,a.visible_name].some(x=>sameRegisteredName(x,title)));
+  return Boolean(a&&isSabyAliasMethod(a.method)&&[a.full_name,a.visible_name].some(x=>sameRegisteredName(x,title)));
 }
 export function matchedSabyNativeReportNames(owner,full,short){
   const a=normalizedSabyNativeNames(owner);
-  return Boolean(a&&sameSabyExplicitLegalForm(full,short)&&
+  return Boolean(a&&isSabyAliasMethod(a.method)&&sameSabyExplicitLegalForm(full,short)&&
     sameRegisteredName(full,a.full_name)&&
     sameRegisteredName(short,a.visible_name)&&
     [full,short].some(x=>sameRegisteredName(owner.name,x)));
 }
+

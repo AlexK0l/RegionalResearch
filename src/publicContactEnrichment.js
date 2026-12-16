@@ -50,29 +50,8 @@ function priority(row,gaps){
   return (gaps.phone?1000:0)+(grade(row)==="A"?300:grade(row)==="B"?200:100)+
     (gaps.email?10:0)+(gaps.leader?3:0)+(gaps.department?1:0);
 }
-// Actual phone coverage, never substitute "contact ok" (which may be
-// email-only). No source lookup and no mutation.
-export function contactPhoneCoverage(result){
-  const overall={rows:0,with_phone:0,without_phone:0,without_phone_with_inn:0,
-    without_phone_without_inn:0},by_grade={},by_sheet={};
-  const count=(target,row,has)=>{
-    target.rows=(target.rows||0)+1;
-    target.with_phone=(target.with_phone||0)+Number(has);
-    target.without_phone=(target.without_phone||0)+Number(!has);
-    target.without_phone_with_inn=(target.without_phone_with_inn||0)+
-      Number(!has&&/^\d{10}(?:\d{2})?$/.test(txt(row["ИНН"])));
-    target.without_phone_without_inn=(target.without_phone_without_inn||0)+
-      Number(!has&&!/^\d{10}(?:\d{2})?$/.test(txt(row["ИНН"])));
-  };
-  for(const {row,sheet} of rowsOf(result)){
-    const has=parsePhoneEntries(row["Телефон"]).length>0;
-    const g=["A","B","C"].includes(grade(row))?grade(row):"other";
-    if(!by_grade[g])by_grade[g]={};
-    if(!by_sheet[sheet])by_sheet[sheet]={};
-    count(overall,row,has);count(by_grade[g],row,has);count(by_sheet[sheet],row,has);
-  }
-  return {...overall,by_grade,by_sheet};
-}
+import {contactPhoneCoverage} from "./contactPhoneCoverage.js";
+export {contactPhoneCoverage};
 export function planPublicContactEnrichment(result,{priorOutcomes={},retryUnavailable=false,source="html",phoneOnly=false}={}){
   const rows=rowsOf(result),counts=new Map();
   for(const {row} of rows){

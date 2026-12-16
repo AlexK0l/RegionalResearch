@@ -1,115 +1,159 @@
-// A verified annual report is a lookup hint only. Never copy a caption,
-// contacts or an alias from a bulk row, a workbook or a previous visit.
-// Only ask an independent registry for the names of this exact legal entity.
+// No external registries. A card, catalog record and report must belong
+// to the same Saby legal entity. Never infer a pair from the filename.
 import {createHash} from "node:crypto";
-import {sabyOfficialBulkOwner} from "./sabyOfficialBulkOwner.js";
-import {sameSabyExplicitLegalForm} from "./sabyOfficialHeadMatch.js";
+import {normalizedOgrn,mergedNumberedLegalNameConflict,numberedLegalNameConflict} from "./legalIdentity.js";
+import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
+import {sameSabyExplicitLegalForm,sabyAnchoredHeadNames} from "./sabyOfficialHeadMatch.js";
+import {sabyNameTokens} from "./sabyEnrichment.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
-import {freshGirBoNames} from "./sabyGirBoNames.js";
-import {compareIndependentRegistryAlias,registryTransportUnavailable,sameRegisteredName,verifyIndependentRegistryAlias} from "./sabyIndependentNameBridge.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
   extractSabyPrivateRegistryTriplet} from "./sabyPublicIdentityFallback.js";
 import {eligibleRegistrationHint} from "./sabyRegistrationHint.js";
+import {takeSabyRejectedLabels} from "./sabyExportWorkbook.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 
-const method="registered_independent_private_requisites";
 const invalid=s=>typeof s!=="string"||!s.trim()||s.length>300||
   /[\/;\r\n]|филиал|представительств|подразделени|обособленн/iu.test(s);
 const reject=reason=>({ok:false,reason});
 const mismatch="SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME";
 const digest=b=>createHash("sha256").update(b).digest("hex");
+const header=/^(?:Реквизиты|Регистрационные данные)\s*:?$/iu;
+const boundary=/^(?:О компании|Контакты.*|Владельцы.*|Связанные .*|Подразделения|Филиалы.*|Автопарк компании|Лицензии|Суды|Участие в торгах|Регистрация компании|Учредители|Руководители|История.*|Прежние.*)\s*:?$/iu;
 
-// Exact current private INN and KPP, unchanged heading and route across
-// three scoped reads. Never replace a contradictory or malformed OGRN.
-export async function checkSabyReportNames({page,row,inn,kpp,title,route,
-  verify=verifyIndependentRegistryAlias,now=Date.now(),lookupRegistration,girBoLookup}={}){
-  try{
-    const name=String(row?.["Организация"]??"").trim();
-    if(invalid(name)||invalid(title)||!sameSabyExplicitLegalForm(name,title)||
-      !route||safeSabyNavigationUrl(route)!==route||route!==page.url())
-      return reject("report_scope_unverified");
-    let report=sabyOfficialBulkOwner(row,{now}),candidate;
-    // A stale, invalid or conflicting annual report must never be
-    // bypassed with a different source. No workbook title is consulted.
-    if(!report&&typeof lookupRegistration==="function"&&
-       !Object.hasOwn(row?.__evidence||{},"girbo_finance_backfill")){
-      candidate=await lookupRegistration({inn});
-      report=eligibleRegistrationHint({row,inn,kpp,title,candidate});
-    }
-    if(!report||report.inn!==inn||report.kpp!==kpp)return reject("report_anchor_missing");
-    const {ogrn,registered_names:prior}=report;
-    const read=async()=>{
-      if(page.url()!==route)return false;
-      const x=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
-      if(!x||page.url()!==route||x.title!==title||!x.text||x.text.length>150000||
-        /Деятельность прекращена/iu.test(x.text))return false;
-      const pair=recoverSabyDetailRequisitePair(x.text,inn);
-      if(pair.kpp!==kpp||!["strict_private_block","audited_private_label_block"].includes(pair.basis))return false;
-      if(/ОГРН/iu.test(x.text)){
-        if((x.text.match(/ОГРН/giu)||[]).length!==1||
-          extractSabyPrivateRegistryTriplet(x.text,inn,kpp)?.ogrn!==ogrn)return false;
-      }
-      return true;
-    };
-    if(!await read())return reject("report_private_mismatch");
-    await page.waitForTimeout(350);
-    if(!await read())return reject("report_private_unstable");
-    const expected={expectedInn:inn,expectedKpp:kpp,expectedOgrn:ogrn,
-      sourceName:name,sabyShortName:title,sabyPublicTitle:title};
-    let p=await verify(page,expected,{timeoutMs:8000,transportDiagnostics:typeof girBoLookup==="function"}),fresh;
-    // Only on a navigation failure before any primary identity response.
-    // No provider switch on access denial, redirects, absent fields or conflicts.
-    if(typeof girBoLookup==="function"&&registryTransportUnavailable(p)){
-      if(!await read())return reject("report_private_unstable");
-      fresh=await freshGirBoNames({row,inn,kpp,ogrn,title,candidate,now,lookup:girBoLookup()});
-      if(!fresh.ok)return reject("report_girbo_"+fresh.reason);
-      p=compareIndependentRegistryAlias({...expected,record:fresh.record});
-    }
-    if(p?.status!=="verified"||p.inn!==inn||p.kpp!==kpp||p.ogrn!==ogrn)
-      return reject("report_registry_unverified");
-    const full=p.official_full_name,short=p.official_short_name;
-    if(invalid(full)||invalid(short)||!sameSabyExplicitLegalForm(full,short)||
-      !sameSabyExplicitLegalForm(name,full)||!sameRegisteredName(title,short)||
-      ![short,full].some(s=>sameRegisteredName(s,name))||
-      prior&&(!sameRegisteredName(prior.full_name,full)||!sameRegisteredName(prior.short_name,short)))
-      return reject("report_alias_conflict");
-    const alias=normalizedSabyNativeNames({name,registered_alias:{method,full_name:full,visible_name:short}});
-    if(!alias||!await read())return reject("report_final_owner_mismatch");
-    const catalog=report.catalog_payload_sha256;
-    return {ok:true,reason:fresh?"report_girbo_verified":catalog?"catalog_registry_verified":"report_registry_verified",alias,ogrn,
-      ...(fresh?{girbo_projection_sha256:fresh.projection_sha256}:{}),
-      ...(catalog?{catalog_payload_sha256:catalog}:{projection:report.projection_sha256}),
-      identity:{inn,kpp,name,verified:true,registered_name:full,public_title:title,
-        verification:method,...(fresh?{name_provider:"gir_bo",girbo_projection_sha256:fresh.projection_sha256}:{}),
-        private_pair_basis:catalog?
-          "scoped_private_pair_independent_catalog":"scoped_private_pair_independent_report"}};
-  }catch{return reject("report_verification_unavailable");}
+// All fields come from ONE bounded labelled block in the visible own
+// contractor root. Never zip headings from adjacent panels together.
+function readBlock(text,inn,kpp){
+  if(!text||text.length>150000||/Деятельность прекращена|Головная компания/iu.test(text))return null;
+  const pair=recoverSabyDetailRequisitePair(text,inn);
+  if(pair.kpp!==kpp||!["strict_private_block","audited_private_label_block"].includes(pair.basis))return null;
+  const lines=text.split(/[\r\n]+/u).map(x=>x.trim()).filter(Boolean);
+  const starts=lines.flatMap((x,i)=>header.test(x)?[i]:[]);
+  if(starts.length!==1)return null;
+  const first=starts[0]+1,fields={};
+  for(let i=first;i<Math.min(lines.length,first+45);i++){
+    if(boundary.test(lines[i]))break;
+    const m=/^(ИНН|КПП|ОГРН|Полное (?:название|наименование)|(?:Краткое|Сокращенное|Сокращённое) (?:название|наименование))(?=$|[\s:：])[\s:：]*(.*)$/iu.exec(lines[i]);
+    if(!m)continue;
+    const key=/^полное/iu.test(m[1])?"full":m[1].includes(" ")?"short":m[1].toUpperCase();
+    if(Object.hasOwn(fields,key))return null;
+    const value=m[2]||lines[i+1];
+    if(!value||boundary.test(value))return null;
+    fields[key]=value;
+  }
+  if(fields.ИНН!==inn||fields.КПП!==kpp)return null;
+  if(/ОГРН/iu.test(text)&&((text.match(/ОГРН/giu)||[]).length!==1||
+    !/^[1-5]\d{12}$/.test(fields.ОГРН)||normalizedOgrn(fields.ОГРН)!==fields.ОГРН||
+    extractSabyPrivateRegistryTriplet(text,inn,kpp)?.ogrn!==fields.ОГРН))return null;
+  return {ogrn:fields.ОГРН||null,full:fields.full||null,short:fields.short||null};
 }
 
-// Only the first live download can enter this path. No access to Save,
-// download controls, storage, recovery or a new ticket. Reparse the same
-// immutable bytes once through the unmodified strict two-sheet parser.
+function conflict(row,inn,kpp,ogrn){
+  const e=row.__evidence||{};
+  return e.legal_identity_conflicts?.length||mergedNumberedLegalNameConflict(row)||
+    [e.saby,e.saby_navigation_hint,e.saby_registry_bulk,e.identity_verification,
+      {inn:row["ИНН"],kpp:row["КПП"],ogrn:row["ОГРН"]}].some(x=>
+      x?.inn&&x.inn!==inn||x?.kpp&&x.kpp!==kpp||x?.ogrn&&ogrn&&x.ogrn!==ogrn);
+}
+
+async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},sheet){
+  try{
+    const name=String(row?.["Организация"]??"").trim();
+    if(!route||safeSabyNavigationUrl(route)!==route||route!==page.url()||
+      row?.["ИНН"]!==inn||!/^\d{10}$/.test(inn)||!verifiedInnChecksum(inn)||
+      !/^\d{4}01\d{3}$/.test(kpp)||conflict(row,inn,kpp,null))return reject("saby_scope_conflict");
+    // A report may come from an exact, previously verified short caption
+    // whose input omitted the form. Require the explicit form on both
+    // Saby labels, and never replace a different stated legal form.
+    const shortInput=sheet&&sameRegisteredName(name,title)&&sameSabyExplicitLegalForm(title,title);
+    if(invalid(name)||invalid(title)||!shortInput&&!sameSabyExplicitLegalForm(name,title))
+      return reject("saby_scope_unsupported");
+    if(numberedLegalNameConflict(name,title))return reject("saby_number_conflict");
+    const read=async()=>{
+      if(page.url()!==route)return null;
+      const x=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+      if(!x||page.url()!==route||x.title!==title)return null;
+      return readBlock(x.text,inn,kpp);
+    };
+    const block=await read();
+    if(!block)return reject("saby_private_conflict");
+    const candidate=typeof lookupRegistration==="function"?await lookupRegistration({inn}):null;
+    const catalog=eligibleRegistrationHint({row:shortInput?{...row,"Организация":title}:row,
+      inn,kpp,title,candidate});
+    if(candidate&&!catalog)return reject("saby_catalog_conflict");
+    const ogrn=block.ogrn||catalog?.ogrn||null;
+    if(catalog&&catalog.ogrn!==ogrn||conflict(row,inn,kpp,ogrn)||
+      sheet&&(sheet.inn!==inn||sheet.kpp!==kpp||sheet.ogrn&&
+        (normalizedOgrn(sheet.ogrn)!==sheet.ogrn||ogrn&&sheet.ogrn!==ogrn)))
+      return reject("saby_identifier_conflict");
+
+    const headingIsFull=block.short&&!block.full&&!sameRegisteredName(block.short,title);
+    const full=block.full||sheet?.full||(headingIsFull?title:name);
+    const short=block.short||sheet?.short||title;
+    if([full,short].some(invalid)||!sameSabyExplicitLegalForm(full,short)||
+       !sameSabyExplicitLegalForm(title,full)||numberedLegalNameConflict(full,short)||
+       ![title,name].every(v=>[full,short].some(s=>sameRegisteredName(v,s)))||
+       sheet&&(!sameRegisteredName(sheet.full,full)||!sameRegisteredName(sheet.short,short)))
+      return reject("saby_label_conflict");
+    // The H1 can be the second Saby caption only when it is different
+    // from the single labelled name. Do not invent a missing counterpart.
+    const labelled=Boolean(block.full&&block.short||
+      block.full&&sameRegisteredName(title,short)&&!sameRegisteredName(title,full)||
+      block.short&&sameRegisteredName(title,full)&&!sameRegisteredName(title,short));
+    if(!labelled){
+      if(!catalog)return reject("saby_pair_missing");
+      // The exact catalog row must confirm the currently visible title.
+      // Without both labels, require every word or initial, in order.
+      // A bare ambiguous initialism is insufficient to order a report.
+      if(!sameRegisteredName(candidate.name,title)||!sabyAnchoredHeadNames(full,short)||
+        !sheet&&!block.full&&!sameRegisteredName(full,short)&&
+          !sufficientCaption(full,short))return reject("saby_pair_unproven");
+    }
+    const method=labelled?"registered_saby_private_requisites":"registered_saby_catalog_pair";
+    const alias=normalizedSabyNativeNames({name:sheet?title:name,registered_alias:{method,full_name:full,visible_name:short}});
+    if(!alias)return reject("saby_label_conflict");
+    const stable=async()=>JSON.stringify(await read())===JSON.stringify(block);
+    await page.waitForTimeout(350);
+    if(!await stable()||!await stable())return reject("saby_private_unstable");
+    return {ok:true,reason:labelled?"saby_labelled_pair":"saby_catalog_pair",alias,ogrn,
+      ...(catalog?{catalog_payload_sha256:catalog.catalog_payload_sha256}:{}),
+      identity:{inn,kpp,name,verified:true,registered_name:full,public_title:short,
+        verification:method,private_pair_basis:labelled?"saby_scoped_labels":"saby_scoped_catalog"}};
+  }catch{return reject("saby_verification_unavailable");}
+}
+function sufficientCaption(full,short){
+  const words=sabyNameTokens(full);
+  return sabyNameTokens(short).some(t=>t.length>=4&&(words.includes(t)||words.join("")===t));
+}
+
+export function checkSabyReportNames(options={}){
+  return scopedCheck(options,null);
+}
+
+// A submitted receipt only. The strict parser must have reached this
+// exact name error after validating the selection, card, INN and KPP.
+// No Save, download, navigation, ticket edits or retries of old orders.
 export async function parseSabyReportOnce({bytes,ticket,evidence,row,page,parse,enabled=false,
-  verify,lookupRegistration,girBoLookup,onCheck=()=>{}}){
+  lookupRegistration,onCheck=()=>{}}){
   const owner=ticket.owner;
   try{return parse(bytes,owner,ticket,evidence);}
   catch(original){
     if(!enabled||original?.message!==mismatch||owner.registered_alias||
       ticket.state!=="submitted"||!/^[a-f0-9]{64}$/.test(ticket.receipt_key||"")||
       !Buffer.isBuffer(bytes))throw original;
-    const hash=digest(bytes);
-    const check=await checkSabyReportNames({page,row,inn:owner.inn,kpp:owner.kpp,
-      route:owner.source_url,title:owner.name,verify,lookupRegistration,girBoLookup});
+    const sheet=takeSabyRejectedLabels(original);
+    if(!sheet)throw original;
+    const hash=digest(bytes),binding=JSON.stringify(ticket);
+    const check=await scopedCheck({page,row,inn:owner.inn,kpp:owner.kpp,
+      route:owner.source_url,title:owner.name,lookupRegistration},sheet);
     onCheck(check.reason,original.nameReview);
-    if(!check.ok||digest(bytes)!==hash)throw original;
+    if(!check.ok||digest(bytes)!==hash||JSON.stringify(ticket)!==binding||page.url()!==owner.source_url)throw original;
     const expected={...owner,ogrn:check.ogrn,registered_alias:check.alias};
     const result=parse(bytes,expected,ticket,evidence);
     if(result?.file_sha256!==hash||result.identity?.basis!=="about_inn_kpp_independent_registered_names"||
       result.identity.inn!==owner.inn||result.identity.kpp!==owner.kpp||
-      result.identity.ogrn!=null&&result.identity.ogrn!==check.ogrn)throw original;
-    return {...result,registered_name_check:{provider:check.girbo_projection_sha256?"gir_bo":"tbank",ogrn:check.ogrn,
-      ...(check.girbo_projection_sha256?{girbo_projection_sha256:check.girbo_projection_sha256}:{}),
-      ...(check.catalog_payload_sha256?{catalog_payload_sha256:check.catalog_payload_sha256}:
-        {report_projection_sha256:check.projection})}};
+      result.identity.ogrn!==sheet.ogrn||digest(bytes)!==hash)throw original;
+    return {...result,registered_name_check:{provider:"saby",basis:check.reason,ogrn:check.ogrn,
+      ...(check.catalog_payload_sha256?{catalog_payload_sha256:check.catalog_payload_sha256}:{})}};
   }
 }

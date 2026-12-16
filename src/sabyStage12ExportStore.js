@@ -40,11 +40,33 @@ function validRejected(t,r){
 async function optionalRead(dir,name){
   try{return await read(path.join(dir,name));}catch(e){if(e?.code==="ENOENT")return null;throw e;}
 }
+// Retain the original Saby bytes of a name rejection for local review.
+// A copy never replaces the JSON receipt or becomes an import by itself.
+async function retainNameReview(dir,r,bytes){
+  if(r.reason!=="SABY_EXPORT_IDENTITY_MISMATCH_FULL_SHORT_NAME"||bytes===undefined)return;
+  need(Buffer.isBuffer(bytes)&&uuid(r.id)&&bytes.length===r.byte_count&&
+    hash(bytes)===r.file_sha256,"REVIEW_COPY_BINDING");
+  const file=path.join(dir,"name-review-"+r.id+".xlsx");
+  const tmp=file+"."+randomUUID()+".tmp";
+  const h=await fs.open(tmp,"wx",0o600);
+  try{
+    try{await h.writeFile(bytes);await h.sync();}finally{await h.close();}
+    try{await fs.link(tmp,file);}
+    catch(e){
+      if(e.code!=="EEXIST")throw e;
+      const st=await fs.lstat(file);
+      need(st.isFile()&&st.size===r.byte_count&&hash(await fs.readFile(file))===r.file_sha256,"REVIEW_COPY_CONFLICT");
+    }
+  }finally{await fs.unlink(tmp);}
+  await syncDir(dir);
+}
 async function writeRejected(dir,t,d){
   const r={version:1,id:t.id,inn:t.owner.inn,receipt_key:t.receipt_key,reason:d.parse_code,
     file_sha256:d.file_sha256,byte_count:d.byte_count};
   need(d.reason==="parse_failed"&&validRejected(t,r),"REJECTED_PROOF");
   const name="rejected-"+t.id+".json",old=await optionalRead(dir,name);
+  if(old?.version===1)need(validRejected(t,old)&&JSON.stringify(old)===JSON.stringify(r),"REJECTED_CONFLICT");
+  await retainNameReview(dir,r,d.bytes);
   if(old){
     if(validRejected(t,old)){
       need(JSON.stringify(old)===JSON.stringify(r),"REJECTED_CONFLICT");return;

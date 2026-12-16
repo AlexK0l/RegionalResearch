@@ -7,15 +7,8 @@
 import { runSabyStage12, sabyStage12Settings } from "./sabyStage12.js";
 import { sabyEligibleRows, sabyInn, sabyStoredSectionCoverage } from "./sabyEnrichment.js";
 import { runSabyOnlyWithRecovery } from "./sabyOnlyRecovery.js";
-import {girboStageEnabled,runGirBoStage} from "./girBoStage.js";
 import {runSabyContactFirst} from "./sabyContactFirst.js";
 import {sabyStage12ExcelEnabled} from "./sabyStage12ExcelPipeline.js";
-import {runSabyInnRecoveryStage,sabyInnRecoveryEnabled} from "./sabyInnRecoveryStage.js";
-import {validSabyPassCursor} from "./sabyVisitPolicy.js";
-// Browser reconnects can call this adapter again with the same result.
-// Only a distinct resumed job may retry a still-pending finance queue.
-const financeRuns=new WeakMap();
-
 export async function runCheckpointedSabyStage12({
   result,
   completedInns = [],
@@ -29,15 +22,12 @@ export async function runCheckpointedSabyStage12({
   sessionRunner,
   collectCompany,
   acquireSabyBrowser,
-  contactFirst=false,passState=null,collectSections,createExcelSession,acquireRegionalCatalog,onGirboProgress=async()=>{},
+  contactFirst=false,passState=null,collectSections,createExcelSession,acquireRegionalCatalog,
   // Normal full/late resumes reconnect transient browser failures. Saby-only
   // already has an outer recovery and must not multiply retry sessions.
   recoverBrowserSession = false,
   recoveryWait = undefined,
-  girboPriorOutcomes = {},
-  girboLookupFactory = undefined,
-  region="",navigationRegion=region,loadHistoricalNavigation,innRecoveryPriorOutcomes={},innRecoveryPriorStats=null,
-  innRecoveryLookupRunner=undefined,onInnRecoveryProgress=async()=>{}
+  region="",navigationRegion=region,loadHistoricalNavigation
 } = {}) {
   if (!result || !Array.isArray(result.direct_buyers) ||
       !Array.isArray(result.intermediaries) ||
@@ -45,27 +35,7 @@ export async function runCheckpointedSabyStage12({
     throw new TypeError("Stage 12 requires finalized commercial research result");
   }
   contactFirst=contactFirst||sabyStage12ExcelEnabled(env);
-  // This optional, paid-free step precedes the frozen Saby INN queue.
-  // Old in-progress cursors must never be expanded behind their back.
-  if(contactFirst&&region&&sabyStage12Settings(env).enabled&&
-     sabyInnRecoveryEnabled(env)&&!validSabyPassCursor(passState)){
-    await runSabyInnRecoveryStage({
-      result,region,env,signal,acquireSabyBrowser,persistCheckpoint,
-      priorOutcomes:innRecoveryPriorOutcomes,priorStats:innRecoveryPriorStats,
-      onProgress:onInnRecoveryProgress,
-      ...(innRecoveryLookupRunner?{lookupRunner:innRecoveryLookupRunner}:{})
-    });
-  }
-  if(girboStageEnabled(env)){
-    const financeStartedAt=Date.now();
-    if(!financeRuns.has(result))financeRuns.set(result,runGirBoStage({result,priorOutcomes:girboPriorOutcomes,
-      env,signal,persistCheckpoint,onProgress:onGirboProgress,
-      ...(girboLookupFactory?{lookupFactory:girboLookupFactory}:{})}));
-    await financeRuns.get(result);
-    // The separate public-finance budget must not consume the full-study
-    // Saby browser budget. The Saby-only outer job retains its total cap.
-    startedAt+=Date.now()-financeStartedAt;
-  }
+  // A frozen Saby plan cannot be expanded by auxiliary provider stages.
   if(signal?.aborted)throw Error("JOB_CANCELLED");
   if(contactFirst)return runSabyContactFirst({
     result,env,signal,passState,acquireSabyBrowser,onProgress,persistCheckpoint,navigationRegion,
