@@ -49,3 +49,20 @@ test("unaccounted extra selected control cannot be ordered even with expected gr
  await assert.rejects(configureSabyExportDialog({dialog,verifyOwner:async()=>true,timeout:300}),/STATE_UNVERIFIED/);
  assert.deepEqual(await p.evaluate(()=>trace),[]);
 });
+
+
+test("late export form closes only its own unique close button and never saves",{skip:!enabled,timeout:30000},async t=>{
+ const {closeUnsubmittedSabyExportDialog}=await import("../src/sabyExportSerialAdapter.js");
+ const {p,dialog}=await fixture(t);
+ await dialog.evaluate(el=>{const b=document.createElement("button");b.setAttribute("data-qa","controls-stack-Button__close");b.title="Закрыть";b.textContent="×";b.onclick=()=>{window.trace.push("CLOSE");el.remove()};el.append(b)});
+ await closeUnsubmittedSabyExportDialog({page:p,dialog,timeout:3000});
+ assert.deepEqual(await p.evaluate(()=>trace),["CLOSE"]);
+ assert.equal(await dialog.count(),0);
+});
+test("ambiguous export close does not click or save",{skip:!enabled,timeout:30000},async t=>{
+ const {closeUnsubmittedSabyExportDialog}=await import("../src/sabyExportSerialAdapter.js");
+ const {p,dialog}=await fixture(t);
+ await dialog.evaluate(el=>{for(let i=0;i<2;i++){const b=document.createElement("button");b.setAttribute("data-qa","controls-stack-Button__close");b.title="Закрыть";b.textContent="×";b.onclick=()=>window.trace.push("CLOSE");el.append(b)}});
+ await assert.rejects(closeUnsubmittedSabyExportDialog({page:p,dialog,timeout:3000}),/LATE_DIALOG_CLOSE_AMBIGUOUS/);
+ assert.deepEqual(await p.evaluate(()=>trace),[]);
+});
