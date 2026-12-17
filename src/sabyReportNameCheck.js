@@ -78,14 +78,33 @@ function readBlock(snapshot,inn,kpp,observe,submittedPair=false){
     if(/ОГРН|(?:полное|краткое|сокращ[её]нное|юридическое)\s+(?:название|наименование)|наименование\s+организации/iu.test(text)||
        lines.some(x=>/^(?:Название|Наименование)(?=$|[\s:：])/iu.test(x)))
       return miss("unbound_registration_fields");
+    // The Persons grid on the same card has its own "ИНН" column.
+    // Disregard a single non-value heading only when both the scoped
+    // DOM and this text snapshot place it between the two known titles.
+    let ownersColumn=false;
     const single=(key,expected)=>{
       const labels=lines.flatMap((line,i)=>new RegExp("^"+key+"(?![А-ЯЁа-яё])","iu").test(line)?[i]:[]);
+      if(key==="ИНН"&&snapshot.ownersInnColumn===true&&labels.length===2){
+        const index=labels.findIndex(i=>lines[i]==="ИНН"&&
+          (lines[i-1]==="Владельцы История изменений"||
+           lines[i-2]==="Владельцы"&&lines[i-1]==="История изменений")&&
+          /^Сумма(?:\s*,\s*₽)?$/u.test(lines[i+1]));
+        if(index!==-1){labels.splice(index,1);ownersColumn=true;}
+      }
       if(labels.length!==1)return false;
       const i=labels[0],value=lines[i].slice(key.length).replace(/^\s*[:：]?\s*/u,"");
       return (value||lines[i+1])===expected;
     };
-    if(!single("ИНН",inn)||!single("КПП",kpp))return miss("ambiguous_about_labels");
+    const innMatches=single("ИНН",inn),kppMatches=single("КПП",kpp);
+    if(!innMatches||!kppMatches){
+      if(trace.hasSubscribers)trace.publish({event:"about_label_check",inn,inn_matches:innMatches,
+        kpp_matches:kppMatches,owners_column:ownersColumn,about_present:!!snapshot.about,
+        inn_label_count:lines.filter(x=>/^ИНН(?![А-ЯЁа-яё])/iu.test(x)).length,
+        kpp_label_count:lines.filter(x=>/^КПП(?![А-ЯЁа-яё])/iu.test(x)).length});
+      return miss("ambiguous_about_labels");
+    }
     return {ogrn:null,full:null,short:null,compact:true,menu_pair:pair.basis,
+      ...(ownersColumn?{ownersColumn}:{}),
       ...(!snapshot.about?{receipt_text_pair:true}:{})};
   }
   if(fields.ИНН!==inn||fields.КПП!==kpp)return miss("private_pair_mismatch");
@@ -178,7 +197,7 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
     const candidate=typeof lookupRegistration==="function"?await lookupRegistration({inn}):null;
     const catalog=eligibleRegistrationHint({row:shortInput?{...row,"Организация":title}:row,
       inn,kpp,title,candidate});
-    if(trace.hasSubscribers)trace.publish({event:"name_sources",part,inn,compact:!!block.compact,menu_pair:!!block.menu_pair,
+    if(trace.hasSubscribers)trace.publish({event:"name_sources",part,inn,compact:!!block.compact,menu_pair:!!block.menu_pair,owners_column:!!block.ownersColumn,
       full_label:!!block.full,short_label:!!block.short,private_ogrn:!!block.ogrn,
       catalog_found:!!candidate,catalog_eligible:!!catalog});
     if(candidate&&!catalog)return reject("saby_catalog_conflict");

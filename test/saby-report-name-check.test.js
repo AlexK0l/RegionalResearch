@@ -485,3 +485,64 @@ test("no profile escape for an unbound supplement, competing fields, stale pair 
     await assert.rejects(parseSabyReportOnce(x),/MISMATCH/);
   }
 });
+
+test("Owners table header is not a second company INN; card and paid report still require both Saby labels",async()=>{
+  for(const kind of ["card","report","submitted"]){
+    const x=menuAbout("События\nО компании");
+    x.scope.ownersInnColumn=true;
+    x.scope.text+="\nВладельцы\nИстория изменений\nИНН\nСумма, ₽\n%";
+    if(kind==="card"){
+      assert.equal((await checkSabyReportNames(x)).reason,"saby_public_pair");
+    }else{
+      if(kind==="submitted")delete x.scope.about;
+      x.row.Организация=short;
+      const before=structuredClone(x.ticket);
+      assert.equal((await parseSabyReportOnce(x)).file_sha256,hash(x.bytes));
+      assert.deepEqual(x.ticket,before);
+    }
+    assert.equal(x.calls.filter(c=>c==="profile").length,1);
+  }
+});
+test("an unproven column, changed heading, duplicate label, numeric INN or conflicting KPP is still ambiguous",async()=>{
+  for(const mutate of [
+    x=>delete x.scope.ownersInnColumn,
+    x=>x.scope.text=x.scope.text.replace("Владельцы","Другое"),
+    x=>x.scope.text=x.scope.text.replace("Сумма","7700000000"),
+    x=>x.scope.text+="\nИНН "+inn,
+    x=>x.scope.text+="\nКПП "+kpp,
+    x=>x.scope.text+="\nКПП 773301001",
+    x=>x.page.waitForTimeout=async()=>{delete x.scope.ownersInnColumn;}
+  ]){
+    const x=menuAbout("События\nО компании");
+    x.scope.ownersInnColumn=true;
+    x.scope.text+="\nВладельцы\nИстория изменений\nИНН\nСумма";
+    x.row.Организация=short;
+    mutate(x);
+    await assert.rejects(parseSabyReportOnce(x),/MISMATCH_FULL_SHORT_NAME/);
+  }
+});
+
+test("Chromium: only the Owners column header can explain the separate non-value INN",
+ {skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1",timeout:30000},async t=>{
+  const {chromium}=await import("playwright");
+  const {scanSabyPrivateRegistryOwner}=await import("../src/sabyPublicIdentityFallback.js");
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const field=(k,v)=>'<div data-qa="ContractorCard-About-'+k+'"><div class="contractor-Dialog_About-publicINN_label">'+
+    k+'</div><div class="contractor-Dialog_INNKPP-pointer">'+v+'</div></div>';
+  const tree='<div data-qa="contractorCard-dialog-Stack"><div data-qa="headersNew-Content"><h1>'+title+'</h1></div>'+
+    '<div>Реквизиты</div><div>События</div><div>О компании</div><div class="contractor-Dialog_About">'+
+    field("ИНН",inn)+field("КПП",kpp)+'</div><div class="contractor-Persons">'+
+    '<div data-qa="ContractorCard_Persons-OwnersBlock"><div data-qa="header"><div class="contractor-Persons__line">'+
+    '<div><h2 data-qa="ContractorCard_Persons-View">Владельцы</h2><span>История изменений</span></div>'+
+    '<div>ИНН</div></div><div class="contractor-Persons__line">Сумма, ₽</div></div></div></div></div>';
+  for(const html of [tree,tree.replace('data-qa="header"','data-qa="row"'),tree.replace("Сумма, ₽",inn)]){
+    await page.setContent(html);
+    const card=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+    assert.equal(!!card.ownersInnColumn,tree===html);
+    const x=menuAbout("События\nО компании");
+    Object.assign(x.scope,card);
+    assert.equal((await checkSabyReportNames(x)).ok,tree===html);
+  }
+});

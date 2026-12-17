@@ -187,7 +187,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    let coldStart=null,navigation=null;
    const navStart=performance.now();
    if(!mounted||mounted.panelOpen){
-     const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
+     const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn,onReturn:emit});
      navigation={history_attempted:!!n.historyAttempted,history_hit:!!n.historyHit,
        closed_detail:n.closedDetail===true,
        navigation_ms:Math.round(performance.now()-navStart)};
@@ -230,7 +230,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      emit({stage:"cold_catalog_probe",ready:!!baseline,elapsed_ms:Math.round(performance.now()-coldStart)});
    }
    baseline??=await ready();
-   emit({stage:"catalog_ready",list:safeListDiag(baseline),...navigation,
+   emit({stage:"catalog_ready",list:safeListDiag(baseline),...navigation,mounted_at_entry:!navigation,
      catalog_ms:Math.round(performance.now()-navStart)});
    const findSearch=async(page,{timeoutMs=5000}={})=>{
      const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
@@ -408,7 +408,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(trace.hasSubscribers)trace.publish({event:"owner_check",inn,status:code,pair:card.pairReason,
      head_tab:card.headTab,branch:card.branch||selected.branch,ceased:card.ceased,ip:inn.length===12,
      name_match:sameRegisteredName(name,card.title),kpp_present:!!card.kpp});
-   const remembered=settings.reuseCatalogHistory===true&&rememberSabyCatalogOrigin(p,origin,card.route,{stamp:state.documentStamp,inn});
+   const remembered=settings.reuseCatalogHistory===true&&rememberSabyCatalogOrigin(p,origin,card.route,{stamp:state.documentStamp,inn,listEntry:state.listEntry});
    emit({stage:"own_card",...cardTiming,history_enabled:settings.reuseCatalogHistory===true,
      history_origin_remembered:remembered,status:code,kpp_present:!!card.kpp,
      legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});

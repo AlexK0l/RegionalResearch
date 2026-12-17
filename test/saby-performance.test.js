@@ -234,3 +234,93 @@ test("Chromium keeps one mounted document and observes one intercepted exact-tok
   assert.equal(observer.dispatch().exact_response_settled,true);
   observer.stop();
 });
+
+test("return closes an attested UI tab of the same card only, with the live URL and original document",async()=>{
+  for(const [suffix,allow] of [["&tab=contacts",true],["&local=false",true],["&unknown=test",false],["&id=x",false],["foreign",false]]){
+    let url=suffix==="foreign"?detail.replace(/1$/,"2"):detail+suffix;
+    const actions=[],events=[];
+    const page={url:()=>url,waitForURL:async()=>{},evaluate:async()=>321,
+      evaluateHandle:async(fn,proof)=>{
+        assert.equal(fn,findSabyDetailClose);assert.deepEqual(proof,{detail:url,stamp:321});
+        return {asElement:()=>({click:async()=>{actions.push("close");url=list;}}),dispose:async()=>{}};
+      },goto:async()=>{actions.push("reload");url=list;}};
+    const current=url;url=detail;
+    assert(rememberSabyCatalogOrigin(page,list,detail,{stamp:321,inn}));
+    url=current;
+    const hit=await openSabyCatalog(page,{reuse:true,inn:next,onReturn:e=>events.push(e)});
+    assert.equal(hit.historyHit,allow,suffix);
+    assert.deepEqual(actions,allow?["close"]:["reload"]);
+    assert.equal(events[0].stage,allow?"catalog_close":"catalog_reload");
+    if(allow)assert.equal(events[0].ui_changed,true);
+  }
+});
+test("a delayed same-document back is observed without another action",async()=>{
+  const actions=[];let url=detail;
+  const page={url:()=>url,goBack:async()=>actions.push("back"),
+    waitForURL:async(predicate,opts)=>{
+      actions.push("settle");assert(opts.timeout<=900);
+      assert(!predicate(new URL(url)));url=list;assert(predicate(new URL(url)));
+    },goto:async()=>actions.push("reload")};
+  assert(rememberSabyCatalogOrigin(page,list,detail,{stamp:321,inn}));
+  assert((await openSabyCatalog(page,{reuse:true,inn:next})).historyHit);
+  assert.deepEqual(actions,["back","settle"]);
+});
+test("a virtualized employee badge can reuse only a known value from the same card, never ambiguous observations",async()=>{
+  for(const [priorEmployees,employeeTexts,expected] of [[8,[],100],[0,[],100],[null,[],550],[8,["9"],550],
+      [8,["8","9"],550],[8,["..."],550],[8,undefined,550]]){
+    let elapsed=0;
+    const read=await awaitSabyAnnualGrid({priorEmployees,inspect:async()=>({...complete(),employeeTexts}),
+      sameCard:()=>true,ms:550,now:()=>elapsed,wait:async ms=>{elapsed+=ms;},
+      page:{waitForFunction:async()=>{}}});
+    assert.equal(elapsed,expected);
+    assert.deepEqual(read.employeeTexts,employeeTexts);
+  }
+});
+test("history entry return skips only UI states of the same document and never follows a late traversal with Back",async t=>{
+  const stamp=performance.timeOrigin;
+  for(const mode of ["same","late","foreign","replaced","new_document","wrong_key"]){
+    const chain=[list,detail,detail+"&tab=all",detail+"&tab=contacts",detail+"&tab=about"]
+      .map((url,index)=>({key:"x"+index,index,url,sameDocument:true}));
+    if(mode==="foreign")chain[2].url=detail.replace(/1$/,"3");
+    if(mode==="new_document")chain[0].sameDocument=false;
+    const actions=[];let current=chain[1],reads=0;
+    const nav={get currentEntry(){return current;},entries(){
+      if(++reads===2&&mode==="replaced")chain[2].key="other";
+      return chain;
+    },traverseTo(key){
+      actions.push("traverse");assert.equal(key,"x0");
+      if(mode!=="late")current=chain[0];
+      return {committed:Promise.resolve(),finished:Promise.resolve()};
+    }};
+    const page={url:()=>current.url,goBack:async()=>actions.push("unexpected_back"),waitForURL:async()=>{if(mode==="late")throw Error("late");},
+      evaluate:async(fn,arg)=>{
+        const prev=["location","navigation"].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]);
+        try{
+          for(const [k,v] of [["location",{href:current.url}],["navigation",nav]])
+            Object.defineProperty(globalThis,k,{configurable:true,value:v});
+          return fn(arg);
+        }finally{for(const [k,v] of prev){if(v)Object.defineProperty(globalThis,k,v);else delete globalThis[k];}}
+      },goto:async()=>{actions.push("reload");current=chain[0];}};
+    assert(rememberSabyCatalogOrigin(page,list,detail,{stamp,inn,listEntry:mode==="wrong_key"?"other":"x0"}));
+    current=chain.at(-1);
+    const out=await openSabyCatalog(page,{reuse:true,inn:next});
+    assert.deepEqual(actions,mode==="same"?["traverse"]:mode==="late"?["traverse","reload"]:["reload"],mode);
+    assert.equal(out.historyHit,mode==="same");
+  }
+});
+test("request diagnostics separate dispatch, settled HTTP, failures and WS-only frames",()=>{
+  const p=new EventEmitter(),o=observeSabySearchTransport(p,inn);
+  const sock=Object.assign(new EventEmitter(),{url:()=>"wss://profile.saby.ru/session"});
+  p.emit("websocket",sock);o.arm();
+  assert.equal(o.dispatch().status,"unobserved");
+  sock.emit("framesent",{payload:inn});assert.equal(o.dispatch().status,"ws_sent");
+  p.emit("request",req);assert.equal(o.dispatch().status,"http_in_flight");
+  p.emit("requestfailed",req);assert.equal(o.dispatch().status,"http_failed");
+  for(const code of [500,200]){
+    o.arm();p.emit("request",req);p.emit("response",{request:()=>req,status:()=>code});
+    p.emit("requestfinished",req);
+    assert.equal(o.dispatch().status,code===200?"http_complete":"http_non_success");
+    assert.equal(o.dispatch().exact_response_settled,code===200);
+  }
+  o.stop();
+});

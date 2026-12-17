@@ -3,14 +3,16 @@ import assert from "node:assert/strict";
 import {CATALOG,captureCatalogBaseline,readCatalogState,catalogFilterProof} from "../src/sabyBulkCatalogUi.js";
 
 // Execute the production page.evaluate reader on a small in-memory filter bar.
-function fixture(blocks,{region="",category=""}={}){
+function fixture(blocks,{region="",category="",lateReads=0}={}){
   const element=props=>({getBoundingClientRect:()=>({width:100,height:20}),
     getAttribute:()=>null,closest:()=>null,querySelector:()=>null,querySelectorAll:()=>[],...props});
   const list=element({parentElement:element()});
-  const bar=blocks.map(({text="Все",name,title,cloud,nested,remove=false,wrappers=1,enabled=true})=>{
-    const w=element({getAttribute:key=>({name,title})[key],classList:{contains:c=>
+  const bar=blocks.map(({text="Все",name,title,cloud,nested,frequent=false,remove=false,wrappers=1,enabled=true})=>{
+    const w=element({querySelectorAll:s=>frequent&&s===".controls-FilterView__text"?[element({innerText:text})]:[],
+      getAttribute:key=>({name,title})[key],classList:{contains:c=>
       c==="controls-FilterView__text_state_enabled"?enabled:!!cloud}});
-    return element({innerText:text,querySelector:()=>remove?{}:null,
+    return element({innerText:text,classList:{contains:c=>frequent&&c==="controls-FilterView__frequentFilter"},
+      querySelector:()=>remove?{}:null,
       querySelectorAll:s=>s==="[name]"&&nested?[element({getAttribute:k=>k==="name"?nested:null})]:Array(wrappers).fill(w),closest:()=>cloud?{}:null});
   });
   const doc={body:{innerText:"Найдено 77 212"},querySelectorAll:s=>
@@ -20,7 +22,7 @@ function fixture(blocks,{region="",category=""}={}){
   let closed=false;
   const locator=key=>({
     filter(){return this;},
-    count:async()=>key==="popup"?Number(!closed):key==="selectedRegion"?Number(!!region):
+    count:async()=>key==="popup"?Number(!closed):key==="selectedRegion"?Number(!!region&&lateReads--<=0):
       key==="selectedCategory"?Number(!!category):1,
     locator:s=>locator(s.includes("SelectedCollection__item")?(key==="region"?"selectedRegion":"selectedCategory"):
       s.includes("Region-margin")?"region":s.includes("Button__close")?"close":
@@ -272,4 +274,31 @@ test("Chromium: preserve a nested Status and restore the account's original filt
   await restoreCatalogBaseline(p,baseline);
   assert.deepEqual(await captureCatalogBaseline(p),baseline);
   assert.equal(documents,3);
+});
+
+test("neutral tooltip needs a proven frequent filter, never a named/cloud/foreign scope",async()=>{
+  const frequent={frequent:true,title:"Все"};
+  const a=fixture([frequent]);
+  assert.deepEqual(await captureCatalogBaseline(a.p),{region:"",chips:[]});
+  for(const extra of [{frequent:false},{title:"Регион"},{name:"Region"},{cloud:true},{remove:true},{enabled:false}]){
+    const s=await readCatalogState(fixture([{...frequent,...extra}]).p);
+    assert.deepEqual(s.chips,["Все"]);
+    assert.equal(s.statusChip,undefined);
+  }
+  for(const [title,ok] of [["Статус компании: Все",true],["Статус: Действующие",false],["Регион: Все",false]]){
+    const s=await readCatalogState(fixture([{name:"Status",text:"Все",title,cloud:true}]).p);
+    assert.equal(s.statusChip,ok?"Все":undefined);
+  }
+});
+test("a named region can hydrate late, but cannot contradict the panel or reveal its caption in diagnostics",async()=>{
+  const chip={text:"Рязанская обл.",name:"Region",cloud:true};
+  for(const [region,ok] of [["Рязанская область",true],["Другая область",false]]){
+    const {p,calls}=fixture([chip],{region,lateReads:2});
+    const events=[];p.mainFrame=()=>p;
+    const result=captureCatalogBaseline(p,{emit:e=>events.push(e)});
+    if(ok)assert.equal((await result).region,chip.text);else await assert.rejects(result,/BASELINE_FILTER_MISMATCH/);
+    const proof=events.find(e=>e.stage==="baseline_state");
+    assert.equal(proof.region_field,true);assert.doesNotMatch(JSON.stringify(proof),/Рязанская|Другая/);
+    assert.deepEqual(calls,["close"]);
+  }
 });

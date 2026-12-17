@@ -88,3 +88,12 @@ test("continuation compares only complete full Excel visits and keeps missing me
   assert.equal(report.mean_ms.gap,undefined);
   assert.equal(report.mean_ms.checkpoint,undefined);
 });
+test("dispatch timing follows the selected grid after a delayed response or an explicit widening",()=>{
+  const events=visit(7,0,{silent:true});
+  for(const e of events)if(e.stage==="query_result")Object.assign(e,{exact_dispatch_observed:false,exact_response_settled:false});
+  events.splice(events.findIndex(e=>e.stage==="result_selected"),0,{at:15,event:"SABY_INDIVIDUAL_LOOKUP",
+    stage:"query_proof",row:7,pass:"full",exact_dispatch_observed:true,exact_response_settled:true});
+  const summary=fullExcelTiming(log(events));
+  assert.deepEqual(summary.dispatch,{yes:1,observed:1});
+  assert.deepEqual(summary.response,{yes:1,observed:1});
+});

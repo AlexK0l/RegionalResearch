@@ -156,7 +156,7 @@ function annualGridMounted(){
   return !!report.querySelector(".analytics-FinAnalysis__stickerHeader_right")&&
     !!report.querySelector('[data-qa="row"]');
 }
-export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,now=()=>performance.now()}){
+export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees=null,now=()=>performance.now()}){
   const deadline=now()+ms;
   let handle;
   try{
@@ -164,11 +164,13 @@ export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,now=()=
     handle=await page.waitForFunction(annualGridMounted,undefined,{polling:70,timeout:ms});
     if(now()+100<deadline&&sameCard()){
       const a=await inspect(),evidence=parseSabyFinancialSnapshot(a);
-      // A partial year sequence or a missing employee observation cannot
-      // terminate the ordinary wait early. Ignore even a valid older year
-      // while the newest closed year may still mount.
+      // Reuse only the badge already read for this verified card when
+      // scrolling unmounts it. Ambiguous/new badges keep the normal wait.
+      const staffReady=evidence.employees!==null?
+        (!validStaff(priorEmployees)||evidence.employees===priorEmployees):
+        validStaff(priorEmployees)&&Array.isArray(a.employeeTexts)&&a.employeeTexts.length===0;
       if(a.dialogRoots===1&&a.financeHeadings===1&&a.reportFound&&
-        evidence.employees!==null&&evidence.revenue_rub!==null&&
+        staffReady&&evidence.revenue_rub!==null&&
         evidence.revenue_year===new Date().getUTCFullYear()-1){
         await wait(100);
         if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
@@ -519,7 +521,7 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
     const start=performance.now();
     let snapshot;
     if(afterWorkbook&&typeof page.waitForFunction==="function"){
-      snapshot=await awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait});
+      snapshot=await awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees:initialEmployees});
     }else{
       await wait(ms);snapshot=await inspect();
     }

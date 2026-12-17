@@ -149,9 +149,22 @@ export function safeSabyExportError(error){
     value:error?.name==="TimeoutError"?"PLAYWRIGHT_TIMEOUT":"REDACTED_FAILURE";
 }
 const visible=locator=>locator.filter({visible:true});
-async function unique(locator,code,timeout=4000){
+async function unique(locator,code,timeout=4000,{knownCount,page,selector}={}){
   const found=visible(locator);
-  try{await found.first().waitFor({state:"visible",timeout});}
+  const count=knownCount??await found.count();
+  if(count===1)return found;
+  need(count===0,code+"_AMBIGUOUS");
+  // For a late popup, wake on its first visible frame instead of the
+  // locator retry backoff. Only a fresh strict locator may be used.
+  try{
+    if(selector&&typeof page?.waitForFunction==="function"){
+      const handle=await page.waitForFunction(css=>[...document.querySelectorAll(css)].some(el=>{
+        const box=el.getBoundingClientRect();
+        return box.width>0&&box.height>0&&getComputedStyle(el).visibility==="visible";
+      }),selector,{polling:70,timeout});
+      await handle.dispose();
+    }else await found.first().waitFor({state:"visible",timeout});
+  }
   catch(error){
     if(error?.name==="TimeoutError")throw Error("SABY_EXPORT_UI_"+code+"_WAIT_TIMEOUT");
     throw error;
@@ -220,8 +233,9 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   // verifyOwner still performs the existing full INN/name/KPP check.
   // Route continuity is additional to it, never a substitute.
   const owner=async phase=>{
+    const start=performance.now();
     const verified=await verifyOwner()===true;
-    onDiagnostic({stage:"ui_owner",phase,verified});
+    onDiagnostic({stage:"ui_owner",phase,verified,check_ms:Math.round(performance.now()-start)});
     need(verified,"OWNER_CHANGED");
   };
   await owner("before_menu");
@@ -240,10 +254,13 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   await toolbar.assertUnique();
   sameRoute();
   onDiagnostic({stage:"ui_click_additional",scope:toolbar.scope});
+  const start=performance.now();
   await toolbar.button.click({timeout});
+  const clicked=performance.now();
   sameRoute();
-  const menu=await unique(page.locator(SABY_EXPORT_UI.menu),"MENU",timeout);
-  onDiagnostic({stage:"ui_menu_open"});
+  const menu=await unique(page.locator(SABY_EXPORT_UI.menu),"MENU",timeout,{page,selector:SABY_EXPORT_UI.menu});
+  sameRoute();
+  onDiagnostic({stage:"ui_menu_open",click_ms:Math.round(clicked-start),render_ms:Math.round(performance.now()-clicked)});
   const items=visible(menu.locator(SABY_EXPORT_UI.menuItem).filter({hasText:/^\s*Сохранить в файл\s*$/u}));
   const expanders=visible(menu.locator(SABY_EXPORT_UI.expand));
   const controls=()=>Promise.all([items.count(),expanders.count()]);
@@ -275,7 +292,10 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
       need(expandCount===1&&await menu.count()===1,"EXPAND_AMBIGUOUS");
       sameRoute();
       onDiagnostic({stage:"ui_click_expand"});
+      const expandStart=performance.now();
       await expanders.click({timeout});
+      sameRoute();
+      onDiagnostic({stage:"ui_expanded",click_ms:Math.round(performance.now()-expandStart)});
     }
   }
   const captions=visible(items.locator(SABY_EXPORT_UI.menuCaption));
@@ -287,9 +307,13 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   need(counts.every(n=>n===1),"MENU_CHANGED");
   sameRoute();
   onDiagnostic({stage:"ui_click_export_item"});
+  const itemStart=performance.now();
   await caption.click({timeout});
-  const dialog=await unique(page.locator(SABY_EXPORT_UI.dialog),"DIALOG",timeout);
-  onDiagnostic({stage:"ui_dialog_open"});
+  const itemClicked=performance.now();
+  sameRoute();
+  const dialog=await unique(page.locator(SABY_EXPORT_UI.dialog),"DIALOG",timeout,{page,selector:SABY_EXPORT_UI.dialog});
+  sameRoute();
+  onDiagnostic({stage:"ui_dialog_open",click_ms:Math.round(itemClicked-itemStart),render_ms:Math.round(performance.now()-itemClicked)});
   await owner("after_dialog_open");
   sameRoute();
   return dialog;
@@ -392,8 +416,9 @@ async function waitDialogState(dialog,predicate,timeout,onDiagnostic){
 export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000,onDiagnostic=()=>{}}={}){
   need(dialog&&typeof verifyOwner==="function"&&typeof onDiagnostic==="function","CONFIG");
   const owner=async phase=>{
+    const start=performance.now();
     const verified=await verifyOwner()===true;
-    onDiagnostic({stage:"ui_owner",phase,verified});
+    onDiagnostic({stage:"ui_owner",phase,verified,check_ms:Math.round(performance.now()-start)});
     need(verified,"OWNER_CHANGED");
   };
   await owner("before_selection");
@@ -420,11 +445,12 @@ export async function configureSabyExportDialog({dialog,verifyOwner,timeout=4000
         .locator(SABY_EXPORT_UI.caption).filter({hasText:exact});
     // V2 clicks landed on the caption itself. Never click the center of
     // an unrelated part of the checkbox wrapper or a disabled control.
+    const knownCount=await visible(control).count();
     onDiagnostic({stage:"ui_selection_action",action:action.type,
       target:action.name===ABOUT?"about":action.name===FLEET?"fleet":action.type==="format"?"xls":"other",
       checked:typeof action.checked==="boolean"?action.checked:null,
-      visible_controls:await visible(control).count()});
-    const item=await unique(control,"CONTROL",timeout);
+      visible_controls:knownCount});
+    const item=await unique(control,"CONTROL",timeout,{knownCount});
     await owner("before_selection_click");
     const before=await readSabyExportDialog(dialog);
     need(JSON.stringify(before)===JSON.stringify(snapshot),"SELECTION_CHANGED");

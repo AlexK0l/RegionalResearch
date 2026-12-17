@@ -315,3 +315,35 @@ test("contradictory checkpoint owner refuses the entire transaction, including r
   assert.deepEqual(readFileSync(ledger),before);
   assert(!calls.length&&!existsSync(dir));
 });
+
+test("live probe limits timings to appended rows, checks original bytes and never rewrites an active ledger",async t=>{
+  const {runAudit}=await import("../scripts/saby-cold-live-audit.mjs");
+  const {options:{dataRoot},sweep,calls}=await fixture(t);
+  const old=dataRoot+"/saby-cold/ryazan-20261217",dir=old+"-continued";
+  const revision="c704c1c01a23f52fd7e87a4fc3fe56a6a1d404f1",handoff=hash("bound");
+  const id=read(old+"/progress.json").cp.saby_pass_state.xlsx_pipeline_id;
+  mkdirSync(dir);encode(dir+".json",{...read(old+".json"),revision,handoff});
+  encode(dir+"/resume-started.json",{revision,handoff,id});
+  encode(dir+"/input.json",readFileSync(old+"/input.json"));
+  const prefix=readFileSync(old+"/events.jsonl","utf8")+"\n";encode(old+"/events.jsonl",prefix);
+  const suffix=[{event:"SABY_CATALOG_AUTO_BATCH",stage:"baseline_panel_proof",filter_count:1,region_present:false},
+    {stage:"catalog_ready",history_attempted:true,history_hit:false},
+    {stage:"own_card",history_enabled:true,history_origin_remembered:true},
+    {stage:"query_proof",basis:"dispatched_and_changed"},{event:"name_evidence",part:"xlsx",reason:"ambiguous_about_labels"},
+    {stage:"save_click_start"}].map((e,i)=>JSON.stringify({event:"SABY_STAGE12_XLSX",pass:"full",row:13,at:1e13+i,secret:"PRIVATE",...e})).join("\n");
+  const content=prefix+suffix+'\n{"unfinished":';
+  encode(dir+"/events.jsonl",content);
+  const original=readFileSync(sweep+"/ledger.json");
+  const x=runAudit(dataRoot);
+  assert.equal(x.books.length,6);
+  assert(x.books.every(v=>v.hash_and_owner_checked&&v.owner_match==="short"));
+  assert.equal(x.snapshot.partial_tail,true);assert.equal(x.snapshot.repeated_rows_all,1);
+  assert.equal(x.names.xlsx.ambiguous_about_labels,1);assert.equal(x.list.remembered,1);
+  assert.equal(x.list.back_missed,1);assert.equal(x.requests.dispatched_and_changed,1);
+  assert.equal(x.base.region_present,false);assert.equal(x.ledger.changed_during_read,false);
+  assert.deepEqual(calls,[]);assert.doesNotMatch(JSON.stringify(x),/PRIVATE|Восток|[0-9]{9}/);
+  assert.equal(readFileSync(dir+"/events.jsonl","utf8"),content);
+  assert.deepEqual(readFileSync(sweep+"/ledger.json"),original);
+  encode(dir+"/events.jsonl","X"+content);
+  assert.throws(()=>runAudit(dataRoot),/PROBE_PREFIX/);
+});

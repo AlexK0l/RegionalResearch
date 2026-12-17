@@ -36,14 +36,19 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    const label=clean(b.innerText);
    const fields=[b,...b.querySelectorAll("[name]")].filter(n=>show(n)&&n.getAttribute("name"));
    const named=fields.length===1?fields[0].getAttribute("name"):"";
-   const titles=[b,w,...fields].filter(Boolean).map(n=>clean(n.getAttribute("title"))).filter(Boolean);
+   const titles=[b,w,...fields,...b.querySelectorAll(".controls-FilterView__text[title]")].filter(Boolean).filter(show).map(n=>clean(n.getAttribute("title"))).filter(Boolean);
    const cloud=b.closest(".controls-FilterView__cloud")||w?.classList.contains("controls-FilterView__text_state_cloud");
+   const captions=w?[...w.querySelectorAll(".controls-FilterView__text")].filter(show):[];
+   const frequent=b.classList?.contains("controls-FilterView__frequentFilter")===true&&
+     captions.length===1&&clean(captions[0].innerText)===label;
    const standard=w&&w.classList.contains("controls-FilterView__text_state_enabled")&&
-     !fields.length&&!titles.length&&!cloud&&/^(?:все|всё)$/iu.test(label)&&
+     !fields.length&&(!titles.length||frequent&&titles.every(t=>t===label))&&!cloud&&/^(?:все|всё)$/iu.test(label)&&
      !b.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
    const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
-   const anyStatus=wrappers.length<=1&&(/^status$/i.test(named)||!fields.length&&w&&titles.some(isStatus))&&
-     titles.every(t=>t===label||isStatus(t))&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
+   const statusField=fields.length>=1&&fields.length<=2&&fields.every(n=>/^status$/iu.test(n.getAttribute("name")))&&
+     (fields.length===1||fields[0].contains?.(fields[1])===true);
+   const anyStatus=wrappers.length<=1&&(statusField||!fields.length&&w&&titles.some(isStatus))&&
+     titles.every(t=>t===label||isStatus(t)||(/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label))&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
    if(standard||anyStatus)defaults.push(label);
    else restrictions.push({field:named.slice(0,40),label:label.slice(0,80)});
  }
@@ -89,8 +94,12 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
      restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true,
      documentStamp:performance.timeOrigin,panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
  }
+ // One ephemeral history entry of this exact rendered list. Never
+ // persist it or carry it into the card identity, ledger or diagnostics.
+ const entry=globalThis.navigation?.currentEntry;
+ const listEntry=entry&&entry.url===location.href&&entry.sameDocument===true?entry.key:null;
  return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
-   restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
+   listEntry,restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
    documentStamp:performance.timeOrigin,panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
 }
 export async function readDirectSabyCatalog(p,inn=""){
@@ -145,7 +154,7 @@ export function directResultScope(state){
 }
 export async function clickDirectResult(p,inn,snapshot,index){
  const now=await readDirectSabyCatalog(p,inn);
- need(directResultScope(now)&&now.documentStamp===snapshot.documentStamp&&now.gridStamp===snapshot.gridStamp&&
+ need(directResultScope(now)&&now.documentStamp===snapshot.documentStamp&&now.gridStamp===snapshot.gridStamp&&now.listEntry===snapshot.listEntry&&
    JSON.stringify(now.restrictions)===JSON.stringify(snapshot.restrictions)&&
    JSON.stringify(now.rows)===JSON.stringify(snapshot.rows),"RESULT_CHANGED");
  const rows=visible(p.locator(DIRECT_CATALOG_LIST+" "+DIRECT_RESULT).filter({has:

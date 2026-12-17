@@ -311,7 +311,23 @@ export function scanSabyPrivateRegistryOwner({inn}={}){
         /^Деятельность прекращена(?: с \d{2}\.\d{2}\.\d{2,4})?$/iu.test(clean(el.innerText)));
     relatedOnly=related.length>0&&related.length===count(text)&&related.length===count(root.textContent);
   }
-  return {title,text,...(about?{about,relatedOnly}:{})};
+  // The Owners grid repeats "ИНН" as a column heading. Prove its
+  // location on this very card. No person, row or cell value is read.
+  let ownersInnColumn=false;
+  if((text.match(/(?:^|[\r\n])\s*ИНН(?=$|[\s:：])/giu)||[]).length>1){
+    const widget=one(root,'[data-qa="ContractorCard_Persons-OwnersBlock"]');
+    const head=widget&&widget.closest(".contractor-Persons")&&
+      !widget.closest(".contractor-Dialog_About")&&one(widget,'[data-qa="header"]');
+    const caption=head&&one(head,'[data-qa="ContractorCard_Persons-View"]');
+    const line=caption&&caption.closest(".contractor-Persons__line");
+    if(line&&head.contains(line)&&visible(line)&&clean(caption.innerText)==="Владельцы"&&
+       clean(line.innerText)==="Владельцы История изменений ИНН"){
+      const label=[...line.children].filter(x=>visible(x)&&!x.children.length&&clean(x.innerText)==="ИНН");
+      ownersInnColumn=label.length===1&&clean(label[0].textContent)==="ИНН"&&
+        /^Владельцы История изменений ИНН Сумма(?:,|\s|$)/u.test(clean(head.innerText));
+    }
+  }
+  return {title,text,...(about?{about,relatedOnly}:{}),...(ownersInnColumn?{ownersInnColumn}:{})};
 }
 
 // Never override conflicting requisite sections with the compact widget.

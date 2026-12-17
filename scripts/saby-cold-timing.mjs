@@ -6,7 +6,7 @@ const stage=e=>e.stage??e.event;
 const ms=n=>Number.isSafeInteger(n)&&n>=0;
 const start=e=>e.event==="begin"&&e.operation==="prepare";
 export const fields=["catalog","query","owner","dialog","ready","download","parse","release","supplement","other"];
-const reasons=new Set(["no_requisite_block","inactive_card","legal_form_not_proven","source_name_invalid",
+const reasons=new Set(["ambiguous_about_labels","no_requisite_block","inactive_card","legal_form_not_proven","source_name_invalid",
   "ip_source_name_incomplete","name_not_matched_to_registered_entity","company_ceased","card_legal_name_unverified",
   "legal_form_conflict","review","saby_private_conflict","search_no_unique_result"]);
 function measure(events){
@@ -50,8 +50,10 @@ function measure(events){
     ["own_card",["history_enabled","history_origin_remembered"]],
     ["query_result",["exact_dispatch_observed","exact_response_settled"]]
   ]){
-    const firstObservation=all(k)[0];
-    for(const key of keys)if(typeof firstObservation?.[key]==="boolean")detail[key]=firstObservation[key];
+    // Widening or a late HTTP completion can change the evidence.
+    // Attribute the result actually selected, never the first grid.
+    const observation=k==="query_result"?all("query_proof").at(-1)??all(k).at(-1):all(k)[0];
+    for(const key of keys)if(typeof observation?.[key]==="boolean")detail[key]=observation[key];
   }
   if(Object.keys(detail).length)data.detail=detail;
   const t=Object.fromEntries(fields.map(k=>[k,0]));

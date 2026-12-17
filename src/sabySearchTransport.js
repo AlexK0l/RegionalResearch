@@ -74,7 +74,7 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,o
   };
   const pending=new Set(),exactPending=new Map(),socketOff=[],attachedSockets=new Set();
   let stopped=false,armed=initiallyArmed===true;
-  let armedAt=performance.now(),firstDispatch=null;
+  let armedAt=performance.now(),firstDispatch=null,exactFailed=0,exactNon2xx=0;
   const dispatched=method=>{
     if(firstDispatch!==null)return;
     firstDispatch=Math.round(performance.now()-armedAt);
@@ -104,8 +104,10 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,o
       if(!pending.has(response.request()))return;
       counts.async_responses++;
       const status=Number(response.status());
-      if(exactPending.has(response.request()))
+      if(exactPending.has(response.request())){
         exactPending.set(response.request(),status>=200&&status<300);
+        if(!(status>=200&&status<300))exactNon2xx++;
+      }
       if(status===401)counts.http_401++;
       else if(status===403)counts.http_403++;
       else if(status===429)counts.http_429++;
@@ -114,6 +116,7 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,o
   };
   const failed=request=>{
     if(pending.delete(request))counts.failed_requests++;
+    if(exactPending.has(request))exactFailed++;
     exactPending.delete(request);
   };
   const finished=request=>{
@@ -143,12 +146,17 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,o
       if(stopped)return;
       for(const key of Object.keys(counts))counts[key]=0;
       pending.clear();exactPending.clear();
-      armedAt=performance.now();firstDispatch=null;armed=true;
+      armedAt=performance.now();firstDispatch=null;exactFailed=0;exactNon2xx=0;armed=true;
     },
     summary:()=>({...counts}),
     dispatch:()=>({
       method:counts.exact_inn_async_requests?"http":counts.exact_inn_ws_frames?"websocket":"unobserved",
       ...(firstDispatch===null?{}:{first_dispatch_ms:firstDispatch}),
+      // Evidence at this instant. A sent frame or changed grid does
+      // not count as a completed HTTP request. Never retry on this flag.
+      status:self.hasSettledExactInnResponse()?"http_complete":exactFailed?"http_failed":
+        exactNon2xx?"http_non_success":exactPending.size?"http_in_flight":
+        counts.exact_inn_async_requests?"http_unconfirmed":counts.exact_inn_ws_frames?"ws_sent":"unobserved",
       exact_dispatch_observed:self.hasExactInnEvidence(),
       exact_response_settled:self.hasSettledExactInnResponse()
     }),

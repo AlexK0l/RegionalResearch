@@ -180,33 +180,49 @@ async function state(p){
       const blocks=[...document.querySelectorAll(selectors.chips)].filter(visible);
       const chips=[];
       let neutral=0;const statusCandidates=[];
+      const shape={};
       for(const block of blocks){
-        const label=String(block.innerText||"").replace(/\s+/gu," ").trim();
+        const clean=v=>String(v||"").replace(/\s+/gu," ").trim();
+        const label=clean(block.innerText);
         const wrappers=[...block.querySelectorAll(".controls-FilterView__text-wrapper")].filter(visible);
         const w=wrappers.length===1?wrappers[0]:null;
         const named=[block,...block.querySelectorAll('[name]')].filter(node=>node.getAttribute("name")&&visible(node));
-        const titles=[...new Set([block,w,...named].filter(Boolean)
-          .map(node=>String(node.getAttribute("title")||"").trim()).filter(Boolean))];
-        // An anonymous enabled "Все" is a presentation only. A child
-        // field, including one nested inside an unnamed wrapper, is not.
-        if(w&&/^(?:Все|Всё)$/iu.test(label)&&w.classList.contains("controls-FilterView__text_state_enabled")&&
-           !named.length&&!titles.length&&
-           !w.classList.contains("controls-FilterView__text_state_cloud")&&!block.closest(".controls-FilterView__cloud")&&
-           !block.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]'))neutral++;
+        const titles=[...new Set([block,w,...named,...block.querySelectorAll(".controls-FilterView__text[title]")].filter(Boolean)
+          .filter(visible).map(node=>clean(node.getAttribute("title"))).filter(Boolean))];
+        const enabled=!!w&&w.classList.contains("controls-FilterView__text_state_enabled");
+        const cloud=!!(w?.classList.contains("controls-FilterView__text_state_cloud")||block.closest(".controls-FilterView__cloud"));
+        const removable=!!block.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
+        const all=/^(?:Все|Всё)$/iu.test(label);
+        const captions=w?[...w.querySelectorAll(".controls-FilterView__text")].filter(visible):[];
+        const frequent=block.classList?.contains("controls-FilterView__frequentFilter")===true&&
+          captions.length===1&&clean(captions[0].innerText)===label;
+        const statusName=n=>/^status$/iu.test(n.getAttribute("name"));
+        // The same Status can be annotated on a wrapper and its child.
+        // Sibling fields or a second different field are never one status.
+        const statusField=named.length>=1&&named.length<=2&&named.every(statusName)&&
+          (named.length===1||named[0].contains?.(named[1])===true);
+        const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
+        const statusTitle=t=>isStatus(t)||t===label||
+          (/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label);
+        const status=statusField||!named.length&&!!w&&titles.some(isStatus);
+        if(blocks.length===1)Object.assign(shape,{all_label:all,enabled,frequent,cloud,removable,
+          wrapper_count:wrappers.length,named_count:named.length,status_field:statusField,
+          title_count:titles.length,same_title:titles.length===1&&titles[0]===label,
+          other_title:titles.some(t=>!statusTitle(t)),region_field:named.length===1&&/^region$/iu.test(named[0].getAttribute("name"))});
+        // Only the native frequent filter can repeat its own neutral
+        // caption as a tooltip. Never suppress a cloud, field or cross.
+        if(all&&enabled&&!named.length&&!cloud&&!removable&&
+           (!titles.length||frequent&&titles.every(t=>t===label)))neutral++;
         else {
           chips.push(label);
-          const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
-          const status=named.length===1?/^status$/iu.test(named[0].getAttribute("name")):
-            !named.length&&!!w&&titles.some(isStatus);
-          if(status&&wrappers.length<=1&&titles.every(t=>t===label||isStatus(t)))
-            statusCandidates.push(label);
+          if(status&&wrappers.length<=1&&titles.every(statusTitle))statusCandidates.push(label);
         }
       }
       if(neutral>1)return null;
       const search=[...document.querySelectorAll(".contractor-Main-SearchString__Input input")].filter(visible);
       const counter=[...document.querySelectorAll(selectors.operations+" "+selectors.counter)].filter(visible);
       const counterText=counter.length===1?String(counter[0].innerText||"").replace(/\s+/gu," ").trim():"";
-      return {chips,neutral,statusCandidates,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
+      return {chips,neutral,statusCandidates,shape,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
         searchEmpty:search.length===0||search.length===1&&String(search[0].value||"").trim()==="",
         documentStamp:performance.timeOrigin};
     },{selectors:S});
@@ -593,7 +609,7 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
   await inspectCatalogSurfaces(p,"baseline_list",emit);
   const x=s||last;
   emit?.({stage:"baseline_state",settled:!!x?.settled,search_empty:x?.searchEmpty,
-    filter_count:x?.chips?.length,neutral_count:x?.neutral,selected:x?.selectedCount,matched:x?.matchedCount});
+    filter_count:x?.chips?.length,neutral_count:x?.neutral,...x?.shape,selected:x?.selectedCount,matched:x?.matchedCount});
   need(s,!last?"BASELINE_MISSING":!last.settled?"BASELINE_BUSY":!last.searchEmpty?"BASELINE_SEARCH_ACTIVE":
     !ready(last)?"BASELINE_COUNT_UNKNOWN":last.selectedCount>0?"BASELINE_MARKED":
     last.chips.length>1?"BASELINE_MULTIPLE_FILTERS":"BASELINE_UNSTABLE");
@@ -605,6 +621,16 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
     region=await action("BASELINE_REGION",()=>selectedLabel(f.region));
     const box=f.popup.locator(".contractor-ActivitiesChooseLookup");
     category=await action("BASELINE_CATEGORY",()=>selectedLabel(box));
+    // A region chip can mount before its SelectedCollection. Wait only
+    // for a named Region, never for a conflict to disappear.
+    if(region===""&&category===""&&s.shape?.region_field&&present?.length===1&&present[0]){
+      for(let i=0;i<6&&region==="";i++){
+        await sleep(150);
+        requireRoute(p);
+        need(await selectedLabel(box)==="","BASELINE_PANEL_UNSTABLE");
+        region=await selectedLabel(f.region);
+      }
+    }
     await sleep(180);
     need(region===await selectedLabel(f.region)&&category===await selectedLabel(box),"BASELINE_PANEL_UNSTABLE");
   }finally{await action("BASELINE_CLOSE",()=>closePanel(f));}
@@ -803,10 +829,10 @@ export async function prepareVerifiedCatalogBatch(p,{observed,maxRows=10000,emit
   requireRoute(p);
   need(observed?.observed===true&&observed.count>=1&&observed.count<=maxRows,"BOUNDED_FILTER");
   const region=observed.region,scope=observed.scope;
-  const bounded=await stable(p,s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===observed.count);
+  const bounded=await stable(p,s=>filterMatches(s,observed.regionLabels,observed.category,observed.statusChip??"")&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===observed.count);
   need(bounded,"FILTER_CHANGED");
   emit?.({stage:"bounded_filter_verified",count:bounded.matchedCount});
-  const exact=s=>filterMatches(s,observed.regionLabels,observed.category)&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
+  const exact=s=>filterMatches(s,observed.regionLabels,observed.category,observed.statusChip??"")&&catalogFilterDigest(s.chips)===observed.filterDigest&&s.matchedCount===bounded.matchedCount&&s.selectedCount===bounded.matchedCount;
   const selected=await selectAllCatalog(p,bounded,exact,emit);
   await inspectCatalogSurfaces(p,"selected_all",emit);
   need(selected,"SELECTION_COUNT");

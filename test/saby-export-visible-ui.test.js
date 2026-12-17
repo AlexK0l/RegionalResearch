@@ -98,7 +98,7 @@ test("selection diagnostic exposes only bounded states, not unknown labels",()=>
 // and full open-dialog click sequence (no Save action).
 const detailUrl="https://profile.saby.ru/page/contractor-info?id=00000000-0000-4000-8000-000000000001";
 function toolbarFixture({scoped=false,wrappers=1,exact=1,buttons=1,cards=1,changeBeforeClick=false}={}){
-  const clicks=[],events=[];
+  const clicks=[],events=[],waits=[];
   let menu=false,expanded=false,dialog=false,route=detailUrl,reads=0;
   const counts=()=>({
     page:1,card:cards,global:wrappers,exact,
@@ -128,6 +128,7 @@ function toolbarFixture({scoped=false,wrappers=1,exact=1,buttons=1,cards=1,chang
       return new Locator(map[this.key]?.[selector]||"missing");
     }
     async waitFor(){
+      waits.push(this.key);
       if(!await this.count()){const e=Error("private-url");e.name="TimeoutError";throw e;}
     }
     async click(){
@@ -141,7 +142,7 @@ function toolbarFixture({scoped=false,wrappers=1,exact=1,buttons=1,cards=1,chang
   const page=new Locator("page");
   page.url=()=>route;
   const card=new Locator("card");
-  return {page,card,clicks,events,onDiagnostic:e=>events.push(e),
+  return {page,card,clicks,events,waits,onDiagnostic:e=>events.push(e),
     showItem:()=>{expanded=true;},setRoute:v=>{route=v;}};
 }
 test("canonical detail route must be first-party, exact and unversioned",()=>{
@@ -228,5 +229,36 @@ test("an export item that mounted during ownership recheck is never toggled away
       await assert.rejects(run,/OWNER_CHANGED/);
       assert.deepEqual(f.clicks,["exact-button"]);
     }
+  }
+});
+
+test("mounted actions require no locator waits and expose separate click and render timings",async()=>{
+  const f=toolbarFixture();
+  await openSabyExportDialog({...f,verifyOwner:async()=>true});
+  assert.deepEqual(f.waits,[]);
+  for(const stage of ["ui_menu_open","ui_dialog_open"]){
+    const e=f.events.find(e=>e.stage===stage);
+    assert(e.click_ms>=0&&e.render_ms>=0);
+  }
+  assert.equal(f.events.filter(e=>e.stage==="ui_owner"&&e.check_ms>=0).length,5);
+});
+test("a late menu wakeup still checks uniqueness before expanding or clicking",async()=>{
+  for(const late of [1,2]){
+    const f=toolbarFixture(),locator=f.page.locator.bind(f.page);
+    let awake=false,disposed=false;
+    f.page.locator=selector=>{
+      const l=locator(selector);
+      if(selector===SABY_EXPORT_UI.menu)l.count=async()=>awake?late:0;
+      return l;
+    };
+    f.page.waitForFunction=async(fn,selector,options)=>{
+      assert.equal(selector,SABY_EXPORT_UI.menu);assert.equal(options.polling,70);awake=true;
+      return {dispose:async()=>{disposed=true;}};
+    };
+    const open=openSabyExportDialog({...f,verifyOwner:async()=>true});
+    if(late===2){
+      await assert.rejects(open,/MENU_AMBIGUOUS/);assert.deepEqual(f.clicks,["exact-button"]);
+    }else assert.equal((await open).key,"dialog");
+    assert(disposed);
   }
 });

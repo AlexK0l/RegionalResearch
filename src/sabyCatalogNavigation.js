@@ -25,11 +25,11 @@ function sameHistoryCard(a,b){
   x.searchParams.delete("local");y.searchParams.delete("local");
   return compareSabyVerifiedFleetDetail(x.href,y.href).ok;
 }
-export function rememberSabyCatalogOrigin(page,origin,verifiedDetail,{stamp,inn}={}){
+export function rememberSabyCatalogOrigin(page,origin,verifiedDetail,{stamp,inn,listEntry}={}){
   origins.delete(page);
   const listing=listUrl(origin),detail=safeSabyNavigationUrl(verifiedDetail);
   if(!listing||!detail||page.url()!==verifiedDetail||sabyCardRoute(detail)!=="detail")return false;
-  origins.set(page,{listing,detail,stamp,previousInn:inn});
+  origins.set(page,{listing,detail,stamp,previousInn:inn,listEntry});
   return true;
 }
 export function rememberSabyEmptyCatalog(page){
@@ -103,8 +103,49 @@ export function hasSabyMountedCatalogHint(page){
   const prior=page&&origins.get(page);
   return Boolean(prior?.settled&&(mountedMisses.get(page)||0)<MAX_MISSES&&page.url()===prior.listing);
 }
+// A single card may push several UI history entries. Return directly
+// to the actual catalog entry observed at selection, only in the same
+// document and only across an unbroken run of that very card's tabs.
+// No URLs, entry keys or previous company data are emitted.
+async function goToListEntry(page,prior,detail,timeoutMs){
+  if(typeof prior.listEntry!=="string"||!prior.listEntry||!Number.isFinite(prior.stamp)||
+     typeof page.evaluate!=="function"||typeof page.waitForURL!=="function")return "unavailable";
+  const pin={detail,listing:prior.listing,key:prior.listEntry,stamp:prior.stamp};
+  let attempted=false;
+  try{
+    const chain=await page.evaluate(({detail,listing,key,stamp})=>{
+      const nav=globalThis.navigation;
+      if(!nav?.currentEntry||typeof nav.traverseTo!=="function"||location.href!==detail||
+         performance.timeOrigin!==stamp||nav.transition)return null;
+      const entries=nav.entries(),start=entries.findIndex(e=>e.key===key),end=nav.currentEntry.index;
+      if(start<0||end<=start||end-start>8||entries[start].url!==listing||entries[end].url!==detail)return [];
+      const path=entries.slice(start,end+1);
+      return path.every(e=>e.sameDocument&&e.url)?path.map(e=>({key:e.key,url:e.url})):[];
+    },pin);
+    if(!Array.isArray(chain))return "unavailable";
+    if(chain.length<2||!chain.slice(1).every(e=>sameHistoryCard(prior.detail,e.url))||
+       page.url()!==detail)return "miss";
+    attempted=true;
+    const issued=await page.evaluate(({pin,chain})=>{
+      const nav=globalThis.navigation;
+      if(nav.transition||performance.timeOrigin!==pin.stamp||location.href!==pin.detail||
+        nav.currentEntry.key!==chain.at(-1).key)return false;
+      const live=nav.entries().slice(nav.currentEntry.index+1-chain.length,nav.currentEntry.index+1);
+      if(live.length!==chain.length||!live.every((e,i)=>e.sameDocument&&
+        e.key===chain[i].key&&e.url===chain[i].url))return false;
+      const move=nav.traverseTo(pin.key);
+      move.committed.catch(()=>{});move.finished.catch(()=>{});
+      return true;
+    },{pin,chain});
+    if(!issued)return "miss";
+    await page.waitForURL(prior.listing,{waitUntil:"commit",timeout:Math.min(2200,timeoutMs)});
+    return page.url()===prior.listing&&await page.evaluate(({key,stamp})=>
+      performance.timeOrigin===stamp&&globalThis.navigation?.currentEntry?.key===key,pin)&&
+      page.url()===prior.listing?"mounted":"miss";
+  }catch{return attempted?"miss":"unavailable";}
+}
 export async function openSabyCatalog(page,{
-  reuse=false,timeoutMs=45000,inn,readSearchState=readSabySearchState
+  reuse=false,timeoutMs=45000,inn,readSearchState=readSabySearchState,onReturn=()=>{}
 }={}){
   const prior=origins.get(page);
   origins.delete(page);
@@ -131,9 +172,14 @@ export async function openSabyCatalog(page,{
   }
   if(permitted&&prior?.empty&&page.url()===prior.listing)
     return {historyAttempted:true,historyHit:true};
-  if(reuse===true&&prior?.detail&&validInn(inn)&&validInn(prior.previousInn)&&
-     inn!==prior.previousInn&&prior.detail===page.url()){
-    const close=await returnToSabyList(page,prior,timeoutMs);
+  // Finance/fleet navigation may change a UI tab on the same verified
+  // UUID. Use the same route allowlist as Back, then pin the exact CURRENT
+  // URL and original document stamp for the one permitted close.
+  const currentDetail=page.url();
+  const continuity=!!prior?.detail&&sameHistoryCard(prior.detail,currentDetail);
+  if(reuse===true&&continuity&&validInn(inn)&&validInn(prior.previousInn)&&inn!==prior.previousInn){
+    const close=await returnToSabyList(page,{...prior,detail:currentDetail},timeoutMs);
+    onReturn({stage:"catalog_close",status:close,ui_changed:prior.detail!==currentDetail});
     if(close==="mounted")return {historyAttempted:false,historyHit:true,closedDetail:true};
     if(close==="miss"){
       // A late close may already have popped the history entry.
@@ -142,7 +188,18 @@ export async function openSabyCatalog(page,{
       return {historyAttempted:false,historyHit:false,closedDetail:false};
     }
   }
-  const canReuse=permitted&&prior?.detail&&sameHistoryCard(prior.detail,page.url())&&
+  if(permitted&&continuity&&validInn(inn)&&validInn(prior.previousInn)&&inn!==prior.previousInn){
+    const status=await goToListEntry(page,prior,currentDetail,timeoutMs);
+    onReturn({stage:"catalog_entry_return",status});
+    if(status==="mounted")return {historyAttempted:true,historyHit:true,entryHit:true};
+    if(status==="miss"){
+      // A late traversal may still commit. Never send another Back.
+      noteSabyCatalogColdFallback(page);
+      await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
+      return {historyAttempted:true,historyHit:false};
+    }
+  }
+  const canReuse=permitted&&continuity&&currentDetail===page.url()&&
     typeof page.goBack==="function";
   if(canReuse){
     const until=Date.now()+Math.min(2500,timeoutMs);
@@ -152,6 +209,12 @@ export async function openSabyCatalog(page,{
       for(let hop=0;hop<2&&Date.now()<until;hop++){
         const before=page.url();
         await page.goBack({waitUntil:"commit",timeout:Math.max(1,until-Date.now())});
+        // Same-document history changes in Wasaby can be asynchronous.
+        // Wait for this one traversal before deciding that it missed.
+        if(page.url()===before&&typeof page.waitForURL==="function"&&Date.now()<until){
+          await page.waitForURL(url=>url.href!==before,{waitUntil:"commit",
+            timeout:Math.min(900,Math.max(1,until-Date.now()))}).catch(()=>{});
+        }
         const current=page.url();
         if(current===prior.listing)return {historyAttempted:true,historyHit:true};
         if(current===before||!sameHistoryCard(prior.detail,current))break;
@@ -159,6 +222,8 @@ export async function openSabyCatalog(page,{
     }catch{/* Cold fallback before submitting any new query. */}
     noteSabyCatalogColdFallback(page);
   }
+  onReturn({stage:"catalog_reload",reason:reuse!==true?"disabled":!prior?"no_origin":
+    !continuity?"detail_changed":!permitted?"history_budget":canReuse?"back_missed":"back_unavailable"});
   await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
   return {historyAttempted:Boolean(canReuse),historyHit:false};
 }
