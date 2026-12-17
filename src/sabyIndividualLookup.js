@@ -1,3 +1,5 @@
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 import {sameRegisteredName} from "./sabyRegisteredName.js";
 // One direct individual company lookup. The existing card owner binder
 // and durable native export/receipt/SQLite pipeline remain authoritative.
@@ -140,6 +142,9 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
        return {identity:alias.identity,verifiedRoute:card.route};
      }
    }
+   if(trace.hasSubscribers)trace.publish({event:"alias_refused",inn,
+     reason:!alias?.ok?alias?.public_verification?.reason||alias?.reason||"alias_unproven":
+       alias.identity?.kpp!==card.kpp?"alias_kpp_mismatch":p.url()!==card.route?"alias_route_changed":"alias_owner_changed"});
    fail("card_legal_name_unverified");
  };
  // Observe only request counts before navigation.
@@ -337,6 +342,9 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      fail("card_render_timeout");
    }
    const code=classifySabyIndividualOwner({inn,name,kpps,card,branch:selected.branch});
+   if(trace.hasSubscribers)trace.publish({event:"owner_check",inn,status:code,pair:card.pairReason,
+     head_tab:card.headTab,branch:card.branch||selected.branch,ceased:card.ceased,ip:inn.length===12,
+     name_match:sameRegisteredName(name,card.title),kpp_present:!!card.kpp});
    emit({stage:"own_card",status:code,kpp_present:!!card.kpp,
      legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});
    if(settings.reuseCatalogHistory===true)rememberSabyCatalogOrigin(p,origin,card.route);

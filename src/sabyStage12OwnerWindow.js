@@ -1,3 +1,5 @@
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 // Rebuild: one foreground UI owner, one durable report transaction.
 // Separate local completion from the visit counter. A failed Save,
 // failed transfer, or unverified systemic state does not consume an
@@ -24,11 +26,13 @@ export async function runSabyStage12OwnerWindow({
   }
   async function step(x,stage,fn){
     const began=performance.now();
+    if(trace.hasSubscribers)trace.publish({event:"begin",key:x.task.key,operation:stage});
     try{return await fn();}
     finally{onEvent({stage:"stage12_owner_step",operation:stage,inn:x.task.inn,
       elapsed_ms:Math.round(performance.now()-began)});}
   }
   async function deferred(x,error,stage){
+    if(trace.hasSubscribers)trace.publish({event:"failed",key:x.task.key,operation:stage,error});
     const classified=await onError(error,{...x,preSave:stage==="prepare"||stage==="card"});
     // An ordinary unambiguous per-company review can spend its
     // existing bounded attempt. An infrastructure error never does.

@@ -1,3 +1,5 @@
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 // Concrete Stage12 data path, not a standalone pilot. Uses ordinary
 // authenticated Saby UI and the original source-record importer.
 // All parsed bytes are committed before a same-card gap supplement.
@@ -318,6 +320,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           let observation,terminal;
           try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
           catch(error){
+            if(trace.hasSubscribers)trace.publish({event:"failed",operation:"recover_parse",inn:t.owner.inn,error});
             const parse_code=sabyNativeParseCode(error);
             terminal=await store.rejectRecovered(descriptor,{bytes:d.bytes,reason:"parse_failed",parse_code,byte_count:d.bytes.length,
               file_sha256:createHash("sha256").update(d.bytes).digest("hex")});
@@ -329,6 +332,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           await l.adapter.takeCompletedCard(terminal);
           l.card=null;l.evidence=null;l.task=null;
         }catch(e){
+          if(trace.hasSubscribers)trace.publish({event:"failed",operation:"recover",inn:t.owner.inn,error:e});
           await errorOf(e,{task:l.task});store.block();
           // Do not continue using a history view or adapter whose exact
           // transfer failed. Card-only collection may resume in a fresh
@@ -414,7 +418,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           return {kind:"card",cached,owner,mask:sabyWorkbookSupplementSections(task.sections,cached)};
         }
         if(!lookupOnly&&(unsafe||!store?.canSave()))throw new SabyBrowserSessionLost("export_ui_unresolved");
-        if(!task.sections.trucks||task.inn.length!==10||previous)return {kind:"card"};
+        if(!task.sections.trucks||task.inn.length!==10||previous){
+          if(trace.hasSubscribers)trace.publish({event:"card_only",inn:task.inn,
+            reason:previous?"existing_ticket":task.inn.length!==10?"individual_entrepreneur":"fleet_not_requested"});
+          return {kind:"card"};
+        }
         const l=await getLane(i);await l.page.bringToFront();
         const row={inn:task.inn,name:task.row["Организация"]};
         if(l.task?.key!==task.key){l.card=null;l.evidence=null;l.modalAttempted=false;}
@@ -461,6 +469,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           // limitation, not an uncertain order. Only use the existing
           // verified reset/card path before any durable reservation.
           // All other owner/notification/transport errors still rotate.
+          if(trace.hasSubscribers)trace.publish({event:"failed",operation:"prepare_dialog",inn:task.inn,error});
           if(sabySafePreSaveCardFallback(error)&&!active.size&&store?.canSave()&&ownerEngine){
             // Preserve only the exact already-known lane, never reuse
             // an old company after a failed modal preparation.
@@ -507,7 +516,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         // Another lane can finish while this dialog is being prepared.
         // Recheck BEFORE reservation; a late notice is a safe card-only
         // fallback, not an unknown Save.
-        if(!store?.canSave()||await l.adapter.canSubmitPrepared(prepared.owner,prepared.selection)!==true)return null;
+        const guardReady=store?.canSave();
+        if(!guardReady||await l.adapter.canSubmitPrepared(prepared.owner,prepared.selection)!==true){
+          if(trace.hasSubscribers)trace.publish({event:"refused",operation:"submit",inn:task.inn,
+            reason:guardReady?"prepared_selection_or_ui_changed":"receipt_guard_closed"});
+          return null;
+        }
         completedNoticeProof=null;
         const t=await store.queue.reserve(prepared.owner,prepared.selection);
         await store.persistSupplement(t,prepared.evidence);
@@ -544,6 +558,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
             onCheck:(reason,diagnostic)=>emit("stage12_report_name_check",{
               inn:x.task.inn,reason,diagnostic,new_save:false})});}
           catch(e){
+            if(trace.hasSubscribers)trace.publish({event:"failed",operation:"parse",inn:t.owner.inn,error:e});
             const parse_code=sabyNativeParseCode(e);
             await store.persistRejected(ready,{bytes:d.bytes,file_sha256:createHash("sha256").update(d.bytes).digest("hex"),
               reason:"parse_failed",parse_code,byte_count:d.bytes.length});

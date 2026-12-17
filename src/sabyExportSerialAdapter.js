@@ -1,3 +1,5 @@
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 import {sameSabyNativeDocumentName} from "./sabyNativeRegisteredNames.js";
 // Experimental ordinary-UI adapter. One exclusive serial session.
 // No request interception, private RPC, direct download URL or retries of
@@ -742,9 +744,21 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       throw Error("SABY_EXPORT_SERIAL_LATE_PREEXISTING_NOTIFICATION");
     },
     async canSubmitPrepared(owner,request){
-      if(!prepared||active||poisoned||!sameOwner(card?.owner,owner)||!sameSabyExportSelection(prepared.selection,request))return false;
-      try{await guard();return await quiet()&&sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(prepared.dialog)),request);}
-      catch{return false;}
+      const deny=(reason,error)=>{
+        if(trace.hasSubscribers)trace.publish({event:"refused",operation:"attest_before_reserve",reason,error});
+        return false;
+      };
+      if(!prepared)return deny("dialog_missing");
+      if(active||poisoned)return deny(active?"active_receipt":"previous_submit_uncertain");
+      if(!sameOwner(card?.owner,owner))return deny("prepared_owner_changed");
+      if(!sameSabyExportSelection(prepared.selection,request))return deny("requested_sections_changed");
+      try{
+        await guard();
+        if(await toasts().count()!==0)return deny("notification_reappeared");
+        if(await histories().count()!==0)return deny("history_reappeared");
+        return sameSabyExportSelection(attestSabyExportDialog(await readSabyExportDialog(prepared.dialog)),request)||
+          deny("visible_sections_changed");
+      }catch(error){return deny("owner_or_dialog_read_failed",error);}
     },
     async submit(ticket,request){
       need(!active&&!poisoned&&prepared&&ticket?.state==="reserved"&&sameOwner(ticket.owner,card.owner)&&
