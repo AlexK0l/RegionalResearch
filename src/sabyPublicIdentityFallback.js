@@ -283,7 +283,54 @@ export function scanSabyPrivateRegistryOwner({inn}={}){
     clean(n.innerText)!==title||clean(n.getAttribute("title"))&&clean(n.getAttribute("title"))!==title))return null;
   const text=String(root.innerText||"");
   if(!text||text.length>150000)return null;
-  return {title,text};
+  // The compact About widget has no "Реквизиты" heading. Capture the
+  // two labelled siblings and the title in this SAME synchronous read.
+  // Never search shareholders, affiliates, a modal or another widget.
+  let about=null;
+  if(/^\d{10}$/.test(inn)){
+    const kpps=[...root.querySelectorAll('[data-qa="ContractorCard-About-КПП"]')].filter(visible);
+    if(kpps.length){
+      const k=kpps[0],widget=row.closest(".contractor-Dialog_About");
+      if(kpps.length!==1||!widget||!root.contains(widget)||row.parentElement!==k.parentElement||
+         k.closest(".contractor-Dialog_About")!==widget||
+         !visible(widget)||row.closest(".contractor-Persons"))return null;
+      const kl=one(k,'.contractor-Dialog_About-publicINN_label'),
+        kv=one(k,'.contractor-Dialog_INNKPP-pointer');
+      if(!kl||!kv||clean(kl.textContent)!=="КПП"||!/^\d{9}$/.test(clean(kv.textContent)))return null;
+      about={inn,kpp:clean(kv.textContent)};
+    }
+  }
+  // Saby embeds other companies' closed statuses in the Persons widget.
+  // Discount them ONLY when every visible occurrence is accounted for
+  // by a different, explicitly scoped Persons state node.
+  let relatedOnly=false;
+  if(about&&/Деятельность\s+прекращена/iu.test(text)){
+    const count=x=>(String(x||"").match(/Деятельность\s+прекращена/giu)||[]).length;
+    const related=[...root.querySelectorAll(".contractor-Persons .contractor-Persons__State")]
+      .filter(el=>visible(el)&&!el.closest(".contractor-Dialog_About")&&!el.children.length&&
+        /^Деятельность прекращена(?: с \d{2}\.\d{2}\.\d{2,4})?$/iu.test(clean(el.innerText)));
+    relatedOnly=related.length>0&&related.length===count(text)&&related.length===count(root.textContent);
+  }
+  return {title,text,...(about?{about,relatedOnly}:{})};
+}
+
+// Never override conflicting requisite sections with the compact widget.
+// Text-only callers cannot manufacture the new DOM evidence.
+export function privateSabyOwnerPair(snapshot,inn){
+  const pair=recoverSabyDetailRequisitePair(snapshot?.text,inn),a=snapshot?.about;
+  if(!a)return pair;
+  if(!/^\d{10}$/.test(inn)||a.inn!==inn||!/^\d{9}$/.test(a.kpp)||
+     pair.kpp&&pair.kpp!==a.kpp)return {reason:"about_scope_conflict",kpp:""};
+  if(pair.kpp||pair.reason!=="no_scoped_inn_kpp")return pair;
+  const lines=boundedLines(snapshot.text);
+  // A partial, invalid or competing registration section stays a veto.
+  if(!lines.length||lines.some(s=>/^(?:Реквизиты|Регистрационные данные|ОГРН|Полное (?:название|наименование)|(?:Краткое|Сокращ[её]нное) (?:название|наименование))(?=$|[\s:：])/iu.test(s)))
+    return {reason:"about_scope_conflict",kpp:""};
+  const labels=lines.filter(x=>/^КПП(?=$|[\s:：])/iu.test(x));
+  const values=field(lines,0,lines.length,"КПП");
+  if(labels.length!==1||values.length!==1||values[0]!==a.kpp||
+      !field(lines,0,lines.length,"ИНН").includes(inn))return {reason:"about_scope_conflict",kpp:""};
+  return {reason:"unique_about_pair",basis:"scoped_about_siblings",kpp:a.kpp};
 }
 // Compatibility only. The first-party scoped verifier is in sabyReportNameCheck.
 export async function verifySabyPrivateRegistryAlias(){

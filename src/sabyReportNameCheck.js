@@ -7,7 +7,7 @@ import {sameSabyExplicitLegalForm,sabyAnchoredHeadNames} from "./sabyOfficialHea
 import {sabyNameTokens} from "./sabyEnrichment.js";
 import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
-import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
+import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair,
   extractSabyPrivateRegistryTriplet} from "./sabyPublicIdentityFallback.js";
 import {verifyPublicSabyIdentity} from "./sabyPublicRegisteredIdentity.js";
 import {eligibleRegistrationHint} from "./sabyRegistrationHint.js";
@@ -24,9 +24,13 @@ const boundary=/^(?:О компании|Контакты.*|Владельцы.*|
 
 // All fields come from ONE bounded labelled block in the visible own
 // contractor root. Never zip headings from adjacent panels together.
-function readBlock(text,inn,kpp){
-  if(!text||text.length>150000||/Деятельность прекращена|Головная компания/iu.test(text))return null;
-  const pair=recoverSabyDetailRequisitePair(text,inn);
+function readBlock(snapshot,inn,kpp){
+  const {text,relatedOnly}=snapshot;
+  if(!text||text.length>150000||/Головная компания/iu.test(text)||
+     !relatedOnly&&/Деятельность\s+прекращена/iu.test(text))return null;
+  const pair=privateSabyOwnerPair(snapshot,inn);
+  if(pair.kpp===kpp&&pair.basis==="scoped_about_siblings")
+    return {ogrn:null,full:null,short:null,compact:true};
   if(pair.kpp!==kpp||!["strict_private_block","audited_private_label_block"].includes(pair.basis))return null;
   const lines=text.split(/[\r\n]+/u).map(x=>x.trim()).filter(Boolean);
   const starts=lines.flatMap((x,i)=>header.test(x)?[i]:[]);
@@ -85,7 +89,7 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
       if(page.url()!==route)return null;
       const x=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
       if(!x||page.url()!==route||x.title!==title)return null;
-      return readBlock(x.text,inn,kpp);
+      return readBlock(x,inn,kpp);
     };
     const block=await read();
     if(!block)return reject("saby_private_conflict");
@@ -100,8 +104,8 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
       return reject("saby_identifier_conflict");
 
     const headingIsFull=block.short&&!block.full&&!sameRegisteredName(block.short,title);
-    const full=block.full||sheet?.full||(headingIsFull?title:name);
-    const short=block.short||sheet?.short||title;
+    let full=block.full||sheet?.full||(headingIsFull?title:name);
+    let short=block.short||sheet?.short||title;
     if([full,short].some(invalid)||!sameSabyExplicitLegalForm(full,short)||
        !sameSabyExplicitLegalForm(title,full)||numberedLegalNameConflict(full,short)||
        ![title,name].every(v=>[full,short].some(s=>sameRegisteredName(v,s)))||
@@ -112,26 +116,35 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
     const labelled=Boolean(block.full&&block.short||
       block.full&&sameRegisteredName(title,short)&&!sameRegisteredName(title,full)||
       block.short&&sameRegisteredName(title,full)&&!sameRegisteredName(title,short));
-    const anchored=catalog&&sameRegisteredName(candidate.name,title)&&sabyAnchoredHeadNames(full,short)&&
+    const anchored=!block.compact&&catalog&&sameRegisteredName(candidate.name,title)&&sabyAnchoredHeadNames(full,short)&&
       (sheet||block.full||sameRegisteredName(full,short)||sufficientCaption(full,short));
     let proof=ogrn;
     if(!labelled&&!anchored){
-      // Only after a real submitted XLSX failed on the full/short pair.
-      // No new order, extra authenticated card or inferred abbreviation.
-      // Require BOTH exact captions, a registered OGRN and a fresh re-read
-      // of the very same private card after the isolated public read.
-      if(!sheet||!sameRegisteredName(title,short))return reject(catalog?"saby_pair_unproven":"saby_pair_missing");
+      // Compact About contains identifiers, not a registered alias.
+      // Verify BOTH captions and OGRN independently on Saby. Ordinary
+      // text-only cards keep their existing separate fallback path.
+      if(!sheet&&!block.compact)return reject(catalog?"saby_pair_unproven":"saby_pair_missing");
+      if(![full,short].some(v=>sameRegisteredName(title,v)))return reject("saby_label_conflict");
       const record=await verifyPublicSabyIdentity(page,inn,kpp,title,{timeoutMs:8000});
       if(record.status!=="verified")return reject("saby_public_pair_unavailable");
+      // In the compact layout the H1 may be the full name and the input
+      // the short one. Only the two actual public labels can establish
+      // their order. Never swap the labelled fields of an XLSX.
+      if(block.compact&&!sheet&&sameRegisteredName(record.official_name,title)&&
+         sameRegisteredName(record.public_short_name,name))[full,short]=[title,name];
       const reg=record.official_ogrn;
       if(record.official_inn!==inn||record.official_kpp!==kpp||
         !/^[1-5]\d{12}$/.test(reg)||normalizedOgrn(reg)!==reg||
-        ogrn&&reg!==ogrn||sheet.ogrn&&reg!==sheet.ogrn||conflict(row,inn,kpp,reg)||
+        ogrn&&reg!==ogrn||sheet?.ogrn&&reg!==sheet.ogrn||conflict(row,inn,kpp,reg)||
         [record.official_name,record.public_short_name].some(invalid)||
         !sameRegisteredName(record.official_name,full)||!sameRegisteredName(record.public_short_name,short)||
         !sameSabyExplicitLegalForm(record.official_name,full)||
         !sameSabyExplicitLegalForm(record.public_short_name,short))return reject("saby_public_pair_conflict");
       proof=reg;
+      if(block.compact&&!sheet){
+        full=record.official_name;
+        short=record.public_short_name;
+      }
     }
     const method=labelled?"registered_saby_private_requisites":anchored?"registered_saby_catalog_pair":"registered_public_requisites";
     const alias=normalizedSabyNativeNames({name:sheet?title:name,registered_alias:{method,full_name:full,visible_name:short}});

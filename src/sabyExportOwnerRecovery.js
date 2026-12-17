@@ -120,7 +120,7 @@ export function matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle,pai
     !isSabyAliasMethod(identity.verification)||
     !identity.registered_name||!/^\d{9}$/.test(identity.kpp||"")||
     pair?.kpp!==identity.kpp||!privateTitle||
-    !["strict_private_block","audited_private_label_block"].includes(pair.basis))return false;
+    !["strict_private_block","audited_private_label_block","scoped_about_siblings"].includes(pair.basis))return false;
   return [identity.public_title,identity.registered_name].some(t=>
     typeof t==="string"&&t.trim()&&sameRegisteredName(t,privateTitle));
 }

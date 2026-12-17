@@ -10,7 +10,7 @@ import {openSabyCatalog,rememberSabyCatalogOrigin} from "./sabyCatalogNavigation
 import {sabyCardRoute} from "./sabyCard.js";
 import {sabyInn} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
-import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
+import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair,
  verifySabyPublicNameFallback,safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
 import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
  expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
@@ -66,12 +66,12 @@ export async function readSabyIndividualOwner(p,inn){
  if(!detail(p)||safeSabyNavigationUrl(url)!==url||new URL(url).searchParams.has("v"))return null;
  const x=await p.evaluate(scanSabyPrivateRegistryOwner,{inn}).catch(()=>null);
  if(!x||p.url()!==url)return null;
- const pair=recoverSabyDetailRequisitePair(x.text,inn);
+ const pair=privateSabyOwnerPair(x,inn);
  // Read only the header/requisites area, prior to contact/related panels.
  // Inactive status on some other company is not own legal status.
  const top=x.text.split(/(?:^|\n)\s*(?:Контакты(?: и телефоны)?|Контакты связанных компаний|Владельцы|Связанные компании|Автопарк компании)\s*(?:\n|$)/u,1)[0].slice(0,4500);
  return {inn,title:x.title,kpp:pair.kpp||null,pairReason:pair.reason,
-   ceased:/(?:^|\n)[ \t]*Деятельность прекращена(?:[ \t]+(?:с[ \t]+)?\d[^\r\n]{0,80})?[ \t]*(?:\n|$)/u.test(top),
+   ceased:!x.relatedOnly&&/(?:^|\n)[ \t]*Деятельность прекращена(?:[ \t]+(?:с[ \t]+)?\d[^\r\n]{0,80})?[ \t]*(?:\n|$)/u.test(top),
    branch:branchRE.test(x.title),
    headTab:/(?:^|\n)\s*Головная компания\s*(?:\n|$)/u.test(top),
    route:url};

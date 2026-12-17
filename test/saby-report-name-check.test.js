@@ -265,3 +265,111 @@ test("no restoration from just one caption, a changed ID, denied profile or anot
     assert.deepEqual(x.calls,[]);
   }
 });
+
+// Observed compact Saby layout. There is NO requisites heading in the
+// owner root. In this layout that caption belongs to an export checkbox.
+const opaque="ООО Региональные перевозки и логистика";
+function compactFixture(options={}){
+  const x=publicWorkbook(options);
+  x.scope.text=[title,"ИНН",inn,"КПП",kpp,"Регистрация","Владельцы","ИНН","123456789012"].join("\n");
+  x.scope.about={inn,kpp};
+  return x;
+}
+test("compact About supports a real workbook only after both exact labels match, with no repeat action",async()=>{
+  for(const heading of [title,opaque]){
+    const x=compactFixture(),before=hash(x.bytes);
+    x.title=x.scope.title=x.ticket.owner.name=x.evidence.owner.name=x.row.Организация=heading;
+    const saved=structuredClone(x.ticket);
+    const out=await parseSabyReportOnce(x);
+    assert.deepEqual(x.ticket,saved);
+    assert.equal(out.file_sha256,before);
+    assert.equal(out.identity.reported_full_name,opaque);
+    assert.equal(out.identity.reported_short_name,short);
+    assert.equal(out.financials.employees,12);
+    assert.deepEqual(x.calls,["read","profile","closed","read","read"]);
+  }
+});
+test("compact names retain full and short captions through the fresh atomic owner read in either direction",async()=>{
+  const {projectSabyAtomicOwner}=await import("../src/sabyExportAtomicSnapshot.js");
+  for(const heading of [title,opaque]){
+    const x=compactFixture();
+    x.scope.title=x.title=heading;
+    const name=x.row.Организация=heading===title?opaque:short;
+    const r=await checkSabyReportNames(x);
+    assert.ok(r.ok,r.reason);
+    const raw={...x.scope,kind:"registered_alias"};
+    const owner=projectSabyAtomicOwner(raw,{inn,route,name,identity:r.identity});
+    assert.equal(owner.registered_alias.full_name,opaque);
+    assert.equal(owner.registered_alias.visible_name,title);
+    assert.equal(projectSabyAtomicOwner({...raw,about:{inn,kpp:"770201001"}},{inn,route,name,identity:r.identity}),null);
+    assert.equal(projectSabyAtomicOwner({...raw,about:null},{inn,route,name,identity:r.identity}),null);
+    assert.deepEqual(x.calls,["read","profile","closed","read","read"]);
+  }
+});
+test("missing, competing, unrelated or changed compact pairs cannot restore a submitted workbook",async()=>{
+  for(const change of [
+    x=>delete x.scope.about,x=>x.scope.about.inn="1234567890",x=>x.scope.about.kpp="773301001",
+    x=>x.scope.text+="\nРеквизиты\nИНН\n"+inn,x=>x.scope.text+="\nКПП\n771101001",
+    x=>x.scope.text+="\nОГРН неизвестен",x=>x.scope.text+="\nДеятельность прекращена с 01.01.20",
+    x=>x.scope.text+="\nГоловная компания",x=>x.scope.text+="\nКраткое название\nООО Иное",
+    x=>x.page.waitForTimeout=async()=>{x.scope.about.kpp="771101001";},
+    x=>x.page.waitForTimeout=async()=>{x.scope.title="Иная, ООО";},
+    x=>x.page.waitForTimeout=async()=>{x.page.url=()=>route+"#moved";},
+    x=>x.ticket.state="fallback",x=>x.ticket.state="uncertain"
+  ]){
+    const x=compactFixture();change(x);
+    await assert.rejects(parseSabyReportOnce(x),/MISMATCH_FULL_SHORT_NAME/);
+    assert.ok(x.calls.filter(c=>c==="profile").length<=1);
+  }
+  for(const opts of [{legal:"ООО Не та компания"},{short:"ООО Другое"},{ogrn:"1027739058258"},{status:403}]){
+    const x=compactFixture(opts);
+    await assert.rejects(parseSabyReportOnce(x),/MISMATCH_FULL_SHORT_NAME/);
+  }
+});
+test("labelled siblings never excuse an explicit conflict in a second widget",async()=>{
+  const {privateSabyOwnerPair}=await import("../src/sabyPublicIdentityFallback.js");
+  const x=compactFixture();
+  assert.equal(privateSabyOwnerPair(x.scope,inn).basis,"scoped_about_siblings");
+  const alt={...x.scope,text:"Реквизиты\nИНН "+inn+"\nКПП 773401001"};
+  assert.equal(privateSabyOwnerPair(alt,inn).kpp,"");
+  assert.equal(privateSabyOwnerPair({...x.scope,text:"ИНН "+inn+"\nКПП "+kpp+"\nКПП "+kpp},inn).kpp,"");
+  assert.equal(privateSabyOwnerPair({...x.scope,about:null},inn).kpp,"");
+});
+test("visible About rows share an owner, Persons closure and export checkbox are not its requisites",
+  {skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1",timeout:30000},async t=>{
+  const {chromium}=await import("playwright");
+  const {scanSabyPrivateRegistryOwner,privateSabyOwnerPair}=await import("../src/sabyPublicIdentityFallback.js");
+  const {scanSabyExportAtomicDOM}=await import("../src/sabyExportAtomicSnapshot.js");
+  const {sabyNameTokens,SABY_LEGAL_NAME_WORDS}=await import("../src/sabyEnrichment.js");
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const field=(label,value)=>'<div style="display:flex" data-qa="ContractorCard-About-'+label+'">'+
+    '<div class="contractor-Dialog_About-publicINN_label">'+label+'</div>'+
+    '<div class="contractor-Dialog_INNKPP-pointer">'+value+'</div></div>';
+  const owner=field("ИНН",inn),branch=field("КПП",kpp);
+  const html=(body,extra="")=>'<div class="contractorCard-SaveToFile__checkboxGroup_item">Реквизиты</div>'+
+    '<div data-qa="contractorCard-dialog-Stack"><div data-qa="headersNew-Content"><h1>'+title+'</h1></div>'+
+    '<div class="contractor-Dialog_About"><div>'+body+'</div></div>'+extra+
+    '<div class="contractor-Persons"><div>ИНН</div><div>123456789012</div>'+
+    '<div class="contractor-Persons__State">Деятельность прекращена с 28.07.20</div></div></div>';
+  const read=()=>page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+  await page.setContent(html(owner+branch));
+  const card=await read();
+  assert.ok(card.relatedOnly);
+  assert.equal(privateSabyOwnerPair(card,inn).kpp,kpp);
+  const raw=await page.evaluate(scanSabyExportAtomicDOM,{inn,nameTokens:sabyNameTokens(title),legalWords:SABY_LEGAL_NAME_WORDS});
+  assert.equal(privateSabyOwnerPair(raw,inn).kpp,kpp);
+  const x=compactFixture();Object.assign(x.scope,card);
+  assert.equal((await parseSabyReportOnce(x)).file_sha256,hash(x.bytes));
+  await page.setContent(html(owner+branch,"<div>Деятельность прекращена с 15.07.20</div>"));
+  Object.assign(x.scope,await read());
+  assert.equal(x.scope.relatedOnly,false);
+  await assert.rejects(parseSabyReportOnce(x),/MISMATCH_FULL_SHORT_NAME/);
+  for(const payload of [owner+branch+branch,owner+"<div>"+branch+"</div>",
+     owner+branch.replace(">КПП<",">Код<"),owner+field("КПП","неизвестен")]){
+    await page.setContent(html(payload));assert.equal(await read(),null);
+  }
+  await page.setContent(html(owner));
+  assert.equal(privateSabyOwnerPair(await read(),inn).kpp,"");
+});

@@ -3,7 +3,7 @@
 // navigation, hidden application state or additional server request.
 // A missing positive proof falls back to the existing full reader.
 import {scanSabyMarkupOwnerDOM} from "./sabyMarkupOwnerDOM.js";
-import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair} from "./sabyPublicIdentityFallback.js";
+import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair} from "./sabyPublicIdentityFallback.js";
 import {matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {verifiedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 import {sabyNameMatches,sabyNameTokens,SABY_LEGAL_NAME_WORDS} from "./sabyEnrichment.js";
@@ -28,16 +28,21 @@ function inspectAtomicDOM(args,ownerScan,aliasScan,navScan,fleetScan,financeScan
   if(r.width<=0||r.height<=0||css.display==="none"||
     ["hidden","collapse"].includes(css.visibility)||css.opacity==="0")return null;
   const own=ownerScan(args);
-  let title,text,kind;
+  let title,text,kind,about;
   if(own&&own.root===root){
     title=own.name;text=String(root.innerText||"");kind="direct";
+    if(root.querySelector('[data-qa="ContractorCard-About-КПП"]')){
+      const fresh=aliasScan({inn:args.inn});
+      if(!fresh||fresh.title!==title)return null;
+      about=fresh.about;
+    }
     if(!text||text.length>135000)return null;
   }else if(args.allowAlias){
     const aliased=aliasScan({inn:args.inn});
     if(!aliased)return null;
-    title=aliased.title;text=aliased.text;kind="registered_alias";
+    title=aliased.title;text=aliased.text;kind="registered_alias";about=aliased.about;
   }else return null;
-  const result={kind,title,text};
+  const result={kind,title,text,...(about?{about}:{})};
   // Keep the existing unique, labelled navigation and category readers.
   // Optional data cannot authorize identity. Each observation is scoped
   // by the verified owner captured in THIS very same DOM evaluation.
@@ -64,10 +69,10 @@ export function projectSabyAtomicOwner(raw,{inn,name,route,identity,expectedOwne
     !["direct","registered_alias"].includes(raw?.kind)||typeof raw.title!=="string"||
     raw.title.length<3||raw.title.length>180||typeof raw.text!=="string"||!raw.text||
     raw.text.length>(raw.kind==="direct"?135000:150000))return null;
-  const pair=recoverSabyDetailRequisitePair(raw.text,inn);
+  const pair=privateSabyOwnerPair(raw,inn);
   // A genuinely absent current KPP may use the old verified-identity
   // fallback. The atomic optimization MUST NOT accept it by copying.
-  if(!kppValid(pair.kpp)||!["strict_private_block","audited_private_label_block"].includes(pair.basis)||
+  if(!kppValid(pair.kpp)||!["strict_private_block","audited_private_label_block","scoped_about_siblings"].includes(pair.basis)||
     identity.kpp&&identity.kpp!==pair.kpp)return null;
   let actual=raw.title;
   if(raw.kind==="registered_alias"){

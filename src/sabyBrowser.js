@@ -22,6 +22,7 @@ import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
 import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
 import {openSabyIndividualCard,SabyIndividualReview} from "./sabyIndividualLookup.js";
+import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {createSabyVisitPublicVerifier} from "./sabyPublicRegisteredIdentity.js";
 import {readSabySearchState,classifySabySearchZeroState,
   isUnconfirmedSabyZeroResult,createSabySettledZeroWatch} from "./sabySearchState.js";
@@ -33,7 +34,7 @@ import { recoverSabyMissingSections } from "./sabyRecovery.js";
 import { sabyInn, sabyNameMatches, sabySearchResultMatches,
   isSabyProfileUrl,verifiedTrucks,sabyFinancialGaps,sabyStoredVehiclePartial } from "./sabyEnrichment.js";
 import {selectSabyInnCandidate,verifySabyPublicNameFallback,
-  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,recoverSabyDetailRequisitePair,scanSabyPrivateRegistryOwner} from "./sabyPublicIdentityFallback.js";
+  safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE,privateSabyOwnerPair,scanSabyPrivateRegistryOwner} from "./sabyPublicIdentityFallback.js";
 import {scanSabyResultDOM,scanSabyLegacyDOM,
   consolidateSabyResultRows} from "./sabySearchRows.js";
 import {auditSearchName} from "./sabyIdentityAudit.js";
@@ -1121,16 +1122,17 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
       const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
       if(page.url()!==url)return lost("route_changed");
       if(!scoped)return lost("registered_alias_scope_missing");
-      const pair=recoverSabyDetailRequisitePair(scoped.text,inn);
+      const pair=privateSabyOwnerPair(scoped,inn);
       if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:scoped.title,pair}))
         return lost("registered_alias_recheck_failed");
       const alias=verifiedSabyNativeNames(identity,scoped.title);
       return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString(),
         ...(alias?{registered_alias:alias}:{})};
     }
-    const text=await root.innerText({timeout:3000});
-    if(text.length>135000)return lost("content_bound_exceeded");
-    const pair=recoverSabyDetailRequisitePair(text,inn);
+    const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+    if(!scoped||!sameRegisteredName(scoped.title,assessment.verifiedName))return lost("scoped_identity_missing");
+    if(scoped.text.length>135000)return lost("content_bound_exceeded");
+    const pair=privateSabyOwnerPair(scoped,inn);
     // When the existing registered-identity path independently verified
     // KPP, allow it only if the current scoped markup still matches and
     // the local pair extractor did not report contradictory evidence.

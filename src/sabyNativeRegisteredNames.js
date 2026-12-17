@@ -24,7 +24,8 @@ export function verifiedSabyNativeNames(identity,visibleTitle){
     !safeName(visibleTitle)||![identity.registered_name,identity.public_title].some(x=>sameRegisteredName(x,visibleTitle)))
     return null;
   return normalizedSabyNativeNames({name:identity.name,registered_alias:{method:identity.verification,
-    full_name:String(identity.registered_name||"").trim(),visible_name:identity.verification==="registered_saby_private_requisites"?identity.public_title:visibleTitle}});
+    full_name:String(identity.registered_name||"").trim(),visible_name:identity.verification==="registered_saby_private_requisites"||
+      identity.private_pair_basis==="saby_scoped_public"?identity.public_title:visibleTitle}});
 }
 export function sameSabyNativeDocumentName(owner,title){
   if(sameRegisteredName(owner?.name,title))return true;
