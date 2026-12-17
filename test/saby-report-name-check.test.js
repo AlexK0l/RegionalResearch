@@ -451,3 +451,37 @@ test("missing About widget gets one same-card observation, never a new order or 
     assert.ok(!x.calls.includes("profile"));assert.equal(waits,1);
   }
 });
+
+test("a paid export with no About widget still requires the exact private pair and two public Saby labels",async()=>{
+  for(const [legal,heading] of [
+    ["ООО Региональные перевозки и логистика",title],
+    ['ПРОИЗВОДСТВЕННО-КОММЕРЧЕСКОЕ НЕПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО "СЕВЕР"', "Север, АО"]]){
+    const x=menuAbout("События\nО компании",{legal,short:heading});
+    delete x.scope.about;
+    x.scope.title=x.row.Организация=x.ticket.owner.name=x.evidence.owner.name=heading;
+    x.scope.text=x.scope.text.replace(title,heading);
+    x.bytes=bytes(legal,heading);
+    const before=JSON.stringify(x.ticket);
+    const r=await parseSabyReportOnce(x);
+    assert.equal(r.identity.reported_full_name,legal);
+    assert.equal(r.identity.reported_short_name,heading);
+    assert.equal(r.registered_name_check.basis,"saby_public_pair");
+    assert.equal(JSON.stringify(x.ticket),before);
+    assert.deepEqual(x.calls,["read","read","profile","closed","read","read"]);
+  }
+});
+test("no profile escape for an unbound supplement, competing fields, stale pair or a missing widget before Save",async()=>{
+  for(const mutate of [x=>x.evidence.owner.verified=false,x=>x.scope.text+="\nКПП\n"+kpp,
+    x=>x.scope.text+="\nОГРН\n"+ogrn,x=>x.scope.text+="\nПолное название\n"+opaque,
+    x=>x.scope.text=x.scope.text.replace(kpp,"771101001"),x=>x.ticket.receipt_key=null]){
+    const x=menuAbout("События\nО компании");delete x.scope.about;
+    x.row.Организация=short;mutate(x);
+    await assert.rejects(parseSabyReportOnce(x),/MISMATCH/);
+    assert(!x.calls.includes("profile"));
+  }
+  for(const options of [{status:403},{legal:"ООО Другое"},{short:"ООО Чужое"},
+      {onOpen:x=>x.scope.text+="\nКПП\n771101001"},{onOpen:x=>x.evidence.observed_at="2025-01-01"}]){
+    const x=menuAbout("История изменений",options);delete x.scope.about;x.row.Организация=short;
+    await assert.rejects(parseSabyReportOnce(x),/MISMATCH/);
+  }
+});

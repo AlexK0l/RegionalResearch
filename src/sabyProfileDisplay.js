@@ -59,11 +59,22 @@ export function matchesSabyProfileLegalName(owner,title){
   return !!d&&compatible(title,sabyExplicitLegalForm(d.full_name))&&
     sameRegisteredName(d.full_name,title)&&sameRegisteredName(owner.name,title);
 }
+// In one Saby layout the office label follows the legal form, and the
+// entire heading appears verbatim in the XLSX short-name cell. Verify all
+// three captions INCLUDING the label. Never strip arbitrary parentheses
+// from a company, turn a branch into its head or rewrite the stored names.
+function exactAccountingHeading(d,full,short){
+  const key=s=>s.normalize("NFKC").replace(/\s+/gu," ").toLowerCase();
+  const m=/^(.+,\s*ООО)\s+\(Административное здание\s+[-–—]\s+бухгалтерия\)$/iu.exec(short);
+  return !!m&&key(short)===key(d.card_title)&&key(short)===key(d.public_title)&&
+    sameSabyExplicitLegalForm(m[1],full)&&sameRegisteredName(m[1],full);
+}
 // A report must itself supply both legal forms, full and short names in
 // order, and pass the separate INN/KPP checks. No missing form is inferred.
 export function matchesSabyProfileReport(owner,full,short){
   const {display:d}=inspectSabyProfileDisplay(owner);
-  return !!d&&safe(full)&&sameSabyExplicitLegalForm(full,short)&&
+  return !!d&&safe(full)&&safe(short)&&
     sameSabyExplicitLegalForm(full,d.full_name)&&compatible(full,sabyExplicitLegalForm(d.full_name))&&
-    sameRegisteredName(d.full_name,full)&&matchesSabyProfileCaption(owner,short);
+    sameRegisteredName(d.full_name,full)&&matchesSabyProfileCaption(owner,short)&&
+    (sameSabyExplicitLegalForm(full,short)||exactAccountingHeading(d,full,short));
 }

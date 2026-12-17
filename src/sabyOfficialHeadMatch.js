@@ -8,6 +8,10 @@ const branch=/(?:филиал|представительств|обособле�
 const words=x=>sabyNameTokens(String(x||"").normalize("NFKC").replace(/([a-zа-яё])([A-ZА-ЯЁ])/gu,"$1 $2"));
 const explicitForm=x=>{
   const s=String(x||"").trim();
+  // Saby can put the activity descriptor before the non-public AO
+  // designation. This recognizes the form only. The entire registered
+  // name, including the descriptor, must still match Saby separately.
+  if(/^(?:производственно-коммерческое\s+)?непубличное\s+акционерное\s+общество\s+[«"„]/iu.test(s))return "АО";
   for(const [code,re] of [
     ["ФГУП",/^(?:ФГУП|ФЕДЕРАЛЬНОЕ ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ)(?=$|[\s«"])/iu],
     ["ГУП",/^(?:ГУП|ГОСУДАРСТВЕННОЕ УНИТАРНОЕ ПРЕДПРИЯТИЕ)(?=$|[\s«"])/iu],

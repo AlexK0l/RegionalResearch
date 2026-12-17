@@ -149,3 +149,29 @@ test("only temporary public page unavailability allows one further read on an un
     }
   }
 });
+
+test("Saby accounting location after the stated form requires the entire independently recorded heading",async()=>{
+  const base="Альфа Транспорт, ООО";
+  const label=base+" (Административное здание - бухгалтерия)";
+  const bind=(a=label,b=a)=>({...original,saby_display:{...initial().saby_display,public_title:a,card_title:b}});
+  const owner=bind();
+  const result=parseSabyExportWorkbook(book({display:label,reg:null}),owner);
+  assert.equal(result.identity.reported_short_name,label);
+  assert.equal(result.identity.reported_full_name,full);
+  assert.equal(result.identity.name,name);
+  assert.equal(result.identity.ogrn,null);
+  assert.equal(result.identity.basis,"about_inn_kpp_independent_registered_names");
+  const no=(title,owner=bind(title))=>assert.throws(
+    ()=>parseSabyExportWorkbook(book({display:title}),owner),/MISMATCH_FULL_SHORT_NAME/);
+  no(label,original);
+  no(label,bind(base,label));
+  no(label,bind(label,base));
+  no(label.replace("бухгалтерия","филиал"));
+  no(label.replace("ООО","АО"));
+  no(label.replace("Альфа Транспорт","Энергия"));
+  no(label.replace("здание","здание 3"));
+  no(label.replace(", ООО",""));
+  no(label.replace(" - "," и "));
+  no(label.replace(" - "," "),owner);
+  assert.throws(()=>parseSabyExportWorkbook(book({display:label,branch:"770201001"}),owner),/MISMATCH_KPP/);
+});

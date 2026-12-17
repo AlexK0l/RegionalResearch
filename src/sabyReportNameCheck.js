@@ -26,7 +26,7 @@ const boundary=/^(?:О компании|Контакты.*|Владельцы.*|
 
 // All fields come from ONE bounded labelled block in the visible own
 // contractor root. Never zip headings from adjacent panels together.
-function readBlock(snapshot,inn,kpp,observe){
+function readBlock(snapshot,inn,kpp,observe,submittedPair=false){
   const miss=(reason,pair)=>{observe(reason,pair);return null;};
   const {text,relatedOnly}=snapshot;
   if(!text||text.length>150000||/Головная компания/iu.test(text)||
@@ -67,8 +67,13 @@ function readBlock(snapshot,inn,kpp,observe){
     // is no labelled registration block. Never read names across that
     // boundary. Use only a DOM-bound pair from the same owner widget,
     // the same public Saby verification and two fresh private rechecks.
-    if(!snapshot.about)return miss("no_requisite_block",pair.reason);
-    if(snapshot.about.inn!==inn||snapshot.about.kpp!==kpp)return miss("about_pair_mismatch");
+    // After submission a verified, time-bound card supplement and a
+    // validated XLSX provide two additional observations of this exact
+    // owner. With a missing widget, require ONE unambiguous text pair,
+    // a stable card, and BOTH independent public Saby labels plus OGRN.
+    // No such path is available when deciding whether to order a file.
+    if(!snapshot.about&&!submittedPair)return miss("no_requisite_block",pair.reason);
+    if(snapshot.about&&(snapshot.about.inn!==inn||snapshot.about.kpp!==kpp))return miss("about_pair_mismatch");
     if(starts.length!==1)return miss("ambiguous_requisite_headings");
     if(/ОГРН|(?:полное|краткое|сокращ[её]нное|юридическое)\s+(?:название|наименование)|наименование\s+организации/iu.test(text)||
        lines.some(x=>/^(?:Название|Наименование)(?=$|[\s:：])/iu.test(x)))
@@ -80,7 +85,8 @@ function readBlock(snapshot,inn,kpp,observe){
       return (value||lines[i+1])===expected;
     };
     if(!single("ИНН",inn)||!single("КПП",kpp))return miss("ambiguous_about_labels");
-    return {ogrn:null,full:null,short:null,compact:true,menu_pair:pair.basis};
+    return {ogrn:null,full:null,short:null,compact:true,menu_pair:pair.basis,
+      ...(!snapshot.about?{receipt_text_pair:true}:{})};
   }
   if(fields.ИНН!==inn||fields.КПП!==kpp)return miss("private_pair_mismatch");
   if(/ОГРН/iu.test(text)&&((text.match(/ОГРН/giu)||[]).length!==1||
@@ -97,7 +103,28 @@ function conflict(row,inn,kpp,ogrn){
       x?.inn&&x.inn!==inn||x?.kpp&&x.kpp!==kpp||x?.ogrn&&ogrn&&x.ogrn!==ogrn);
 }
 
-async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},sheet){
+// Shared by the live reader and the offline review of hash-bound
+// originals. A title alone never establishes an expansion of an acronym.
+export function checkSabyProfilePair({record,full,short,inn,kpp,ogrn,row,sheet}){
+  if(record?.status!=="verified")return reject("public_not_verified");
+  if([full,short].some(invalid)||!sameSabyExplicitLegalForm(full,short)||
+    numberedLegalNameConflict(full,short))return reject("label_conflict");
+  const reg=record.official_ogrn;
+  if(record.official_inn!==inn)return reject("public_inn_mismatch");
+  if(record.official_kpp!==kpp)return reject("public_kpp_mismatch");
+  if(!/^[1-5]\d{12}$/.test(reg)||normalizedOgrn(reg)!==reg)return reject("public_ogrn_invalid");
+  if(ogrn&&reg!==ogrn)return reject("public_ogrn_mismatch");
+  if(sheet?.ogrn&&reg!==sheet.ogrn)return reject("public_report_ogrn_mismatch");
+  if(conflict(row,inn,kpp,reg))return reject("public_input_conflict");
+  if([record.official_name,record.public_short_name].some(invalid))return reject("public_invalid_label");
+  if(!sameRegisteredName(record.official_name,full))return reject("public_full_differs");
+  if(!sameRegisteredName(record.public_short_name,short))return reject("public_short_differs");
+  if(!sameSabyExplicitLegalForm(record.official_name,full)||
+    !sameSabyExplicitLegalForm(record.public_short_name,short))return reject("public_form_differs");
+  return {ok:true,reason:"saby_public_pair",ogrn:reg};
+}
+
+async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},sheet,submittedPair=false){
   // Observations carry the failing predicate only, never provider labels.
   const part=sheet?"xlsx":"card";
   const observe=(reason,pair)=>{if(trace.hasSubscribers)trace.publish({event:"name_evidence",inn,part,reason,pair});};
@@ -124,7 +151,7 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
       if(page.url()!==route){observe("route_changed");return null;}
       if(x.title!==title){observe("title_changed");return null;}
       let failure;
-      const block=readBlock(x,inn,kpp,(reason,pair)=>{failure={reason,pair};});
+      const block=readBlock(x,inn,kpp,(reason,pair)=>{failure={reason,pair};},!first&&submittedPair);
       if(block)return block;
       if(first&&failure?.reason==="no_requisite_block"&&!x.about){
         // A text pair can render one frame before the About widget. Keep
@@ -137,9 +164,9 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
         if(page.url()!==route||!y||y.title!==title||y.text!==original){
           observe("private_snapshot_changed");return null;
         }
-        if(y.about){
-          const fresh=readBlock(y,inn,kpp,observe);
-          if(fresh&&trace.hasSubscribers)trace.publish({event:"late_about",inn,part});
+        if(y.about||submittedPair){
+          const fresh=readBlock(y,inn,kpp,observe,submittedPair);
+          if(fresh&&trace.hasSubscribers)trace.publish({event:y.about?"late_about":"submitted_text_pair",inn,part});
           return fresh;
         }
       }
@@ -196,20 +223,9 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
       // their order. Never swap the labelled fields of an XLSX.
       if(block.compact&&!sheet&&sameRegisteredName(record.official_name,title)&&
          sameRegisteredName(record.public_short_name,name))[full,short]=[title,name];
-      const reg=record.official_ogrn;
-      const publicConflict=detail=>veto("saby_public_pair_conflict",detail);
-      if(record.official_inn!==inn)return publicConflict("public_inn_mismatch");
-      if(record.official_kpp!==kpp)return publicConflict("public_kpp_mismatch");
-      if(!/^[1-5]\d{12}$/.test(reg)||normalizedOgrn(reg)!==reg)return publicConflict("public_ogrn_invalid");
-      if(ogrn&&reg!==ogrn)return publicConflict("public_ogrn_mismatch");
-      if(sheet?.ogrn&&reg!==sheet.ogrn)return publicConflict("public_report_ogrn_mismatch");
-      if(conflict(row,inn,kpp,reg))return publicConflict("public_input_conflict");
-      if([record.official_name,record.public_short_name].some(invalid))return publicConflict("public_invalid_label");
-      if(!sameRegisteredName(record.official_name,full))return publicConflict("public_full_differs");
-      if(!sameRegisteredName(record.public_short_name,short))return publicConflict("public_short_differs");
-      if(!sameSabyExplicitLegalForm(record.official_name,full)||
-        !sameSabyExplicitLegalForm(record.public_short_name,short))return publicConflict("public_form_differs");
-      proof=reg;
+      const verified=checkSabyProfilePair({record,full,short,inn,kpp,ogrn,row,sheet});
+      if(!verified.ok)return veto("saby_public_pair_conflict",verified.reason);
+      proof=verified.ogrn;
       if(block.compact&&!sheet){
         full=record.official_name;
         short=record.public_short_name;
@@ -252,11 +268,17 @@ export async function parseSabyReportOnce({bytes,ticket,evidence,row,page,parse,
       !Buffer.isBuffer(bytes))throw original;
     const sheet=takeSabyRejectedLabels(original);
     if(!sheet)throw original;
-    const hash=digest(bytes),binding=JSON.stringify(ticket);
+    const hash=digest(bytes),binding=JSON.stringify(ticket),supplement=JSON.stringify(evidence);
+    const card=evidence?.owner;
+    const submittedPair=card?.verified===true&&card.source_url===owner.source_url&&
+      card.inn===owner.inn&&card.kpp===owner.kpp&&card.verified_at===owner.verified_at&&
+      sameRegisteredName(card.name,owner.name)&&sameRegisteredName(sheet.short,owner.name)&&
+      sameSabyExplicitLegalForm(sheet.short,owner.name)&&!owner.saby_display;
     const check=await scopedCheck({page,row,inn:owner.inn,kpp:owner.kpp,
-      route:owner.source_url,title:owner.name,lookupRegistration},sheet);
+      route:owner.source_url,title:owner.name,lookupRegistration},sheet,submittedPair);
     onCheck(check.reason,original.nameReview);
-    if(!check.ok||digest(bytes)!==hash||JSON.stringify(ticket)!==binding||page.url()!==owner.source_url)throw original;
+    if(!check.ok||digest(bytes)!==hash||JSON.stringify(ticket)!==binding||
+      JSON.stringify(evidence)!==supplement||page.url()!==owner.source_url)throw original;
     const expected={...owner,ogrn:check.ogrn,registered_alias:check.alias};
     const result=parse(bytes,expected,ticket,evidence);
     if(result?.file_sha256!==hash||result.identity?.basis!=="about_inn_kpp_independent_registered_names"||
