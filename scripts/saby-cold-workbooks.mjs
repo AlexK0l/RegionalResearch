@@ -99,16 +99,19 @@ function recordFor(t,e,result){
     source_sha256:result.observation.file_sha256,supplement_sha256:digest(e),proof:result.proof,
     observation:result.observation};
 }
-function writeReview(dir,t,e,result){
+function writeReview(dir,t,e,result,records){
   const record=recordFor(t,e,result);
-  stageSabyReview(dir,record);
+  if(records)records.push(record);
+  else stageSabyReview(dir,record);
   check(digest(json(path.join(dir,t.id+".json")))===digest(record),"VERIFY_COPY");
 }
 function missing(pathname){
   try{fs.lstatSync(pathname);return false;}catch(e){if(e.code==="ENOENT")return true;throw e;}
 }
 
-export async function reviewBatch({dataRoot,readProfile,report=emit}){
+export async function reviewBatch({dataRoot,readProfile,report=emit,verifyOnly=false}){
+  const records=verifyOnly?[]:null;
+  check(!verifyOnly||!readProfile,"OFFLINE_ONLY");
   const run=dataRoot+"/saby-cold/ryazan-20261217",stage=dataRoot+"/saby-staged-ryazan-20261217-row110";
   const reviews=dataRoot+"/saby-verified-ryazan-20261217";
   const {meta,plan,cp,trace,rowFor}=readRun(run);
@@ -137,7 +140,7 @@ export async function reviewBatch({dataRoot,readProfile,report=emit}){
   const result=await replayStaged({snapshot,ticket,evidence,binding,
     m:json(stage+"/receipt.json"),data:fileBytes(stage+"/original.xlsx")});
   guard();
-  writeReview(reviews,ticket,evidence,result);
+  writeReview(reviews,ticket,evidence,result,records);
   report("ROW110",{parsed:true,source:"saved_xlsx",new_downloads:0,queue_copy:result.simulation});
   let profiles=0,cached=0,stopped=false,failures=0;
   const verified=[110],unresolved=[];
@@ -168,7 +171,7 @@ export async function reviewBatch({dataRoot,readProfile,report=emit}){
       }
       verdict=candidate.verify(response);
       if(verdict.ok){
-        guard();writeReview(reviews,t,e,verdict);
+        guard();writeReview(reviews,t,e,verdict,records);
       }else check(source!=="verified_copy","CACHE_INVALID");
     }
     (verdict.ok?verified:unresolved).push(n);
@@ -178,7 +181,7 @@ export async function reviewBatch({dataRoot,readProfile,report=emit}){
   const summary={verified,unresolved,profiles,cached,folder:reviews,cursor:cp.saby_pass_state.attempted.length,
     original_ledger_unchanged:true,results_unchanged:true,new_orders:0,new_downloads:0,pass_started:false};
   report("DONE",summary);
-  return summary;
+  return verifyOnly?{...summary,records}:summary;
 }
 
 async function main(){

@@ -390,6 +390,8 @@ export async function execute({cfg,dir,revision,input,checkIdle,sessionRunner=wi
   announce("DONE",{folder:dir,companies:plan.length,orders:orders.summary.acknowledged,catalog:catalog.status});
   return report;
 }
+export const coldRuntime=Object.freeze({readConfig,idle,catalogInfo});
+
 async function main(){
   process.umask(0o077);
   const [pid,revision]=process.argv.slice(2);

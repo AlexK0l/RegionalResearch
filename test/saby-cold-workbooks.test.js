@@ -8,6 +8,12 @@ import XLSX from "xlsx";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 import {verifiedInnChecksum} from "../src/sabyMissingInnRecovery.js";
 import {readSabyPublicProfile} from "../src/sabyPublicRegisteredIdentity.js";
+import {parseSabyExportPilot} from "../src/sabyExportPilot.js";
+import {continueCold} from "../scripts/saby-cold-continue.mjs";
+import {openSabyStage12ExportStore} from "../src/sabyStage12ExportStore.js";
+import {openSabyCompanyRegistry} from "../src/sabyCompanyRegistry.js";
+import {planSabyLocalReceiptImport} from "../src/sabyStage12LocalReplay.js";
+import {applySabyEnrichment} from "../src/sabyEnrichment.js";
 import {reviewBatch} from "../scripts/saby-cold-workbooks.mjs";
 
 const hash=x=>createHash("sha256").update(x).digest("hex"),digest=x=>hash(JSON.stringify(x));
@@ -30,7 +36,7 @@ function book(o,full,short){
     ["Численность сотрудников","12 чел."]]),"О компании");
   return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
 }
-async function fixture(t){
+async function fixture(t,withFiles=false){
   const dataRoot=mkdtempSync(join(os.tmpdir(),"rr-batch-"));
   t.after(()=>rmSync(dataRoot,{recursive:true,force:true}));
   const run=dataRoot+"/saby-cold/ryazan-20261217",stage=dataRoot+"/saby-staged-ryazan-20261217-row110";
@@ -64,7 +70,12 @@ async function fixture(t){
       events.push(JSON.stringify({event:"SABY_STAGE12_XLSX",at:Date.now(),stage,row,pass:"full"}));
     if(row!==110)await q.ready(t.id,key);
     if(!full){
-      await q.parsed(t.id,key,{file_sha256:hash("data"+row),identity:{...owner,status:"matched_export"}});
+      const observation=withFiles?parseSabyExportPilot(book(owner,name,name),owner,t,{
+        owner,observed_at:owner.verified_at,index:null,navigation_total:null,mode:"export_first_passive"
+      }):{file_sha256:hash("data"+row),identity:{...owner,status:"matched_export"}};
+      await q.parsed(t.id,key,observation);
+      if(withFiles)encode(sweep+"/observation-"+t.id+".json",{version:1,id:t.id,receipt_key:key,
+        sha:digest(observation),observation});
       continue;
     }
     const evidence={owner,observed_at:owner.verified_at,index:null,navigation_total:null,mode:"export_first_passive"};
@@ -151,4 +162,156 @@ test("a different archived receipt cannot authorize a Saby lookup",async t=>{
   const {options,files,calls}=await fixture(t);
   const file=files[13],r=read(file);r.receipt_key=hash("other");encode(file,r);
   await assert.rejects(reviewBatch(options),/DIAG_FILE_BINDING/);assert.deepEqual(calls,[]);
+});
+
+async function handoff(t){
+  const fix=await fixture(t,true),{options,sweep}=fix,{dataRoot}=options;
+  const folder=dataRoot+"/saby-cold/ryazan-20261217",dir=folder+"-continued";
+  const {cp}=read(folder+"/progress.json"),s=cp.saby_pass_state;
+  Object.assign(cp,{version:1,pipeline_version:1,stage11_completed:true,completed_stage:9,contact_stats:{},
+    saby_completed_inns:[],saby_attempted_inns:s.planned_inns.slice(0,109)});
+  cp.final_result.statistics=[];
+  Object.assign(cp.saby_whole_region_run,{version:"owner_full_region_v1",region:cp.region,
+    started_at:new Date().toISOString(),baseline:{eligible:413}});
+  const marker={version:1,finished:true,status:"unavailable",code:"SABY_CATALOG_UI_BASELINE_UNSUPPORTED",operation:"BASELINE"};
+  Object.assign(s,{xlsx_catalog_acquisition:marker,fleet_scope:"all_commercial_v1",fleet_categories:"all_vehicle_categories_v1",
+    full_card_attempts:Object.fromEntries(s.attempted.map(k=>[k,{contacts:true,financials:true,trucks:true}])),
+    xlsx_metrics:{acknowledged:68,parsed:61,rejected:6}});
+  s.xlsx_owner_deferrals={["full:"+s.planned_inns[109]]:{count:1,operation:"finish"}};
+  for(const ticket of read(sweep+"/ledger.json").items.filter(t=>t.state==="parsed")){
+    const row=cp.final_result.direct_buyers.find(r=>r["ИНН"]===ticket.owner.inn);
+    const {observation}=read(sweep+"/observation-"+ticket.id+".json");
+    const {record}=planSabyLocalReceiptImport({row,transport:true,phoneOwners:new Map(),ticket,observation});
+    assert.equal(applySabyEnrichment(row,record,{transport:true}).status,"ok");
+  }
+  encode(folder+"/progress.json",{hash:digest(cp),cp});
+  encode(folder+"/pipeline.json",{id:s.xlsx_pipeline_id});
+  const events=[{event:"SABY_CATALOG_AUTO_BATCH",stage:"catalog_cycle_not_admitted"},
+    {event:"SABY_CATALOG_AUTO_COMPLETE",...marker}];
+  encode(folder+"/events.jsonl",events.map(x=>JSON.stringify({at:Date.now(),...x})).join("\n")+"\n"+readFileSync(folder+"/events.jsonl"));
+  openSabyCompanyRegistry({filename:folder+"/companies.sqlite",account:hash("fixture")}).close();
+  await reviewBatch(options);
+  const notices=[],calls=[];
+  const opts={dataRoot,cfg:{SABY_LOGIN:"fixture",SABY_PASSWORD:"fixture",SABY_STAGE12_EXPORT_STATE_DIR:dataRoot+"/saby-native-exports"},
+    revision:hash("new").slice(0,40),checkIdle:async()=>{},announce:(event,x)=>notices.push({event,x}),
+    sessionRunner:async()=>{calls.push(true);throw Error("JOB_CANCELLED");}};
+  return {...fix,opts,notices,folder,dir,calls,cp,ledger:sweep+"/ledger.json",s};
+}
+
+test("actual 109/413 continuation imports seven validated originals before any browser, preserves 61 and prohibits replay",async t=>{
+  const {opts,folder,dir,calls,s,ledger,notices}=await handoff(t);
+  const original=readFileSync(ledger),old=readFileSync(folder+"/progress.json");
+  await assert.rejects(continueCold(opts),/JOB_CANCELLED|COLD_INCOMPLETE/);
+  assert(calls.length>0);
+  assert.deepEqual(readFileSync(folder+"/progress.json"),old);
+  assert.deepEqual(readFileSync(dir+"/ledger.before.json"),original);
+  const now=read(ledger),prior=JSON.parse(original),copy=read(dir+"/progress.json").cp;
+  assert.equal(now.items.length,68);
+  assert.equal(now.items.filter(t=>t.state==="parsed").length,68);
+  assert.deepEqual(copy.saby_pass_state.attempted,s.attempted);
+  assert.deepEqual(copy.saby_pass_state.planned_inns,s.planned_inns);
+  assert.equal(copy.saby_pass_state.xlsx_pipeline_id,s.xlsx_pipeline_id);
+  assert.equal(copy.saby_pass_state.xlsx_catalog_acquisition,undefined);
+  assert.equal(copy.saby_pass_state.xlsx_local_imports,7);
+  assert.deepEqual(copy.saby_pass_state.xlsx_owner_deferrals,s.xlsx_owner_deferrals);
+  assert.equal(read(dir+"/intent.json").original_catalog.code,"SABY_CATALOG_UI_BASELINE_UNSUPPORTED");
+  assert(notices.some(x=>x.event==="RESUME"&&x.x.attempts===109));
+  const store=await openSabyStage12ExportStore({directory:opts.cfg.SABY_STAGE12_EXPORT_STATE_DIR,
+    account:"fixture",sweepId:s.xlsx_pipeline_id});
+  try{
+    assert(store.canSave());
+    for(const [i,ticket] of now.items.entries()){
+      const before=prior.items[i];
+      if(before.state==="parsed")assert.deepEqual(ticket,before);
+      assert.equal(ticket.receipt_key,before.receipt_key);
+      assert.deepEqual(store.ticketFor(ticket.owner.inn),ticket);
+      assert.equal((await store.cached(ticket.owner.inn)).observation.file_sha256,ticket.file_sha256);
+      const row=copy.final_result.direct_buyers.find(r=>r["ИНН"]===ticket.owner.inn);
+      assert.equal(row.__evidence.saby.workbook_import.file_sha256,ticket.file_sha256);
+      await assert.rejects(store.queue.reserve({...ticket.owner,verified:true},ticket.selected_request));
+    }
+  }finally{await store.close();}
+  const n=calls.length;
+  await assert.rejects(continueCold(opts),/ALREADY_LAUNCHED/);
+  assert.equal(calls.length,n);
+});
+
+test("no profile or browser fallback when one of the offline proofs is missing or altered",async t=>{
+  const {opts,ledger,reviews,calls,dir}=await handoff(t),before=readFileSync(ledger);
+  const items=read(ledger).items;
+  const file=reviews+"/"+items.find(x=>x.state==="fallback").id+".json";
+  const record=read(file);
+  rmSync(file);
+  await assert.rejects(continueCold(opts),/REVIEW_SET/);
+  assert(!existsSync(file));
+  encode(file,{...record,observation:{}});
+  await assert.rejects(continueCold(opts),/VERIFY_COPY/);
+  assert(!calls.length&&!existsSync(dir));
+  assert.deepEqual(readFileSync(ledger),before);
+});
+
+test("a busy account, nonempty catalog, corrupt previous observation or changed receipt cannot start a session",async t=>{
+  const {opts,ledger,sweep,folder,calls,dir}=await handoff(t),before=readFileSync(ledger);
+  const lock=sweep+"/../account.lock";
+  encode(lock,"existing");
+  await assert.rejects(continueCold(opts),/ACCOUNT_LOCKED/);
+  assert.equal(readFileSync(lock,"utf8"),"existing");rmSync(lock);
+  const log=folder+"/events.jsonl",events=readFileSync(log);
+  encode(log,events+"\n"+JSON.stringify({event:"SABY_CATALOG_AUTO_BATCH",stage:"catalog_operation",operation:"SAVE"}));
+  await assert.rejects(continueCold(opts),/CATALOG_NOT_EMPTY/);encode(log,events);
+  const item=read(ledger).items.find(t=>t.state==="parsed"),file=sweep+"/observation-"+item.id+".json";
+  const good=readFileSync(file);
+  encode(file,{...read(file),sha:hash("wrong")});
+  await assert.rejects(continueCold(opts),/OBSERVATION_HASH/);encode(file,good);
+  const altered=read(ledger);
+  altered.items.find(t=>t.state==="uncertain").receipt_key=hash("another");
+  encode(ledger,altered);
+  await assert.rejects(continueCold(opts));
+  assert.deepEqual(read(ledger),altered);
+  assert(!calls.length&&!existsSync(dir));encode(ledger,before);
+});
+
+test("a partial copy before commit is idempotent and a post-commit interruption never rewinds the account",async t=>{
+  const {opts,dir,ledger,sweep,calls,stage}=await handoff(t),before=readFileSync(ledger);
+  let checks=0;
+  const stop=async()=>{if(++checks===2)throw Error("SERVICE_BUSY");};
+  await assert.rejects(continueCold({...opts,checkIdle:stop}),/SERVICE_BUSY/);
+  assert.deepEqual(readFileSync(ledger),before);
+  const intent=read(dir+"/intent.json"),file="/observation-"+intent.changed[0]+".json";
+  const staged=dir+"/local/"+hash("fixture")+"/sweep-"+intent.id;
+  const candidate=readFileSync(staged+file);
+  const archived=readFileSync(stage+"/original.xlsx");
+  encode(stage+"/original.xlsx","foreign");
+  await assert.rejects(continueCold(opts),/SOURCE_CHANGED/);
+  assert.deepEqual(readFileSync(ledger),before);
+  encode(stage+"/original.xlsx",archived);
+  encode(sweep+file,"foreign");
+  await assert.rejects(continueCold(opts),/FILE_CONFLICT/);
+  assert.deepEqual(readFileSync(ledger),before);
+  assert.equal(readFileSync(sweep+file,"utf8"),"foreign");
+  encode(sweep+file,candidate);
+  checks=-1;
+  await assert.rejects(continueCold({...opts,checkIdle:stop}),/SERVICE_BUSY/);
+  assert(!calls.length&&!existsSync(dir+"/resume-started.json"));
+  const promoted=readFileSync(ledger);
+  assert.equal(hash(promoted),intent.after);
+  assert.deepEqual(readFileSync(sweep+file),candidate);
+  const advanced=read(ledger);advanced.items[0].updated_at="2026-12-19T13:00:00.000Z";
+  encode(ledger,advanced);
+  await assert.rejects(continueCold(opts),/JOURNAL_ADVANCED/);
+  assert.deepEqual(read(ledger),advanced);
+  assert(!calls.length);
+  encode(ledger,promoted);
+  await assert.rejects(continueCold(opts),/JOB_CANCELLED|COLD_INCOMPLETE/);
+  assert(calls.length>0);
+  assert.deepEqual(readFileSync(ledger),promoted);
+});
+
+test("contradictory checkpoint owner refuses the entire transaction, including receipt 110",async t=>{
+  const {opts,folder,cp,dir,calls,ledger}=await handoff(t),before=readFileSync(ledger);
+  cp.final_result.direct_buyers[109]["КПП"]="770201001";
+  encode(folder+"/progress.json",{hash:digest(cp),cp});
+  await assert.rejects(continueCold(opts),/IMPORT_COUNT_6/);
+  assert.deepEqual(readFileSync(ledger),before);
+  assert(!calls.length&&!existsSync(dir));
 });

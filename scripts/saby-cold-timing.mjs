@@ -144,3 +144,20 @@ export function summarizeTiming(rows){
   }
   return stats;
 }
+
+// Pass only the suffix appended after a continuation. A cached receipt,
+// unfinished visit or retry must not dilute first-pass Excel latency.
+export function fullExcelTiming(text){
+  const report=coldTiming(text);
+  const x=report.visits.filter(v=>v.pass==="full"&&["parsed","rejected"].includes(v.kind));
+  const stats=summarizeTiming(x);
+  const flags=key=>({yes:x.filter(v=>v.detail?.[key]===true).length,
+    observed:x.filter(v=>typeof v.detail?.[key]==="boolean").length});
+  const finance=x.map(v=>v.detail?.financials_ms).filter(ms);
+  return {complete:x.length,parsed:x.filter(v=>v.kind==="parsed").length,
+    mean_ms:Object.fromEntries(Object.entries(stats).filter(([k])=>k!=="gap"&&k!=="checkpoint")
+      .map(([k,v])=>[k,Math.round(v.mean_ms)])),median_ms:stats.visit?.median_ms,p95_ms:stats.visit?.p95_ms,
+    list_reuse:flags("history_hit"),dispatch:flags("exact_dispatch_observed"),response:flags("exact_response_settled"),
+    finance_samples:finance.length,finance_mean_ms:finance.length?Math.round(finance.reduce((a,b)=>a+b,0)/finance.length):null,
+    partial_visits:report.incomplete,unreadable:report.unreadable};
+}

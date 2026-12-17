@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {coldTiming,fields,summarizeTiming} from "../scripts/saby-cold-timing.mjs";
+import {coldTiming,fields,summarizeTiming,fullExcelTiming} from "../scripts/saby-cold-timing.mjs";
 const log=xs=>xs.map(e=>JSON.stringify(e)).join("\n");
 function visit(row,base,{pass="full",early=false,review=false,silent=false,rejected=false}={}){
   const ev=(dt,event,rest)=>({at:base+dt,event,row,pass,...rest});
@@ -69,4 +69,22 @@ test("an early checkpoint without the later release must not enter the averages"
   assert.equal(out.incomplete,1);
   assert.equal(out.visits.length,0);
   assert.deepEqual(summarizeTiming(out.visits),{});
+});
+
+test("continuation compares only complete full Excel visits and keeps missing measurements distinct from zero",()=>{
+  const a=visit(111,0);
+  a.find(e=>e.stage==="query_result").exact_dispatch_observed=true;
+  a.find(e=>e.stage==="catalog_ready").history_hit=false;
+  const report=fullExcelTiming(log([...a,...visit(112,200,{review:true}),...visit(113,400,{rejected:true}),
+    ...visit(110,600,{pass:"retry"}),...visit(114,800).slice(0,5)]));
+  assert.equal(report.complete,2);
+  assert.equal(report.parsed,1);
+  assert.equal(report.partial_visits,1);
+  assert.deepEqual(report.dispatch,{yes:1,observed:1});
+  assert.deepEqual(report.list_reuse,{yes:0,observed:1});
+  assert.deepEqual(report.response,{yes:0,observed:0});
+  assert.equal(report.finance_mean_ms,null);
+  assert.equal(report.mean_ms.dialog,10);
+  assert.equal(report.mean_ms.gap,undefined);
+  assert.equal(report.mean_ms.checkpoint,undefined);
 });
