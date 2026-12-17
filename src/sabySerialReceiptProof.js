@@ -67,7 +67,10 @@ const noticeOf=n=>Boolean(n&&typeof n.owner_matched==="boolean"&&
 const identityOf=(t,p)=>p?.version===1&&p.ticket_id===t?.id&&p.inn===t?.owner?.inn;
 
 export function validSabyUnknownIntent(ticket,intent){
-  return Boolean(unknown(ticket)&&identityOf(ticket,intent)&&intent.mode===undefined&&intent.peer_keys===undefined&&
+  return unknown(ticket)&&validIntentBinding(ticket,intent);
+}
+function validIntentBinding(ticket,intent){
+  return Boolean(identityOf(ticket,intent)&&intent.mode===undefined&&intent.peer_keys===undefined&&
     date(ticket.created_at)&&intent.created_at===ticket.created_at&&
     windowOf(intent.known,1000)&&intent.known.length>0&&intent.known.every(r=>r.ready&&!r.pending)&&
     (intent.before===null||validReadyWindow(intent.before)&&
@@ -86,7 +89,17 @@ export function validSabyReceiptNotice(ticket,intent,notice){
 // crash window between adapter acknowledgement and ledger commit.
 // A pre-click intent (even a correct one) cannot do so by itself.
 export function validateSabyDurableReceiptProof(ticket,intent,proof){
-  if(!validSabyUnknownIntent(ticket,intent)||!identityOf(ticket,proof)||!hex(proof.receipt_key)||
+  return unknown(ticket)?receiptFromProof(ticket,intent,proof):null;
+}
+
+// A read-only audit of a known key must never mint or substitute a receipt.
+// The crash-window entry point above still accepts unknown tickets only.
+export function matchesSabyAcknowledgedProof(ticket,intent,proof){
+  return ["uncertain","submitted","ready"].includes(ticket?.state)&&hex(ticket.receipt_key)&&
+    receiptFromProof(ticket,intent,proof)===ticket.receipt_key;
+}
+function receiptFromProof(ticket,intent,proof){
+  if(!validIntentBinding(ticket,intent)||!identityOf(ticket,proof)||!hex(proof.receipt_key)||
     !noticeOf(proof.notice)||proof.peer_keys!==undefined)return null;
   let key=null;
   if(proof.mode==="pending_window_v1"){

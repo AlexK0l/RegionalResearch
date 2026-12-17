@@ -7,6 +7,7 @@ import path from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
+import {openSabyAcknowledgedCard} from "./sabyAcknowledgedOwner.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
 import {runSabyStage12OwnerWindow} from "./sabyStage12OwnerWindow.js";
@@ -217,7 +218,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         }},
         persistReceiptIntent:(t,p)=>store.persistIntent(t,p),persistFastReadyProof:(t,p)=>store.persistProof(t,p),
         persistReceiptNotice:(t,p)=>store.persistNotice(t,p),persistPendingProof:(t,p)=>store.persistPendingProof(t,p),
-        onEvent,openVerifiedCard:row=>lookup(l,row)});
+        onEvent,openVerifiedCard:async(row,{recoveryTicket:t}={})=>{
+          if(!t?.receipt_key)return lookup(l,row);
+          need(l.task?.key==="recovery:"+t.id&&l.recoveryEvidence,"RECOVERY_CONTEXT");
+          await pace();
+          return l.card=await openSabyAcknowledgedCard({page:l.page,ticket:t,evidence:l.recoveryEvidence,onEvent});
+        }});
     }
     return l;
   };
@@ -320,7 +326,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
         let evidence;
         try{evidence=await store.recoverySupplement(descriptor);}
         catch(e){if(e?.code!=="ENOENT")throw e;store.block();emit("stage12_recovery_blocked",{reason:"original_supplement_missing"});break;}
+        let recoveryPhase="history";
         try{
+          l.recoveryEvidence=evidence;
           await l.page.bringToFront();
           let proof;
           if(!t.receipt_key){
@@ -329,9 +337,12 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
             t=descriptor.ticket;
             emit("stage12_receipt_ack_recovered",{inn:t.owner.inn,mode:"fresh_history",new_save:false});
           }else proof=await l.adapter.recoverReady(t,{acknowledged:true});
+          recoveryPhase="reconcile";
           const ready=await store.reconcileRecoveredReady(descriptor,proof);
+          recoveryPhase="download";
           const d=await l.adapter.download(ready);
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
+          recoveryPhase="parse";
           let observation,terminal;
           try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
           catch(error){
@@ -344,6 +355,7 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           if(observation)terminal=await store.persistRecovered(descriptor,observation);
           need(terminal,"RECOVERY_TERMINAL");
           emit("stage12_export_recovered",{inn:t.owner.inn,parsed:terminal.state==="parsed",new_save:false});
+          recoveryPhase="release";
           await l.adapter.takeCompletedCard(terminal);
           l.card=null;l.evidence=null;l.task=null;
         }catch(e){
@@ -352,8 +364,10 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           // Do not continue using a history view or adapter whose exact
           // transfer failed. Card-only collection may resume in a fresh
           // browser session without a new export click.
-          unsafe=true;emit("stage12_recovery_blocked",{reason:"exact_receipt_unavailable",new_save:false});break;
-        }
+          const code=/^SABY_(?:RECOVERY_OWNER|EXPORT_SERIAL)_[A-Z_]{1,75}$/.test(e?.message||"")?e.message:"unclassified";
+          unsafe=true;emit("stage12_recovery_blocked",{reason:"exact_receipt_unavailable",
+            phase:code.startsWith("SABY_RECOVERY_OWNER_")?"owner":recoveryPhase,code,new_save:false});break;
+        }finally{l.recoveryEvidence=null;}
       }
     }
   }catch(error){

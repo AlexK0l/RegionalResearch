@@ -154,7 +154,9 @@ export function summarize(file){
       add("catalog",e.status,e.code);
     if(event==="SABY_STAGE12_SESSION_LOST"||stage==="stage12_recovery_blocked"||
        stage==="download_detail_failed"||stage==="stage12_export_layout_card_fallback")
-      add(stage||event,e.reason,e.phase);
+      add(stage||event,e.reason,e.phase,e.code?{code:e.code}:{});
+    if(stage==="durable_receipt_state"||stage==="recovery_history_state")
+      ctx.history={visible:e.visible_exports,pending:e.pending,reason:e.reason,exact_visible:e.exact_visible,exact_ready:e.exact_ready};
     if(stage==="receipt_history_state")ctx.history={visible:e.visible_exports,pending:e.pending,ready:e.ready,
       owner_ready:e.owner_ready,overlap:e.baseline_overlap,candidate_seen:e.candidate_seen,candidate_visible:e.candidate_visible};
     if(stage!=="stage12_owner_step"&&event!=="failed")ctx.previous=stage||event;
