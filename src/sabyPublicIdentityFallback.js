@@ -384,6 +384,8 @@ export function acceptSabyPublicIdentityFallback({
       public_title:publicName,
       kpp:pair.kpp,
       verification:"registered_public_requisites",
+      ...(publicResult.reason==="exact_registered_name_and_inn_kpp"&&publicResult.match_type==="registered_full_name"?
+        {public_match:"registered_full_name",...(publicResult.official_ogrn?{public_ogrn:publicResult.official_ogrn}:{})}:{}),
       private_pair_basis:pair.basis||""
     }
   };

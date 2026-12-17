@@ -4,6 +4,7 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyNameMatches} from "./sabyEnrichment.js";
 import {sameRegisteredName} from "./sabyRegisteredName.js";
+import {inspectSabyProfileDisplay} from "./sabyProfileDisplay.js";
 import {normalizedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 const changed=()=>Error("SABY_EXPORT_OWNER_CHANGED");
 
@@ -12,6 +13,9 @@ export function sameSabyExportVerifiedOwner(a,b){
     /^\d{10}$/.test(a.inn||"")&&a.inn===b.inn&&/^\d{9}$/.test(a.kpp||"")&&a.kpp===b.kpp&&
     safeSabyNavigationUrl(a.source_url)===a.source_url&&a.source_url===b.source_url&&
     sabyNameMatches(a.name,b.name)&&Number.isFinite(Date.parse(b.verified_at))&&
+    (!a.saby_display&&!b.saby_display||!a.registered_alias&&!b.registered_alias&&
+      !!inspectSabyProfileDisplay(a).display&&
+      JSON.stringify(inspectSabyProfileDisplay(a).display)===JSON.stringify(inspectSabyProfileDisplay(b).display))&&
     (!a.registered_alias||Boolean(normalizedSabyNativeNames(a)))&&
     (!b.registered_alias||Boolean(normalizedSabyNativeNames(b)))&&
     (!a.registered_alias||!b.registered_alias||

@@ -5,6 +5,7 @@ import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {readSabyIndividualOwner,classifySabyIndividualOwner} from "./sabyIndividualLookup.js";
 import {canRecoverSabyAcknowledgedDownload} from "./sabyExportSerialAdapter.js";
 import {normalizedSabyNativeNames,isSabyAliasMethod,sameSabyNativeDocumentName,verifiedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
+import {inspectSabyProfileDisplay,readSabyProfileDisplay} from "./sabyProfileDisplay.js";
 import {verifySabyPublicNameFallback} from "./sabyPublicIdentityFallback.js";
 import {checkSabyReportNames} from "./sabyReportNameCheck.js";
 import {sameRegisteredName} from "./sabyRegisteredName.js";
@@ -22,14 +23,17 @@ export function acknowledgedOwnerBinding(ticket,evidence){
   if(a.registered_alias!==undefined||b.registered_alias!==undefined)
     need(alias&&isSabyAliasMethod(alias.method)&&
       JSON.stringify(alias)===JSON.stringify(normalizedSabyNativeNames(b)),"ALIAS");
-  return {inn:a.inn,kpp:a.kpp,name:a.name,route:a.source_url,alias};
+  const {display}=inspectSabyProfileDisplay(a);
+  if(a.saby_display!==undefined||b.saby_display!==undefined)
+    need(!alias&&display&&JSON.stringify(display)===JSON.stringify(inspectSabyProfileDisplay(b).display),"DISPLAY");
+  return {inn:a.inn,kpp:a.kpp,name:a.name,route:a.source_url,alias,display};
 }
 
 export async function openSabyAcknowledgedCard({page,ticket,evidence,onEvent=()=>{},
   wait=sleep,read=readSabyIndividualOwner,confirm=checkSabyReportNames,publicCheck=verifySabyPublicNameFallback,now=()=>performance.now()}){
-  const {inn,kpp,name,route,alias}=acknowledgedOwnerBinding(ticket,evidence);
+  const {inn,kpp,name,route,alias,display}=acknowledgedOwnerBinding(ticket,evidence);
   const event=(reason,extra={})=>onEvent({stage:"recovery_owner_check",reason,new_save:false,...extra});
-  event("original_binding",{stored_alias:!!alias});
+  event("original_binding",{stored_alias:!!alias,stored_display:!!display});
   await page.goto(route,{waitUntil:"domcontentloaded",timeout:30000});
   const readOne=async()=>{
     need(page.url()===route,"ROUTE_CHANGED");
@@ -55,11 +59,11 @@ export async function openSabyAcknowledgedCard({page,ticket,evidence,onEvent=()=
     await wait(300);
   }
   need(stable,"NO_STABLE_PAIR");
-  let basis="exact_caption",liveAlias=null;
+  let basis="exact_caption",liveAlias=null,liveDisplay=null;
   if(!sameRegisteredName(name,stable.title)){
-    if(alias){
+    if(alias||display){
       need(sameSabyNativeDocumentName(ticket.owner,stable.title),"CAPTION_CHANGED");
-      basis="stored_saby_pair";
+      basis=display?"stored_saby_display":"stored_saby_pair";
     }else{
       // A new equivalence needs independent, live Saby proof. Never take
       // either half of the name pair from the notification or workbook.
@@ -68,16 +72,34 @@ export async function openSabyAcknowledgedCard({page,ticket,evidence,onEvent=()=
       event(result.reason,{accepted:result.ok===true});
       if(!result.ok&&["saby_pair_missing","saby_pair_unproven","saby_scope_unsupported"].includes(result.reason)){
         need((await readOne())?.title===stable.title,"UNSTABLE");
-        result=await publicCheck(page,inn,name,{reason:"legal_name_not_verified",
-          detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}},
-          {selectedSearchTitle:stable.title,maxHydrationPolls:1});
-        event(result.public_verification?.reason||result.reason,{accepted:result.ok===true});
+        for(let attempt=0;attempt<2;attempt++){
+          result=await publicCheck(page,inn,name,{reason:"legal_name_not_verified",
+            detail:{hasScopedInn:true,route:"detail",detailContentPresent:true}},
+            {selectedSearchTitle:stable.title,maxHydrationPolls:1});
+          event(result.public_verification?.reason||result.reason,{accepted:result.ok===true});
+          if(result.ok||attempt||result.public_verification?.reason!=="public_page_unavailable"||
+            result.reason!=="public_identity_unverified")break;
+          // Retry only the unavailable Saby public page, never the private
+          // card, any conflict, challenge, Save or download.
+          await wait(800);
+          need((await readOne())?.title===stable.title,"UNSTABLE");
+        }
       }
-      liveAlias=result.alias||verifiedSabyNativeNames(result.identity,stable.title);
-      need(result.ok&&result.identity?.verified===true&&result.identity.inn===inn&&result.identity.kpp===kpp&&
-        sameRegisteredName(result.identity.name,name)&&
-        sameSabyNativeDocumentName({name,registered_alias:liveAlias},stable.title),"NAME_UNVERIFIED");
-      basis="fresh_saby_pair";
+      need(result.ok&&result.identity?.verified===true,"NAME_UNVERIFIED");
+      const identity=result.identity;
+      need(identity.inn===inn,"VERIFICATION_INN");
+      need(identity.kpp===kpp,"VERIFICATION_KPP");
+      need(sameRegisteredName(identity.name,name),"VERIFICATION_NAME");
+      liveAlias=result.alias||verifiedSabyNativeNames(identity,stable.title);
+      if(!liveAlias){
+        const proof=readSabyProfileDisplay(identity,stable.title);
+        event(proof.reason,{accepted:!!proof.display});
+        need(proof.display,"DISPLAY_UNVERIFIED");
+        liveDisplay=proof.display;
+      }
+      need(sameSabyNativeDocumentName({inn,kpp,name,registered_alias:liveAlias,saby_display:liveDisplay},stable.title),
+        "VERIFICATION_CAPTION");
+      basis=liveDisplay?"fresh_saby_display":"fresh_saby_pair";
     }
   }
   const verifyOwner=async()=>{const c=await readOne();return !!c&&c.title===stable.title;};
@@ -86,5 +108,5 @@ export async function openSabyAcknowledgedCard({page,ticket,evidence,onEvent=()=
   // The ticket and supplement keep their original timestamps. Only this
   // card proof is fresh. No new alias is written into the receipt.
   return {owner:{...structuredClone(ticket.owner),verified:true,verified_at:new Date().toISOString(),
-    ...(liveAlias?{registered_alias:liveAlias}:{})},verifyOwner};
+    ...(liveAlias?{registered_alias:liveAlias}:{}),...(liveDisplay?{saby_display:liveDisplay}:{})},verifyOwner};
 }

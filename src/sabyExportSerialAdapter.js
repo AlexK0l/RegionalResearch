@@ -1,6 +1,6 @@
 import {channel} from "node:diagnostics_channel";
 const trace=channel("regionalresearch.saby.test");
-import {normalizedSabyNativeNames,isSabyAliasMethod,sameSabyNativeDocumentName} from "./sabyNativeRegisteredNames.js";
+import {recoveredSabyOwner,sameSabyNativeDocumentName} from "./sabyNativeRegisteredNames.js";
 // Experimental ordinary-UI adapter. One exclusive serial session.
 // No request interception, private RPC, direct download URL or retries of
 // an uncertain click. No use in production Stage12 until live acceptance.
@@ -682,9 +682,12 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       await guard();
       // A fresh Saby-only proof may confirm an alternate caption. Bind it
       // to this download alone. Never overwrite an original registered pair.
-      const alias=normalizedSabyNativeNames(card.owner);
-      const documentOwner=!ticket.owner.registered_alias&&alias&&isSabyAliasMethod(alias.method)&&
-        card.owner.name===ticket.owner.name?{...ticket.owner,registered_alias:alias}:ticket.owner;
+      const {registered_alias,saby_display}=card.owner;
+      const names=!ticket.owner.registered_alias&&!ticket.owner.saby_display&&
+        (registered_alias||saby_display)&&card.owner.name===ticket.owner.name?
+        {id:ticket.id,receipt_key:ticket.receipt_key,...(registered_alias?{registered_alias}:{}),
+          ...(saby_display?{saby_display}:{})}:null;
+      const documentOwner=recoveredSabyOwner(ticket,names);
       const known=await collectSabyRecoveryReady({
         key:ticket.receipt_key,timeout:Math.min(receiptTimeout,60000),
         onDiagnostic:({stage,...fields})=>diag(stage,fields),
@@ -692,7 +695,7 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
       });
       await guard();
       need(page.url()===ticket.owner.source_url,"RECOVERY_ROUTE_CHANGED");
-      active={id:ticket.id,key:ticket.receipt_key,owner:structuredClone(ticket.owner),recovered:true,documentOwner:structuredClone(documentOwner)};
+      active={id:ticket.id,key:ticket.receipt_key,owner:structuredClone(ticket.owner),recovered:true,documentOwner:structuredClone(documentOwner),names:structuredClone(names)};
       lastHistory=known;first=false;
       diag("recovery_exact_ready");
       return {status:"ready",receipt_key:ticket.receipt_key};
@@ -1073,10 +1076,10 @@ export function createSabySerialExportAdapter({page,openVerifiedCard,exclusiveSe
           await deadline(Promise.resolve().then(()=>d.delete()),2000,"DELETE_TIMEOUT").catch(()=>{});
         }
       }
-      const key=active.key;
+      const key=active.key,names=active.recovered&&active.names;
       if(retainCompletedCard)completedCard={id:ticket.id,key,owner:structuredClone(active.owner),card};
       active=null;card=null;poisoned=false;emit("download",started);
-      return {receipt_key:key,bytes};
+      return {receipt_key:key,bytes,...(names?{recovery_names:names}:{})};
     },
     // The pipeline invokes this only AFTER the exact receipt has reached
     // a durable terminal state. Clear known history/toast without Save,

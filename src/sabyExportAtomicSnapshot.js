@@ -5,7 +5,7 @@
 import {scanSabyMarkupOwnerDOM} from "./sabyMarkupOwnerDOM.js";
 import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair} from "./sabyPublicIdentityFallback.js";
 import {matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
-import {verifiedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
+import {verifiedSabyOwnerNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 import {sabyNameMatches,sabyNameTokens,SABY_LEGAL_NAME_WORDS} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyFleetNavigationDOM} from "./sabyVehicleNavigation.js";
@@ -79,9 +79,10 @@ export function projectSabyAtomicOwner(raw,{inn,name,route,identity,expectedOwne
     if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:raw.title,pair}))return null;
     actual=identity.name;
   }else if(!sabyNameMatches(name,actual))return null;
-  const alias=raw.kind==="registered_alias"?verifiedSabyNativeNames(identity,raw.title):null;
+  const bindings=raw.kind==="registered_alias"?verifiedSabyOwnerNames(identity,raw.title):{};
+  if(!bindings)return null;
   const owner={inn,kpp:pair.kpp,name:actual,source_url:route,verified:true,verified_at:now(),
-    ...(alias?{registered_alias:alias}:{})};
+    ...bindings};
   if(!Number.isFinite(Date.parse(owner.verified_at))||expectedOwner&&!sameOwner(expectedOwner,owner))return null;
   return owner;
 }

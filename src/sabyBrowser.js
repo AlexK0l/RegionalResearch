@@ -8,7 +8,7 @@ import { readSabyFinancials,validSabyFinancialEvidence } from "./sabyFinancials.
 import {requireSabyExportOwnerProof,readSabyExportInitialOwner,matchSabyVerifiedExportAlias} from "./sabyExportOwnerRecovery.js";
 import {readSabyExportFleetIndex} from "./sabyExportFleetIndex.js";
 import {readSabyExportAtomicSnapshot,readSabyExportAtomicBundle} from "./sabyExportAtomicSnapshot.js";
-import {verifiedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
+import {verifiedSabyOwnerNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 import {storedSabyNavigationHint,safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {submitSabyCompanySearch,waitForSabySearchHydration}
   from "./sabySearch.js";
@@ -1130,9 +1130,10 @@ async function bindSabyExportCard(page,opened,{inn,name,priorKpps=[],onEvent=()=
       const pair=privateSabyOwnerPair(scoped,inn);
       if(!matchSabyVerifiedExportAlias(identity,{inn,name,privateTitle:scoped.title,pair}))
         return lost("registered_alias_recheck_failed");
-      const alias=verifiedSabyNativeNames(identity,scoped.title);
+      const bindings=verifiedSabyOwnerNames(identity,scoped.title);
+      if(!bindings)return lost("registered_caption_not_bound");
       return {inn,kpp:pair.kpp,name:identity.name,source_url:safe,verified:true,verified_at:new Date().toISOString(),
-        ...(alias?{registered_alias:alias}:{})};
+        ...bindings};
     }
     const scoped=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
     if(!scoped||!sameRegisteredName(scoped.title,assessment.verifiedName))return lost("scoped_identity_missing");

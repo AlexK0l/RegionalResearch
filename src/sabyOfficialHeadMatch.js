@@ -16,6 +16,7 @@ const explicitForm=x=>{
   const extra=/^(СПК|КФХ|МКП|НАО)(?=$|[\s«"])/iu.exec(s)??/,\s*(СПК|КФХ|МКП|НАО|ФГУП|ГУП|МУП)$/iu.exec(s);
   return extra?extra[1].toUpperCase():auditLegalForm(s);
 };
+export {explicitForm as sabyExplicitLegalForm};
 export function sameSabyExplicitLegalForm(a,b){
   const form=explicitForm(a);
   return Boolean(form&&form!=="ИП"&&form===explicitForm(b));

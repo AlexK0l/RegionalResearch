@@ -269,7 +269,8 @@ export function parseSabyExportWorkbook(book,expected,{nowYear=new Date().getUTC
   // actual name or registration numbers. No weakening of owner proof.
   need(aInn===inn,"IDENTITY_MISMATCH_INN");
   need(kpp===expected.kpp,"IDENTITY_MISMATCH_KPP");
-  need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
+  need(ogrn===null||(/^\d{13}$/.test(ogrn)&&(!expected.ogrn||expected.ogrn===ogrn)&&
+    (!expected.saby_display?.ogrn||expected.saby_display.ogrn===ogrn)),"IDENTITY_MISMATCH_OGRN");
   const independentlyRegistered=matchedSabyNativeReportNames(expected,fullName,shortName);
   if(!sameRegisteredName(fullName,shortName)&&!independentlyRegistered){
     // Diagnostic only. No raw captions or identifiers in the exception.

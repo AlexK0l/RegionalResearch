@@ -8,6 +8,7 @@ import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {validateSabyDurableReceiptProof} from "./sabySerialReceiptProof.js";
 import {validateRyazanLegacyProof} from "./sabyLegacyReceiptRecovery.js";
+import {inspectSabyProfileDisplay} from "./sabyProfileDisplay.js";
 import {normalizedSabyNativeNames,isSabyAliasMethod} from "./sabyNativeRegisteredNames.js";
 
 import {SABY_EXPORT_REQUEST,matchesSabyExportRequest,normalizeSabyExportSelection} from "./sabyExportPolicy.js";
@@ -29,7 +30,10 @@ function ownerOf(raw){
     /^\d{9}$/.test(kpp)&&source_url&&date(raw.verified_at),"OWNER");
   const alias=raw.registered_alias===undefined?null:normalizedSabyNativeNames({name,registered_alias:raw.registered_alias});
   need(raw.registered_alias===undefined||alias,"REGISTERED_ALIAS");
-  return {inn,name,kpp,source_url,verified_at:raw.verified_at,...(alias?{registered_alias:alias}:{})};
+  const display=raw.saby_display===undefined?null:inspectSabyProfileDisplay({...raw,name,inn,kpp}).display;
+  need(raw.saby_display===undefined||display&&!alias,"PROFILE_DISPLAY");
+  return {inn,name,kpp,source_url,verified_at:raw.verified_at,...(alias?{registered_alias:alias}:{}),
+    ...(display?{saby_display:display}:{})};
 }
 function itemOf(raw){
   need(uuid(raw?.id)&&states.has(raw.state)&&date(raw.created_at)&&date(raw.updated_at),"ITEM");

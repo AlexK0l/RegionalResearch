@@ -7,6 +7,7 @@ import path from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import {createSabySerialExportAdapter,stableSabySerialReadyWindow} from "./sabyExportSerialAdapter.js";
+import {recoveredSabyOwner} from "./sabyNativeRegisteredNames.js";
 import {openSabyAcknowledgedCard} from "./sabyAcknowledgedOwner.js";
 import {openSabyStage12ExportStore} from "./sabyStage12ExportStore.js";
 import {runSabyStage12RollingWindow} from "./sabyStage12RollingWindow.js";
@@ -343,8 +344,9 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           const d=await l.adapter.download(ready);
           need(d.receipt_key===t.receipt_key&&Buffer.isBuffer(d.bytes),"RECOVERY_DOWNLOAD");
           recoveryPhase="parse";
+          const expectedOwner=recoveredSabyOwner(t,d.recovery_names);
           let observation,terminal;
-          try{observation=parseSabyExportPilot(d.bytes,t.owner,t,evidence);}
+          try{observation=parseSabyExportPilot(d.bytes,expectedOwner,t,evidence);}
           catch(error){
             if(trace.hasSubscribers)trace.publish({event:"failed",operation:"recover_parse",inn:t.owner.inn,error});
             const parse_code=sabyNativeParseCode(error);
