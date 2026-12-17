@@ -173,9 +173,12 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    }
    stage="catalog";
    let mounted=list(p)?await readDirectSabyCatalog(p,inn):null;
-   let coldStart=null;
+   let coldStart=null,navigation=null;
+   const navStart=performance.now();
    if(!mounted||mounted.panelOpen){
      const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
+     navigation={history_attempted:!!n.historyAttempted,history_hit:!!n.historyHit,
+       navigation_ms:Math.round(performance.now()-navStart)};
      if(!n.historyHit){
        if(settings.reviewNav)coldStart=performance.now();
        else await sleep(1400);
@@ -207,7 +210,8 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      emit({stage:"cold_catalog_probe",ready:!!baseline,elapsed_ms:Math.round(performance.now()-coldStart)});
    }
    baseline??=await ready();
-   emit({stage:"catalog_ready",list:safeListDiag(baseline)});
+   emit({stage:"catalog_ready",list:safeListDiag(baseline),...navigation,
+     catalog_ms:Math.round(performance.now()-navStart)});
    const findSearch=async(page,{timeoutMs=5000}={})=>{
      const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
      const until=Date.now()+Math.min(8000,timeoutMs);
@@ -222,14 +226,16 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    const submit=async()=>{
      stage="submit";
      transport.arm();
+     const fields={};
      const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
+       onTiming:(key,ms)=>{fields[key]=(fields[key]??0)+ms;},
        timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:2});
      if(!r.ok){
-       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason});
+       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason,...fields});
        fail("search_input_failed","systemic");
      }
      submitted=true;queryStarted=Date.now();
-     emit({stage:"inn_submitted",attempts:r.attempts});
+     emit({stage:"inn_submitted",attempts:r.attempts,...fields});
    };
    const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.rows.length>0||s.serviceError||s.capped||
      s.explicitEmpty&&Date.now()-queryStarted>=1200);
@@ -247,6 +253,8 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      const latest=s||await readDirectSabyCatalog(p,inn);
      emit({stage:"query_result",list:safeListDiag(latest),settled:!!s&&available(s),
        grid_unchanged:!!latest&&latest.gridStamp===baseline.gridStamp,
+       exact_dispatch_observed:transport.hasExactInnEvidence(),
+       exact_response_settled:transport.hasSettledExactInnResponse(),
        transport:transport.summary()});
      if(latest?.serviceError||blocked())fail("search_service_unavailable","systemic");
      return s;
@@ -333,15 +341,18 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    const selected=state.rows[index],origin=p.url();
    stage="click_result";
    emit({stage:"result_selected",exact_rows:state.rows.length,branch:selected.branch,index});
+   const clickStart=performance.now();
    await clickDirectResult(p,inn,state,index);
    transport.stop();
    if(timing)timing.search_ms=Math.round(performance.now()-started);
    stage="card";
    const cardStarted=performance.now();
    const card=await waitOwner(p,inn,Math.min(18000,settings.timeoutMs||45000));
+   const cardTiming={result_click_ms:Math.round(cardStarted-clickStart),
+     owner_wait_ms:Math.round(performance.now()-cardStarted)};
    if(timing)timing.identity_ms=Math.round(performance.now()-cardStarted);
    if(!card){
-     emit({stage:"card_unverified",route:detail(p)?"detail":list(p)?"list":"other",
+     emit({stage:"card_unverified",...cardTiming,route:detail(p)?"detail":list(p)?"list":"other",
        ...(detail(p)?{structure:await diagnoseSabyPrivateOwnerStructure(p,inn,selected.display).catch(()=>null)}:
          {list:safeListDiag(await readDirectSabyCatalog(p,inn))})});
      fail("card_render_timeout");
@@ -350,9 +361,10 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(trace.hasSubscribers)trace.publish({event:"owner_check",inn,status:code,pair:card.pairReason,
      head_tab:card.headTab,branch:card.branch||selected.branch,ceased:card.ceased,ip:inn.length===12,
      name_match:sameRegisteredName(name,card.title),kpp_present:!!card.kpp});
-   emit({stage:"own_card",status:code,kpp_present:!!card.kpp,
+   const remembered=settings.reuseCatalogHistory===true&&rememberSabyCatalogOrigin(p,origin,card.route);
+   emit({stage:"own_card",...cardTiming,history_enabled:settings.reuseCatalogHistory===true,
+     history_origin_remembered:remembered,status:code,kpp_present:!!card.kpp,
      legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});
-   if(settings.reuseCatalogHistory===true)rememberSabyCatalogOrigin(p,origin,card.route);
    if(code==="verified")return {identity:inn.length===12?
      {inn,name,verified:true,verification:"scoped_ip_exact_full_name",private_title:card.title}:
      {inn,name:card.title,kpp:card.kpp,verified:true},verifiedRoute:card.route};

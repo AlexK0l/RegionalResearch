@@ -122,6 +122,21 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
   // browser context, unlike the settled key window across rotations.
   let completedNoticeProof=null;
   const emit=(stage,fields={})=>onEvent({stage,...fields});
+  // Workbook merging intentionally returns a new result. Observe durations
+  // before projection, without adding telemetry to any source row or receipt.
+  const readSupplement=async(p,row,config,mask,card)=>{
+    const rec=await collectOnCard(p,row,config,mask,card);
+    if(trace.hasSubscribers&&rec?.timing){
+      const times={};
+      for(const key of ["repair_owner_ms","markup_ms","ready_contacts_ms","ready_financials_ms",
+        "ready_fleet_ms","contacts_ms","financials_ms","fleet_ms"]){
+        const ms=rec.timing[key];
+        if(Number.isSafeInteger(ms)&&ms>=0)times[key]=ms;
+      }
+      trace.publish({event:"supplement_timing",...times});
+    }
+    return rec;
+  };
   const workbookPlan=(task,owner,observation,ticket)=>{
     const plan=buildSabyWorkbookFirstRecord({row:task.row,owner,observation,ticket,
       sections:task.sections,phoneOwners,
@@ -593,11 +608,11 @@ export async function createSabyStage12ExcelSession({page,context,settings,env=p
           if(!c)return x.record;
           const repairSettings=ownerEngine&&c===l.card&&c.owner?.source_url===l.page.url()?
             {...settings,sameCardFleetStartedAt:x.prepared.preparedAt}:settings;
-          if(!x.plan)return collectOnCard(l.page,x.task.row,repairSettings,x.task.sections,c);
+          if(!x.plan)return readSupplement(l.page,x.task.row,repairSettings,x.task.sections,c);
           if(!any(x.plan.fallback))return x.record;
           const mask=sabyWorkbookSupplementSections(x.task.sections,x.plan),started=performance.now();
           try{
-            const supplement=await collectOnCard(l.page,x.task.row,repairSettings,mask,c);
+            const supplement=await readSupplement(l.page,x.task.row,repairSettings,mask,c);
             return mergeSabyWorkbookCardFallback({row:x.task.row,owner:x.prepared.owner,plan:x.plan,card:supplement}).record;
           }finally{emit("stage12_same_card_supplement",{inn:x.task.inn,contacts:mask.contacts,financials:mask.financials,
             fleet:mask.trucks,elapsed_ms:Math.round(performance.now()-started)});}

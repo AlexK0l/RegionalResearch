@@ -103,6 +103,17 @@ test("cold lookup records only an observed route, rotation retries without the g
   await assert.rejects(openSabyIndividualCard(a.page,row,{...settings,reviewNav:nav(ctx,row)},a.options),
     e=>e.code==="card_legal_name_unverified"&&e.scope==="company");
   assert.ok(a.events.some(e=>e.stage==="cold_catalog_probe"&&e.ready));
+  for(const [stage,keys] of [
+    ["catalog_ready",["navigation_ms","catalog_ms"]],
+    ["inn_submitted",["field_find_ms","field_fill_ms","field_press_ms"]],
+    ["own_card",["result_click_ms","owner_wait_ms"]]
+  ]){
+    const sample=a.events.find(e=>e.stage===stage);
+    for(const k of keys)assert.ok(Number.isInteger(sample[k])&&sample[k]>=0,k);
+  }
+  const query=a.events.find(e=>e.stage==="query_result");
+  assert.equal(query.exact_dispatch_observed,false);
+  assert.equal(query.exact_response_settled,false);
   assert.ok(a.events.some(e=>e.stage==="name_retry_route_recorded"));
   assert.deepEqual(a.actions.slice(0,3),["catalog","fill","result"]);
   const b=fakeBrowser({scopedText:record});
