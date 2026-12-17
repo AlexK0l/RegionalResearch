@@ -538,6 +538,52 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // waits, clicks, lazy mounting or finance diagnostic. Any missing fact
   // remains a gap for the original full-details pass.
   if(visibleOnly||(!needsRevenue&&initialEmployees!==null))return result;
+  // The card has already hydrated during a workbook order. If the
+  // finance item is mounted below the fold but its grid is absent, give
+  // the existing bounded in-card scroll first chance instead of waiting
+  // twice for an offscreen widget. Keep the two passive reads and normal
+  // recovery if the active read is incomplete.
+  if(afterWorkbook&&needsRevenue&&initialEmployees!==null&&result.revenue_rub===null&&
+    snapshot.dialogRoots===1&&snapshot.financeItemMounted===true&&snapshot.financeNodes===0&&
+    !snapshot.reportFound&&!snapshot.banner&&snapshot.profileScrollNodes===1&&
+    typeof page.locator==="function"&&sameCard()){
+    const item=page.locator('[data-qa="contractorCard-dialog-Stack"] [data-qa="item"][item-key="finance"]');
+    const scroll=page.locator('[data-qa="contractorCard-dialog-Stack"] .controls-SlidingPanel__scrollWrapper > [data-qa="controls-Scroll__content"]');
+    let position,confirmed=null,restored=false;
+    try{
+      const [items,scrollers]=await Promise.all([item.count(),scroll.count()]);
+      if(items===1&&scrollers===1&&sameCard()){
+        position=await scroll.evaluate(el=>{
+          const nodes=el.querySelectorAll('[data-qa="item"][item-key="finance"]');
+          if(nodes.length!==1||!nodes[0].getClientRects().length)return null;
+          const box=el.getBoundingClientRect(),to=nodes[0].getBoundingClientRect();
+          if(box.height<=0||to.top<box.bottom||el.scrollHeight<=el.clientHeight)return null;
+          const top=el.scrollTop;
+          el.scrollTop=top+to.top-box.top;
+          return top;
+        },undefined,{timeout:800});
+        if(Number.isFinite(position)&&sameCard()){
+          const a=await afterWait(550),v=parseSabyFinancialSnapshot(a);
+          if(a.dialogRoots===1&&a.financeHeadings===1&&a.reportFound&&v.revenue_rub!==null&&
+            v.revenue_year===new Date().getUTCFullYear()-1&&
+            (v.employees===initialEmployees||Array.isArray(a.employeeTexts)&&a.employeeTexts.length===0)){
+            await wait(100);
+            if(JSON.stringify(a)===JSON.stringify(await inspect()))confirmed={...v,employees:initialEmployees};
+          }
+        }
+      }
+    }catch{/* A remount keeps the original full recovery. */}
+    finally{
+      if(Number.isFinite(position)&&sameCard()){
+        try{restored=await scroll.evaluate((el,top)=>{el.scrollTop=top;return Math.abs(el.scrollTop-top)<1;},
+          position,{timeout:1200});}catch{}
+      }
+    }
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    if(trace.hasSubscribers)trace.publish({event:"finance_target",moved:Number.isFinite(position),
+      restored,confirmed:!!confirmed&&restored===true});
+    if(confirmed&&restored===true)return confirmed;
+  }
   // Saby is a SPA: the year grid can hydrate after the already visible
   // employees badge. Small bounded DOM retries do NOT revisit the company.
   for(let attempt=0;attempt<2&&!result.revenue_rub&&

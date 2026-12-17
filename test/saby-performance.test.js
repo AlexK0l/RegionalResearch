@@ -324,3 +324,108 @@ test("request diagnostics separate dispatch, settled HTTP, failures and WS-only 
   }
   o.stop();
 });
+
+test("the observed Companies link stays usable when Back has exhausted its budget",async()=>{
+  const {findSabyCompaniesLink}=await import("../src/sabyCatalogReturn.js");
+  const {noteSabyCatalogColdFallback}=await import("../src/sabyCatalogNavigation.js");
+  for(const mode of ["same","timeout","new","hidden","same_inn"]){
+    let url=detail;
+    const actions=[];
+    const p={url:()=>url,waitForURL:async()=>{},evaluate:async()=>mode==="new"?37:33,
+      evaluateHandle:async(fn,proof)=>{
+        if(fn===findSabyDetailClose)return {asElement:()=>null,dispose:async()=>{}};
+        assert.equal(fn,findSabyCompaniesLink);
+        assert.deepEqual(proof,{detail,listing:list,stamp:33});
+        return {asElement:()=>mode==="hidden"?null:{click:async()=>{
+          actions.push("companies");url=list;if(mode==="timeout")throw Error("late");
+        }},dispose:async()=>{}};
+      },goBack:async()=>actions.push("back"),goto:async()=>{actions.push("reload");url=list;}};
+    for(let i=0;i<3;i++)noteSabyCatalogColdFallback(p);
+    assert(rememberSabyCatalogOrigin(p,list,detail,{stamp:33,inn}));
+    const result=await openSabyCatalog(p,{reuse:true,inn:mode==="same_inn"?inn:next});
+    assert.deepEqual(actions,mode==="timeout"?["companies","reload"]:["hidden","same_inn"].includes(mode)?["reload"]:["companies"]);
+    assert.equal(result.historyHit,mode==="same");
+  }
+});
+
+test("Companies link requires exact visible native navigation with no covered, duplicated or foreign button",async t=>{
+  const {findSabyCompaniesLink}=await import("../src/sabyCatalogReturn.js");
+  let overlay=false,shadow=false,mounted=false,duplicate=false;
+  const item=()=>({isConnected:true,getBoundingClientRect:()=>({x:1,y:1,width:88,height:24})});
+  const title={...item(),innerText:"Компании"};
+  const a={...item(),querySelectorAll:()=>[title],closest:()=>null,href:list,getAttribute:()=>"/page/company-list-prof",
+    matches:()=>true,hasAttribute:()=>false,contains:el=>el===title};
+  const doc={elementFromPoint:()=>shadow?null:title,querySelectorAll:s=>
+    s.startsWith('a[')?duplicate?[a,a]:[a]:s.includes("contractorCard-dialog")?[item()]:
+    s.includes("contractorMain-list")?mounted?[item()]:[]:overlay?[item()]:[]};
+  for(const [k,v] of Object.entries({document:doc,location:{href:detail},
+    getComputedStyle:()=>({visibility:"visible",opacity:"1",display:"block",pointerEvents:"auto"})})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,k);
+    Object.defineProperty(globalThis,k,{configurable:true,value:v});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,k,old);else delete globalThis[k];});
+  }
+  const link=()=>findSabyCompaniesLink({detail,listing:list,stamp:performance.timeOrigin});
+  assert.equal(link(),a);
+  overlay=true;assert.equal(link(),null);overlay=false;
+  shadow=true;assert.equal(link(),null);shadow=false;
+  mounted=true;assert.equal(link(),null);mounted=false;
+  duplicate=true;assert.equal(link(),null);duplicate=false;
+  a.href=list+"?region=wrong";assert.equal(link(),null);a.href=list;
+  title.innerText="Наши партнеры";assert.equal(link(),null);
+});
+
+test("early finance movement preserves the original scroll and employee proof, with a full fallback on failure",async()=>{
+  for(const mode of ["success","changed","ambiguous","later"]){
+    let moved=false,restore=0,read=0,changed=false;
+    const initial={dialogRoots:1,profileScrollNodes:1,financeItemMounted:true,financeNodes:0,
+      financeHeadings:0,reportFound:false,employeeTexts:["8"],years:[],revenueRows:[]};
+    const p={evaluate:async()=>{
+      if(!moved)return restore?complete():initial;
+      if(mode==="changed")changed=true;
+      return {...complete(),employeeTexts:mode==="ambiguous"?["9","8"]:[],
+        ...(mode==="later"&&++read===1?{revenueRows:[]}:{} )};
+    },locator:()=>({count:async()=>1,evaluate:async(fn,top)=>{
+      if(top===undefined){moved=true;return 5;}
+      assert.equal(top,5);restore++;moved=false;return true;
+    }}),waitForTimeout:async()=>{}};
+    const run=readSabyFinancials(p,{afterWorkbook:true,sameCard:()=>!changed});
+    if(mode==="changed"){await assert.rejects(run,/CARD_CHANGED/);continue;}
+    const r=await run;
+    assert.equal(restore,1);assert.equal(r.revenue_rub,460300000);assert.equal(r.employees,8);
+  }
+});
+
+test("Chromium: sidebar Companies remounts the absent list with one native click and no document reload",
+ {skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1",timeout:30000},async t=>{
+  const {chromium}=await import("playwright");
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({serviceWorkers:"block"});
+  let loads=0;
+  await page.route("**/*",route=>{
+    if(route.request().url()!==list)return route.abort();
+    loads++;
+    return route.fulfill({contentType:"text/html; charset=utf-8",body:`
+      <a href="/page/company-list-prof" data-name="company-list-prof" data-qa="Компании"
+        class="NavigationPanels-Accordion__item NavigationPanels-Accordion__item_level-1 NavigationPanels-Accordion__prevent-default">
+        <span data-qa="NavigationPanels-Accordion__title">Компании</span></a>
+      <div id="card" data-qa="contractorCard-dialog-Stack">Карточка</div>
+      <script>
+        history.replaceState({},"",${JSON.stringify(detail)});
+        window.clicks=0;
+        document.querySelector("a").onclick=e=>{
+          e.preventDefault();
+          window.clicks++;
+          document.querySelector("#card").outerHTML='<div data-qa="contractorMain-listBrowser__list">Компании</div>';
+          history.pushState({},"",${JSON.stringify(list)});
+        };
+      </script>`});
+  });
+  await page.goto(list);
+  const stamp=await page.evaluate(()=>performance.timeOrigin);
+  assert(rememberSabyCatalogOrigin(page,list,detail,{stamp,inn}));
+  const r=await openSabyCatalog(page,{reuse:true,inn:next});
+  assert.equal(r.companiesLink,true);assert.equal(r.historyHit,true);
+  assert.equal(page.url(),list);assert.equal(loads,1);
+  assert.deepEqual(await page.evaluate(()=>[window.clicks,performance.timeOrigin]),[1,stamp]);
+});

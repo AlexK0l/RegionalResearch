@@ -204,8 +204,18 @@ async function state(p){
         const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
         const statusTitle=t=>isStatus(t)||t===label||
           (/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label);
-        const status=statusField||!named.length&&!!w&&titles.some(isStatus);
-        if(blocks.length===1)Object.assign(shape,{all_label:all,enabled,frequent,cloud,removable,
+        // An applied Status is also rendered as a cloud with no name
+        // attribute. Its own caption must explicitly say "any status".
+        // A bare "Все", an activity, or a hint outside this chip cannot
+        // establish the status. Keep this cloud in the filter digest.
+        const explicitAny=/^(?:в любом статусе|любой статус)$/iu.test(label);
+        const statusCloud=cloud&&!named.length&&!!w&&explicitAny&&captions.length===1&&
+          clean(captions[0].innerText)===label;
+        const status=statusField||!named.length&&!!w&&titles.some(isStatus)||statusCloud;
+        if(blocks.length===1)Object.assign(shape,{all_label:all,enabled,frequent,cloud,removable,explicit_any:explicitAny,
+          caption_count:captions.length,status_cloud:statusCloud,
+          active_label:/^(?:действующие|только действующие|действующие компании)$/iu.test(label),
+          all_partners_label:/^все контрагенты$/iu.test(label),
           wrapper_count:wrappers.length,named_count:named.length,status_field:statusField,
           title_count:titles.length,same_title:titles.length===1&&titles[0]===label,
           other_title:titles.some(t=>!statusTitle(t)),region_field:named.length===1&&/^region$/iu.test(named[0].getAttribute("name"))});

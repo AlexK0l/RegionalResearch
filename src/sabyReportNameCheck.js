@@ -114,6 +114,18 @@ function readBlock(snapshot,inn,kpp,observe,submittedPair=false){
   return {ogrn:fields.ОГРН||null,full:fields.full||null,short:fields.short||null};
 }
 
+// Isolate the header predicate on ONE captured card. This is diagnostic
+// only: return no identifiers, title, alias, or proof usable for a Save.
+export function compareSabyOwnerColumn(snapshot,inn,kpp){
+  const reason=x=>{
+    let failure="unknown";
+    return readBlock(x,inn,kpp,r=>{failure=r;})?"scoped_block":failure;
+  };
+  const before=reason({...snapshot,ownersInnColumn:false});
+  const after=snapshot.ownersInnColumn===true?reason(snapshot):before;
+  return {before,after,header_explains_ambiguity:before==="ambiguous_about_labels"&&after==="scoped_block"};
+}
+
 function conflict(row,inn,kpp,ogrn){
   const e=row.__evidence||{};
   return e.legal_identity_conflicts?.length||mergedNumberedLegalNameConflict(row)||

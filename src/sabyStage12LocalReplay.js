@@ -49,12 +49,12 @@ export function remainingSabyLocalReceiptSections(row,sections){
 // parser or new proof. The caller must apply it via the regional phone
 // claim policy and checkpoint it. No attempted key or section budget is
 // touched. The original observation timestamp remains the source time.
-export function planSabyLocalReceiptImport({row,transport,ticket,observation,phoneOwners}={}){
+export function planSabyLocalReceiptImport({row,transport,ticket,observation,phoneOwners,importedAt}={}){
   const disposition=sabyLocalReceiptDisposition(row,ticket);
   if(disposition!=="local_import")return {disposition};
   const old=row.__evidence?.saby;
   const owner={...ticket.owner,verified:true};
-  const plan=buildSabyWorkbookFirstRecord({row,owner,ticket,observation,phoneOwners,
+  const plan=buildSabyWorkbookFirstRecord({row,owner,ticket,observation,phoneOwners,importedAt,
     sections:{contacts:true,financials:true,trucks:transport===true}});
   // An older parsed file can add missing facts, but it must not replace
   // independently newer finance or card timestamps. Visible stage10

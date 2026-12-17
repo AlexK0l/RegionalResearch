@@ -302,3 +302,15 @@ test("a named region can hydrate late, but cannot contradict the panel or reveal
     assert.deepEqual(calls,["close"]);
   }
 });
+
+test("only the applied cloud's own explicit any-status caption can stand in for a missing field name",async()=>{
+  const chip={text:"В любом статусе",cloud:true,frequent:true};
+  const {p,calls}=fixture([chip]);
+  assert.deepEqual(await captureCatalogBaseline(p),{region:"",statusChip:chip.text,chips:[chip.text]});
+  assert.deepEqual(calls,["close"]);
+  for(const delta of [{text:"Все"},{text:"Действующие"},{name:"Region"},{name:"Activity"},{wrappers:2},
+    {title:"Мой фильтр"},{frequent:false},{cloud:false}]){
+    const s=await readCatalogState(fixture([{...chip,...delta}]).p);
+    assert.equal(s.statusChip,undefined,JSON.stringify(delta));
+  }
+});

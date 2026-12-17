@@ -347,3 +347,67 @@ test("live probe limits timings to appended rows, checks original bytes and neve
   encode(dir+"/events.jsonl","X"+content);
   assert.throws(()=>runAudit(dataRoot),/PROBE_PREFIX/);
 });
+
+async function postflightFixture(t){
+  const fix=await fixture(t);
+  const {sweep,options:{dataRoot,readProfile}}=fix;
+  const {inspectOrders}=await import("../scripts/saby-ryazan-cold.mjs");
+  const {cp}=read(dataRoot+"/saby-cold/ryazan-20261217/progress.json");
+  const s=cp.saby_pass_state,plan=s.planned_inns;
+  const l=read(sweep+"/ledger.json");
+  l.items=l.items.filter(t=>t.state!=="uncertain");
+  encode(sweep+"/ledger.json",l);
+  const orders=inspectOrders({SABY_STAGE12_EXPORT_STATE_DIR:dataRoot+"/saby-native-exports",SABY_LOGIN:"fixture"},s,plan);
+  return {...fix,input:{dataRoot,sweep,cp,plan,trace:{cases:[]},orders,readProfile,guard:async()=>{}}};
+}
+test("a finished sweep can recover only corroborated originals into a separate idempotent result",async t=>{
+  const {reviewedResult}=await import("../scripts/saby-cold-reviewed-result.mjs");
+  const {input,sweep}=await postflightFixture(t);
+  const original=digest(input.cp),before=readFileSync(sweep+"/ledger.json");
+  const out=await reviewedResult(input);
+  assert.equal(out.imported.length,6,JSON.stringify(out));
+  assert.equal(out.delta.employees,6);
+  assert.equal(out.new_orders,0);
+  assert.equal(out.new_downloads,0);
+  assert.equal(read(out.folder+"/result.json").final_result.direct_buyers[12]["Численность"],12);
+  assert.deepEqual(readFileSync(sweep+"/ledger.json"),before);
+  assert.equal(digest(input.cp),original);
+  const second=await reviewedResult({...input,readProfile:()=>assert.fail("no second lookup")});
+  assert.equal(second.folder,out.folder);assert.equal(second.profiles,0);
+});
+test("conflicting profile, changed receipt and busy guards cannot create a reviewed result",async t=>{
+  const {reviewedResult}=await import("../scripts/saby-cold-reviewed-result.mjs");
+  const {input,files}=await postflightFixture(t);
+  await assert.rejects(reviewedResult({...input,guard:async()=>{throw Error("busy");}}),/busy/);
+  const no=await reviewedResult({...input,readProfile:async(...a)=>({...await input.readProfile(...a),official_kpp:"777701002"})});
+  assert.deepEqual(no.verified,[]);assert.equal(no.folder,undefined);
+  encode(files[13],{...read(files[13]),file_sha256:hash("another file")});
+  await assert.rejects(reviewedResult(input),/FILE_BINDING/);
+});
+
+import {postflightSafe,sampleNames} from "../scripts/saby-cold-postflight.mjs";
+test("postflight refuses an active pass, an interrupted pass or a receipt whose state is not final",()=>{
+  const ready={cp:{phase:"completed",saby_stats:{fullSweepCompleted:true}},
+    report:{finished:true,revision:"c704c1c01a23f52fd7e87a4fc3fe56a6a1d404f1",prior_unchanged:true},
+    trace:{unreadable:0,ui:{started:132,returned:132,repeated:0,unattributed:0}},
+    orders:{tickets:132,acknowledged:132,parsed:129,rejected:3,pending:0,duplicate_inns:0,missing_name_files:0},
+    catalog:{pending:false,restore_pending:false},ledger:{tickets:132,acknowledged:132,duplicate_owners:0,duplicate_receipts:0,changed_during_read:false}};
+  assert.equal(postflightSafe(ready),true);
+  for(const [section,changes] of [["cp",{phase:"saby"}],["cp",{saby_stats:{fullSweepCompleted:true,xlsxBlocked:true}}],
+    ["report",{finished:false}],["report",{revision:"new"}],["report",{prior_unchanged:false}],
+    ["trace",{unreadable:1}],["trace",{ui:{...ready.trace.ui,returned:131}}],["trace",{ui:{...ready.trace.ui,repeated:1}}],
+    ["catalog",{restore_pending:true}],["catalog",{pending:true}],["orders",{pending:1}],["orders",{acknowledged:131}],
+    ["orders",{rejected:2}],["orders",{missing_name_files:1}],["ledger",{changed_during_read:true}],
+    ["ledger",{tickets:133}],["ledger",{duplicate_owners:1}],["ledger",{duplicate_receipts:1}],["ledger",{acknowledged:131}]])
+    assert.equal(postflightSafe({...ready,[section]:{...ready[section],...changes}}),false,section+JSON.stringify(changes));
+});
+test("postflight only revisits distinct eligible name failures within the current plan; never probes an Excel rejection",()=>{
+  const r={kind:"review",pass:"full",reason:"card_legal_name_unverified",detail:"ambiguous_about_labels",
+    row:114,owner:{kpp_present:true,ip:false,ceased:false,head_tab:false,branch:false}};
+  const cases=[r,r,{...r,row:132,kind:"xlsx"},{...r,row:118,detail:"other",card:r.detail},
+    ...["ip","branch","ceased","head_tab"].map((k,i)=>({...r,row:10+i,owner:{...r.owner,[k]:true}})),
+    {...r,row:0},{...r,row:414},{...r,row:1,pass:"retry"},{...r,row:12,owner:{}},{...r,row:13,detail:"other"},
+    {...r,row:125},{...r,row:321},{...r,row:400}];
+  assert.deepEqual(sampleNames(cases),[114,118,125,321]);
+  assert.deepEqual(sampleNames(cases,[{row:114},{row:118}]),[125,321,400]);
+});

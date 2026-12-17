@@ -189,7 +189,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(!mounted||mounted.panelOpen){
      const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn,onReturn:emit});
      navigation={history_attempted:!!n.historyAttempted,history_hit:!!n.historyHit,
-       closed_detail:n.closedDetail===true,
+       closed_detail:n.closedDetail===true,companies_link:n.companiesLink===true,entry_hit:n.entryHit===true,
        navigation_ms:Math.round(performance.now()-navStart)};
      if(!n.historyHit){
        if(settings.reviewNav)coldStart=performance.now();

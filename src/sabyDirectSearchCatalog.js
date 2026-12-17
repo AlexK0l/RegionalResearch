@@ -47,7 +47,9 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
    const statusField=fields.length>=1&&fields.length<=2&&fields.every(n=>/^status$/iu.test(n.getAttribute("name")))&&
      (fields.length===1||fields[0].contains?.(fields[1])===true);
-   const anyStatus=wrappers.length<=1&&(statusField||!fields.length&&w&&titles.some(isStatus))&&
+   const statusCloud=cloud&&!fields.length&&!!w&&/^(?:в любом статусе|любой статус)$/iu.test(label)&&
+     captions.length===1&&clean(captions[0].innerText)===label;
+   const anyStatus=wrappers.length<=1&&(statusField||!fields.length&&w&&titles.some(isStatus)||statusCloud)&&
      titles.every(t=>t===label||isStatus(t)||(/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label))&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
    if(standard||anyStatus)defaults.push(label);
    else restrictions.push({field:named.slice(0,40),label:label.slice(0,80)});

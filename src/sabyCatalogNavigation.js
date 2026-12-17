@@ -1,4 +1,4 @@
-import {returnToSabyList} from "./sabyCatalogReturn.js";
+import {returnToSabyList,returnViaCompanies} from "./sabyCatalogReturn.js";
 // Reuse only browser-observed catalog/detail history, not guessed routes
 // or a second persistent tab. Navigation hints NEVER establish ownership.
 import {sabyCardRoute} from "./sabyCard.js";
@@ -186,6 +186,19 @@ export async function openSabyCatalog(page,{
       // No speculative second Back, and no search in an unknown scope.
       await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
       return {historyAttempted:false,historyHit:false,closedDetail:false};
+    }
+  }
+  // A directly mounted contractor can have no underlying list or
+  // traversable list entry. The left navigation is a separate way back
+  // and is independent of the three-miss Back budget.
+  if(reuse===true&&continuity&&validInn(inn)&&validInn(prior.previousInn)&&inn!==prior.previousInn){
+    const native=await returnViaCompanies(page,{...prior,detail:currentDetail},timeoutMs);
+    onReturn({stage:"catalog_companies",status:native});
+    if(native==="mounted")return {historyAttempted:false,historyHit:true,companiesLink:true};
+    if(native==="miss"||native==="new_document"){
+      // A click was issued. Never traverse another entry after it.
+      if(native==="miss")await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
+      return {historyAttempted:false,historyHit:false,companiesLink:true};
     }
   }
   if(permitted&&continuity&&validInn(inn)&&validInn(prior.previousInn)&&inn!==prior.previousInn){

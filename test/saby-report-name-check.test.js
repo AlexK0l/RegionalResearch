@@ -546,3 +546,20 @@ test("Chromium: only the Owners column header can explain the separate non-value
     assert.equal((await checkSabyReportNames(x)).ok,tree===html);
   }
 });
+
+test("the column comparison isolates one cause on the same captured card without returning owner data",async()=>{
+  const {compareSabyOwnerColumn}=await import("../src/sabyReportNameCheck.js");
+  const x=menuAbout("События\nО компании").scope;
+  x.ownersInnColumn=true;
+  x.text+="\nВладельцы\nИстория изменений\nИНН\nСумма, ₽\n%";
+  const captured=JSON.stringify(x);
+  assert.deepEqual(compareSabyOwnerColumn(x,inn,kpp),{before:"ambiguous_about_labels",
+    after:"scoped_block",header_explains_ambiguity:true});
+  assert.equal(JSON.stringify(x),captured);
+  for(const sample of [{...x,ownersInnColumn:false},{...x,text:x.text+"\nИНН 7700000000"},
+    {...x,text:x.text+"\nКПП 773301001"}]){
+    const a=compareSabyOwnerColumn(sample,inn,kpp);
+    assert.equal(a.header_explains_ambiguity,false);
+    assert.equal(a.after,"ambiguous_about_labels");
+  }
+});
