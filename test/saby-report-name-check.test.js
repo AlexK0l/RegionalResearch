@@ -373,3 +373,54 @@ test("visible About rows share an owner, Persons closure and export checkbox are
   await page.setContent(html(owner));
   assert.equal(privateSabyOwnerPair(await read(),inn).kpp,"");
 });
+
+function menuAbout(prefix,options={}){
+  const x=compactFixture(options);
+  x.scope.text=[title,"Реквизиты",prefix,"ИНН",inn,"КПП",kpp,"Регистрация"].join("\n");
+  x.row.Организация=opaque;
+  return x;
+}
+test("a menu heading before a separate DOM About pair cannot hide the exact public Saby pair",async()=>{
+  const {privateSabyOwnerPair}=await import("../src/sabyPublicIdentityFallback.js");
+  const {projectSabyAtomicOwner}=await import("../src/sabyExportAtomicSnapshot.js");
+  for(const [prefix,basis] of [["События\nО компании","audited_private_label_block"],
+    ["История изменений","strict_private_block"]]){
+    const x=menuAbout(prefix);
+    assert.equal(privateSabyOwnerPair(x.scope,inn).basis,basis);
+    const r=await checkSabyReportNames(x);
+    assert.equal(r.reason,"saby_public_pair");
+    assert.deepEqual(x.calls,["read","profile","closed","read","read"]);
+    const o=projectSabyAtomicOwner({...x.scope,kind:"registered_alias"},
+      {inn,name:opaque,route,identity:r.identity});
+    assert.equal(o.kpp,kpp);
+    assert.equal(o.registered_alias.full_name,opaque);
+  }
+});
+test("no cross-panel label recovery, missing DOM proof, history, competing KPP or changed owner",async()=>{
+  for(const change of [
+    x=>delete x.scope.about,x=>x.scope.about.kpp="773301001",x=>x.scope.about.inn="1234567890",
+    x=>x.scope.text+="\nКПП\n"+kpp,x=>x.scope.text+="\nИНН 7701234567",
+    x=>x.scope.text+="\nПолное название\n"+opaque,
+    x=>x.scope.text+="\nОГРН неизвестен",x=>x.scope.text+="\nРеквизиты",
+    x=>x.page.waitForTimeout=async()=>{delete x.scope.about;},
+    x=>x.page.waitForTimeout=async()=>{x.scope.title="Изменилось, ООО";},
+    x=>x.page.waitForTimeout=async()=>{x.page.url=()=>route+"#moved";}
+  ]){
+    const x=menuAbout("События\nО компании");change(x);
+    assert.equal((await checkSabyReportNames(x)).ok,false,String(change));
+  }
+  for(const opts of [{legal:"ООО Другое"},{short:"ООО Маршрут"},{status:403},{url:"https://saby.ru/"}]){
+    const x=menuAbout("История изменений",opts);
+    assert.equal((await checkSabyReportNames(x)).ok,false);
+  }
+});
+test("menu About rechecks exact workbook bytes once with no second order, rejects conflicting OGRN",async()=>{
+  const x=menuAbout("События\nО компании");
+  x.row.Организация=short;
+  const before=structuredClone(x.ticket),out=await parseSabyReportOnce(x);
+  assert.equal(out.registered_name_check.basis,"saby_public_pair");
+  assert.equal(out.file_sha256,hash(x.bytes));assert.deepEqual(before,x.ticket);
+  assert.deepEqual(x.calls,["read","profile","closed","read","read"]);
+  const y=menuAbout("История изменений",{ogrn:"1027739058258"});y.row.Организация=short;
+  await assert.rejects(parseSabyReportOnce(y),/MISMATCH_FULL_SHORT_NAME/);
+});

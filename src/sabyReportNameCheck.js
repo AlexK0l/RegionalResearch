@@ -61,7 +61,27 @@ function readBlock(snapshot,inn,kpp,observe){
     if(fields)return miss("multiple_requisite_blocks");
     fields=block;
   }
-  if(!fields)return miss("no_requisite_block");
+  if(!fields){
+    // A navigation item called "Реквизиты" can precede the About widget.
+    // The pair reader can then report a textual pair even though there
+    // is no labelled registration block. Never read names across that
+    // boundary. Use only a DOM-bound pair from the same owner widget,
+    // the same public Saby verification and two fresh private rechecks.
+    if(!snapshot.about)return miss("no_requisite_block",pair.reason);
+    if(snapshot.about.inn!==inn||snapshot.about.kpp!==kpp)return miss("about_pair_mismatch");
+    if(starts.length!==1)return miss("ambiguous_requisite_headings");
+    if(/ОГРН|(?:полное|краткое|сокращ[её]нное|юридическое)\s+(?:название|наименование)|наименование\s+организации/iu.test(text)||
+       lines.some(x=>/^(?:Название|Наименование)(?=$|[\s:：])/iu.test(x)))
+      return miss("unbound_registration_fields");
+    const single=(key,expected)=>{
+      const labels=lines.flatMap((line,i)=>new RegExp("^"+key+"(?![А-ЯЁа-яё])","iu").test(line)?[i]:[]);
+      if(labels.length!==1)return false;
+      const i=labels[0],value=lines[i].slice(key.length).replace(/^\s*[:：]?\s*/u,"");
+      return (value||lines[i+1])===expected;
+    };
+    if(!single("ИНН",inn)||!single("КПП",kpp))return miss("ambiguous_about_labels");
+    return {ogrn:null,full:null,short:null,compact:true,menu_pair:pair.basis};
+  }
   if(fields.ИНН!==inn||fields.КПП!==kpp)return miss("private_pair_mismatch");
   if(/ОГРН/iu.test(text)&&((text.match(/ОГРН/giu)||[]).length!==1||
     !/^[1-5]\d{12}$/.test(fields.ОГРН)||normalizedOgrn(fields.ОГРН)!==fields.ОГРН||
@@ -110,7 +130,7 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
     const candidate=typeof lookupRegistration==="function"?await lookupRegistration({inn}):null;
     const catalog=eligibleRegistrationHint({row:shortInput?{...row,"Организация":title}:row,
       inn,kpp,title,candidate});
-    if(trace.hasSubscribers)trace.publish({event:"name_sources",part,inn,compact:!!block.compact,
+    if(trace.hasSubscribers)trace.publish({event:"name_sources",part,inn,compact:!!block.compact,menu_pair:!!block.menu_pair,
       full_label:!!block.full,short_label:!!block.short,private_ogrn:!!block.ogrn,
       catalog_found:!!candidate,catalog_eligible:!!catalog});
     if(candidate&&!catalog)return reject("saby_catalog_conflict");

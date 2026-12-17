@@ -176,11 +176,27 @@ async function state(p){
       if([...document.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"]')].some(visible))return null;
       const scope=list[0].closest(".controls-Scroll-Container")||list[0].parentElement;
       const busy=!scope||[...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(visible);
-      const chips=[...document.querySelectorAll(selectors.chips)].filter(visible).map(e=>String(e.innerText||"").replace(/\s+/gu," ").trim());
+      const blocks=[...document.querySelectorAll(selectors.chips)].filter(visible);
+      const chips=[];
+      let neutral=0;
+      for(const block of blocks){
+        const label=String(block.innerText||"").replace(/\s+/gu," ").trim();
+        const wrappers=[...block.querySelectorAll(".controls-FilterView__text-wrapper")].filter(visible);
+        const w=wrappers.length===1?wrappers[0]:null;
+        // The default "Все" caption is rendered as a block too. Only
+        // discard the neutral, anonymous, enabled toolbar presentation.
+        // Titled, named, removable and cloud filters remain restrictions.
+        if(w&&/^(?:Все|Всё)$/iu.test(label)&&w.classList.contains("controls-FilterView__text_state_enabled")&&
+           !w.getAttribute("name")&&!w.getAttribute("title")&&!block.getAttribute("title")&&
+           !w.classList.contains("controls-FilterView__text_state_cloud")&&!block.closest(".controls-FilterView__cloud")&&
+           !block.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]'))neutral++;
+        else chips.push(label);
+      }
+      if(neutral>1)return null;
       const search=[...document.querySelectorAll(".contractor-Main-SearchString__Input input")].filter(visible);
       const counter=[...document.querySelectorAll(selectors.operations+" "+selectors.counter)].filter(visible);
       const counterText=counter.length===1?String(counter[0].innerText||"").replace(/\s+/gu," ").trim():"";
-      return {chips,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
+      return {chips,neutral,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
         searchEmpty:search.length===0||search.length===1&&String(search[0].value||"").trim()==="",
         documentStamp:performance.timeOrigin};
     },{selectors:S});
@@ -189,10 +205,10 @@ async function state(p){
   const {body,...rest}=snapshot;
   return {...rest,...parseCatalogCounts(body)};
 }
-async function stable(p,accept,timeout=15000){
+async function stable(p,accept,timeout=15000,observe=null){
   return poll(async()=>{
-    const a=await state(p);if(!a?.settled||!a.searchEmpty||!accept(a))return null;
-    await sleep(900);const b=await state(p);
+    const a=await state(p);observe?.(a);if(!a?.settled||!a.searchEmpty||!accept(a))return null;
+    await sleep(900);const b=await state(p);observe?.(b);
     return b?.settled&&b.searchEmpty&&accept(b)&&JSON.stringify(a)===JSON.stringify(b)?b:null;
   },timeout);
 }
@@ -522,15 +538,25 @@ async function configureRegionPanel(p,initial,labels){
 // An unrelated saved search is left alone, rather than overwritten.
 export async function captureCatalogBaseline(p,{emit=null}={}){
   requireRoute(p);
-  const s=await action("BASELINE_LIST",()=>stable(p,x=>ready(x)&&x.chips.length<=1&&!(x.selectedCount>0)));
+  let last;
+  const s=await action("BASELINE_LIST",()=>stable(p,x=>ready(x)&&x.chips.length<=1&&!(x.selectedCount>0),15000,x=>{last=x;}));
   await inspectCatalogSurfaces(p,"baseline_list",emit);
-  need(s,"BASELINE_UNSUPPORTED");
+  const x=s||last;
+  emit?.({stage:"baseline_state",settled:!!x?.settled,search_empty:x?.searchEmpty,
+    filter_count:x?.chips?.length,neutral_count:x?.neutral,selected:x?.selectedCount,matched:x?.matchedCount});
+  need(s,!last?"BASELINE_MISSING":!last.settled?"BASELINE_BUSY":!last.searchEmpty?"BASELINE_SEARCH_ACTIVE":
+    !ready(last)?"BASELINE_COUNT_UNKNOWN":last.selectedCount>0?"BASELINE_MARKED":
+    last.chips.length>1?"BASELINE_MULTIPLE_FILTERS":"BASELINE_UNSTABLE");
   const f=await action("BASELINE_PANEL",()=>openPanel(p));
-  await inspectCatalogSurfaces(p,"baseline_panel",emit);
-  const region=await action("BASELINE_REGION",()=>selectedLabel(f.region)),category=await action("BASELINE_CATEGORY",()=>selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup")));
-  const valid=category===""&&region!==null&&(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0);
-  await action("BASELINE_CLOSE",()=>closePanel(f));
-  need(valid,"BASELINE_UNSUPPORTED");
+  let region,category;
+  try{
+    await inspectCatalogSurfaces(p,"baseline_panel",emit);
+    region=await action("BASELINE_REGION",()=>selectedLabel(f.region));
+    category=await action("BASELINE_CATEGORY",()=>selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup")));
+  }finally{await action("BASELINE_CLOSE",()=>closePanel(f));}
+  need(category==="","BASELINE_CATEGORY_ACTIVE");
+  need(region!==null,"BASELINE_REGION_AMBIGUOUS");
+  need(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0,"BASELINE_FILTER_MISMATCH");
   return {chips:s.chips,region};
 }
 export async function restoreCatalogBaseline(p,baseline){
