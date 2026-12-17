@@ -170,14 +170,15 @@ export async function resolveSabyExportToolbar({page,card,timeout=4000,onDiagnos
   const exact=visible(page.locator(SABY_EXPORT_UI.additionalToolbar));
   const exactButtons=visible(exact.locator(SABY_EXPORT_UI.additionalButton));
   const scoped=visible(card.locator(SABY_EXPORT_UI.additional));
-  const diagnose=async()=>({
-    page_wrappers:await wrappers.count(),
-    toolbar_wrappers:await exact.count(),
-    toolbar_buttons:await exactButtons.count(),
-    scoped_wrappers:await scoped.count(),
-    scoped_buttons:await visible(scoped.locator(SABY_EXPORT_UI.additionalButton)).count(),
-    cards:await card.count()
-  });
+  // Read only. Keep both snapshots and every cardinality check, without
+  // serializing six independent Playwright round trips per snapshot.
+  const diagnose=async()=>{
+    const [page_wrappers,toolbar_wrappers,toolbar_buttons,scoped_wrappers,scoped_buttons,cards]=await Promise.all([
+      wrappers.count(),exact.count(),exactButtons.count(),scoped.count(),
+      visible(scoped.locator(SABY_EXPORT_UI.additionalButton)).count(),card.count()
+    ]);
+    return {page_wrappers,toolbar_wrappers,toolbar_buttons,scoped_wrappers,scoped_buttons,cards};
+  };
   const until=Date.now()+timeout;
   let d=await diagnose();
   // Allow the toolbar to hydrate, but never choose a first candidate
@@ -228,8 +229,11 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   need(route,"TOOLBAR_ROUTE");
   const sameRoute=()=>need(canonicalSabyExportDetailRoute(page.url())===route,"TOOLBAR_ROUTE_CHANGED");
   sameRoute();
-  need(await visible(page.locator(SABY_EXPORT_UI.dialog)).count()===0,"DIALOG_ALREADY_OPEN");
-  need(await visible(page.locator(SABY_EXPORT_UI.menu)).count()===0,"MENU_ALREADY_OPEN");
+  const [dialogCount,menuCount]=await Promise.all([
+    visible(page.locator(SABY_EXPORT_UI.dialog)).count(),visible(page.locator(SABY_EXPORT_UI.menu)).count()
+  ]);
+  need(dialogCount===0,"DIALOG_ALREADY_OPEN");
+  need(menuCount===0,"MENU_ALREADY_OPEN");
   const toolbar=await resolveSabyExportToolbar({page,card,timeout,onDiagnostic});
   await owner("before_additional_click");
   sameRoute();
@@ -240,24 +244,47 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   sameRoute();
   const menu=await unique(page.locator(SABY_EXPORT_UI.menu),"MENU",timeout);
   onDiagnostic({stage:"ui_menu_open"});
-  const items=()=>visible(menu.locator(SABY_EXPORT_UI.menuItem).filter({hasText:/^\s*Сохранить в файл\s*$/u}));
-  const expanders=()=>visible(menu.locator(SABY_EXPORT_UI.expand));
-  // Popup mounts asynchronously. Await an actual visible export item
-  // OR the observed expansion control before deciding which to click.
-  const until=Date.now()+timeout;
-  while(await items().count()===0&&await expanders().count()===0&&Date.now()<until)await sleep(100);
-  const itemCount=await items().count(),expandCount=await expanders().count();
+  const items=visible(menu.locator(SABY_EXPORT_UI.menuItem).filter({hasText:/^\s*Сохранить в файл\s*$/u}));
+  const expanders=visible(menu.locator(SABY_EXPORT_UI.expand));
+  const controls=()=>Promise.all([items.count(),expanders.count()]);
+  let [itemCount,expandCount]=await controls();
+  if(!itemCount&&!expandCount){
+    // One browser-side readiness check. The first match is only a wake-up
+    // signal, never a click target.
+    if(typeof items.or==="function"){
+      await items.or(expanders).first().waitFor({state:"visible",timeout});
+      [itemCount,expandCount]=await controls();
+    }else{
+      const until=Date.now()+timeout;
+      while(!itemCount&&!expandCount&&Date.now()<until){
+        await sleep(100);[itemCount,expandCount]=await controls();
+      }
+    }
+  }
   onDiagnostic({stage:"ui_menu_controls",export_items:itemCount,expanders:expandCount});
-  if(itemCount===0){
-    const expand=await unique(expanders(),"EXPAND",timeout);
+  need(itemCount<=1,"MENU_ITEM_AMBIGUOUS");
+  if(!itemCount){
+    need(expandCount===1,"EXPAND_AMBIGUOUS");
     await owner("before_expand_click");
     sameRoute();
-    onDiagnostic({stage:"ui_click_expand"});
-    await expand.click({timeout});
+    // The full menu can arrive during owner validation. Do not toggle it
+    // closed or hit another expander when the item is already there.
+    [itemCount,expandCount]=await controls();
+    need(itemCount<=1,"MENU_ITEM_AMBIGUOUS");
+    if(!itemCount){
+      need(expandCount===1&&await menu.count()===1,"EXPAND_AMBIGUOUS");
+      sameRoute();
+      onDiagnostic({stage:"ui_click_expand"});
+      await expanders.click({timeout});
+    }
   }
-  const item=await unique(items(),"MENU_ITEM",timeout);
-  const caption=await unique(item.locator(SABY_EXPORT_UI.menuCaption),"MENU_CAPTION",timeout);
+  const captions=visible(items.locator(SABY_EXPORT_UI.menuCaption));
+  const [item,caption]=await Promise.all([
+    unique(items,"MENU_ITEM",timeout),unique(captions,"MENU_CAPTION",timeout)
+  ]);
   await owner("before_menu_item_click");
+  const counts=await Promise.all([menu.count(),item.count(),caption.count()]);
+  need(counts.every(n=>n===1),"MENU_CHANGED");
   sameRoute();
   onDiagnostic({stage:"ui_click_export_item"});
   await caption.click({timeout});

@@ -2,6 +2,8 @@
 // company card. No additional searches, tabs, external APIs or OpenAI.
 // The page DOM is inspected only after openCompany() verified legal identity.
 // This intentionally ignores financial widgets of related legal entities.
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 const YEAR_MIN=1995;
 const MAX_REVENUE_RUB=1e15;
 const EMPLOYEES_LIMIT=10000000;
@@ -141,7 +143,51 @@ let financeMissingDiagnostics=0;
 //
 // This is a bounded attempt, not a claim that every firm has revenue. We
 // never use the banner alone to invent a fiscal year or amount.
-async function revealLazySabyFinance(page,inspect,sameCard){
+// A wake-up signal only. Never copy a value out of the wait predicate.
+// Limit this shortcut to a unique annual table on the reverified card.
+function annualGridMounted(){
+  const cards=document.querySelectorAll('[data-qa="contractorCard-dialog-Stack"]');
+  if(cards.length!==1)return false;
+  const widget=cards[0].querySelectorAll('[data-qa="analytics-finanalysis"]');
+  if(widget.length!==1||!widget[0].getClientRects().length)return false;
+  const section=".analytics-FinAnalysis__margin";
+  const report=widget[0].closest(section)||widget[0].querySelector(section)||
+    widget[0].parentElement?.querySelector(section)||widget[0];
+  return !!report.querySelector(".analytics-FinAnalysis__stickerHeader_right")&&
+    !!report.querySelector('[data-qa="row"]');
+}
+export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,now=()=>performance.now()}){
+  const deadline=now()+ms;
+  let handle;
+  try{
+    if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+    handle=await page.waitForFunction(annualGridMounted,undefined,{polling:70,timeout:ms});
+    if(now()+100<deadline&&sameCard()){
+      const a=await inspect(),evidence=parseSabyFinancialSnapshot(a);
+      // A partial year sequence or a missing employee observation cannot
+      // terminate the ordinary wait early. Ignore even a valid older year
+      // while the newest closed year may still mount.
+      if(a.dialogRoots===1&&a.financeHeadings===1&&a.reportFound&&
+        evidence.employees!==null&&evidence.revenue_rub!==null&&
+        evidence.revenue_year===new Date().getUTCFullYear()-1){
+        await wait(100);
+        if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+        const b=await inspect();
+        if(sameCard()&&JSON.stringify(a)===JSON.stringify(b))return b;
+      }
+    }
+  }catch(e){
+    if(e?.message==="SABY_FINANCE_CARD_CHANGED")throw e;
+    // A timeout or remount never authorizes a shorter negative result.
+  }finally{if(handle)await handle.dispose().catch(()=>{});}
+  const left=deadline-now();
+  if(left>0)await wait(Math.ceil(left));
+  if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
+  return inspect();
+}
+
+async function revealLazySabyFinance(page,inspect,sameCard,initial,afterWait){
+  const started=performance.now();
   const diag={scroller:"unavailable",scroll_steps:0,finance_item:false,
     selection:"none",lookup_attempts:0,scroll_retries:0,
     scroll_reacquired:false,post_failure_reads:0};
@@ -169,17 +215,34 @@ async function revealLazySabyFinance(page,inspect,sameCard){
   // hydrated yet. Two bounded attempts; never inspect the global body scroller.
   for(let attempt=0;attempt<2&&!scroller;attempt++){
     diag.lookup_attempts++;
-    for(const [selection,selector] of choices){
+    // When the current verified snapshot already proves exactly one
+    // dialog scroller and no profile wrapper, avoid waiting 2200 ms for
+    // the absent selector. Recheck live counts. A missing, ambiguous or
+    // changed layout retains the full original selection order and retry.
+    let order=choices;
+    if(attempt===0&&initial?.dialogRoots===1&&initial.profileScrollNodes===0&&
+       initial.dialogScrollNodes===1){
+      try{
+        const [profile,dialog]=await Promise.all(choices.map(([,selector])=>page.locator(selector).count()));
+        if(profile===0&&dialog===1&&sameCard())order=[choices[1],choices[0]];
+      }catch{}
+    }
+    for(const [selection,selector] of order){
       if(!sameCard())return {snapshot:null,diag};
       try{
-        const candidate=page.locator(selector).first();
+        const early=order!==choices&&selection==="dialog_scroll";
+        const matches=page.locator(selector);
+        // Keep Playwright strict while using the alternate layout.
+        const candidate=early?matches:matches.first();
         const position=await candidate.evaluate(el=>({
           top:el.scrollTop,
           max:Math.max(0,el.scrollHeight-el.clientHeight)
         }),undefined,{timeout:2200});
         if(!Number.isFinite(position?.top)||!Number.isFinite(position?.max))
           continue;
+        if(early&&position.max<=20)continue;
         scroller=candidate;
+        diag.early_dialog=early;
         original=position;
         diag.scroller=position.max>20?"scrollable":"static";
         diag.selection=selection;
@@ -191,6 +254,8 @@ async function revealLazySabyFinance(page,inspect,sameCard){
     }
     if(!scroller&&attempt===0)await wait(450);
   }
+  if(trace.hasSubscribers)trace.publish({event:"finance_scroller",method:diag.selection,
+    early_dialog:!!diag.early_dialog,elapsed_ms:Math.round(performance.now()-started)});
   if(!scroller)return {snapshot:null,diag};
   try{
     item=page.locator('[data-qa="item"][item-key="finance"]').first();
@@ -272,8 +337,7 @@ async function revealLazySabyFinance(page,inspect,sameCard){
         }
       }
       diag.scroll_steps++;
-      await wait(550);
-      try{snapshot=await inspect();}
+      try{snapshot=await afterWait(550);}
       catch{break;}
       if(snapshot?.financeHeadings>0&&parseSabyFinancialSnapshot(snapshot).revenue_rub!==null)break;
     }
@@ -442,7 +506,7 @@ export function scanSabyFinancialDOM(root=document){
     reportFound:Boolean(report)};
 }
 
-export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,sameCard=()=>true}={}){
+export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=true,sameCard=()=>true,afterWorkbook=false}={}){
   const inspect=async()=>{
     if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     const snapshot=await page.evaluate(scanSabyFinancialDOM);
@@ -450,6 +514,19 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
     return snapshot;
   };
 
+  const wait=ms=>typeof page.waitForTimeout==="function"?page.waitForTimeout(ms):new Promise(resolve=>setTimeout(resolve,ms));
+  const afterWait=async ms=>{
+    const start=performance.now();
+    let snapshot;
+    if(afterWorkbook&&typeof page.waitForFunction==="function"){
+      snapshot=await awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait});
+    }else{
+      await wait(ms);snapshot=await inspect();
+    }
+    if(trace.hasSubscribers)trace.publish({event:"finance_wait",budget_ms:ms,elapsed_ms:Math.round(performance.now()-start),
+      heading_visible:snapshot.financeHeadings>0,report_found:!!snapshot.reportFound});
+    return snapshot;
+  };
   let snapshot=await inspect();
   let result=parseSabyFinancialSnapshot(snapshot);
   // The employee badge is often above the lazy finance section; preserve
@@ -464,16 +541,22 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   for(let attempt=0;attempt<2&&!result.revenue_rub&&
       (snapshot.employeeTexts?.length>0||snapshot.financeHeadings>0||
        snapshot.reportFound||snapshot.banner);attempt++){
-    if(typeof page.waitForTimeout==="function")await page.waitForTimeout(350);
-    else await new Promise(resolve=>setTimeout(resolve,350));
-    snapshot=await inspect();
+    snapshot=await afterWait(350);
     result=parseSabyFinancialSnapshot(snapshot);
   }
   // A visible employee badge does not mean the bottom finance card
   // is mounted. Try the verified company's own bounded scroll viewer.
   let lazyDiag={scroller:"not_needed",scroll_steps:0,finance_item:false};
   if(result.revenue_rub===null && !snapshot.financeHeadings){
-    const attempted=await revealLazySabyFinance(page,inspect,sameCard);
+    let attempted=await revealLazySabyFinance(page,inspect,sameCard,afterWorkbook?snapshot:null,afterWait);
+    // A generic scroller can mount before the full Wasaby profile.
+    // If early movement did not produce revenue, keep the original
+    // profile lookup, waits and recovery with a fresh ownership check.
+    if(attempted.diag.early_dialog&&sameCard()&&
+      (!attempted.snapshot||parseSabyFinancialSnapshot(attempted.snapshot).revenue_rub===null)){
+      const late=await revealLazySabyFinance(page,inspect,sameCard,null,afterWait);
+      if(late.snapshot)attempted=late;
+    }
     if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
     lazyDiag=attempted.diag;
     if(attempted.snapshot){

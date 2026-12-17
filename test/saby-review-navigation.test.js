@@ -44,7 +44,7 @@ function fakeBrowser({rows=1,initial=catalog,scopedText=privateText}={}){
     evaluate:async fn=>{
       if(fn.name==="inspectDirectSabyCatalogDOM")return {inputExact:submitted,busy:false,panelOpen:false,
         serviceError:false,visibleRows:rows,innCells:rows,chips:0,capped:false,explicitEmpty:false,restrictions:[],
-        gridStamp:"one",rows:submitted?Array.from({length:rows},()=>({display:title,branch:false})):[]};
+        gridStamp:submitted?"one":"initial",rows:submitted?Array.from({length:rows},()=>({display:title,branch:false})):[]};
       actions.push("private");
       return {title,text:scopedText,headings:[title]};
     },
@@ -149,7 +149,7 @@ test("a failed shortcut falls through to the normal exact INN search; multiple r
       nth(){return this;},boundingBox:async()=>({width:200,height:28}),click:async()=>b.page.goto(route)};};
   const evaluate=b.page.evaluate;
   b.page.evaluate=async fn=>{const r=await evaluate(fn);
-    if(fn.name==="inspectDirectSabyCatalogDOM"&&count){r.inputExact=true;r.rows=[{display:title,branch:false},{display:title,branch:true}];}
+    if(fn.name==="inspectDirectSabyCatalogDOM"&&count){r.inputExact=true;r.gridStamp="two";r.rows=[{display:title,branch:false},{display:title,branch:true}];}
     return r;};
   await assert.rejects(openSabyIndividualCard(b.page,row,{...settings,reviewNav:nav(ctx,row)},b.options),
     e=>e.code==="card_legal_name_unverified");

@@ -2060,7 +2060,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     timeoutMs:Math.min(7000,settings.timeoutMs||45000),
     sameCard,readVisible:kind=>readFullCardWidgetVisible(page,kind)
   }):null;
-  let readiness=newReadiness(repairOwner&&openedOverride?settings.sameCardFleetStartedAt:null);
+  let originalPreparedAt=repairOwner&&openedOverride?settings.sameCardFleetStartedAt:null;
+  let readiness=newReadiness(originalPreparedAt);
   // Snapshot once before section interactions. The shared hydration
   // deadline includes this read; an incomplete snapshot never shortens
   // the original active section recovery or consumes another visit.
@@ -2165,6 +2166,8 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
     }
     return readSabyFinancials(page,{
       visibleOnly:quick,sameCard,
+      afterWorkbook:Number.isFinite(originalPreparedAt)&&originalPreparedAt>=0&&
+        performance.now()-originalPreparedAt>=7000,
       needsRevenue:sections?.freshFinancialFields?
         sections.freshFinancialFields.revenue:!optimized||sabyFinancialGaps(row).revenue
     });
@@ -2248,6 +2251,7 @@ async function collectSabyCompanyAttempt(page, row, settings, sections=null,open
       if(recovered.restored){
         contactPanelRestored=true;
         markup=null;
+        originalPreparedAt=null;
         readiness=newReadiness();
       }
     }

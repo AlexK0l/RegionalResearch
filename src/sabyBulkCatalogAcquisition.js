@@ -1,3 +1,4 @@
+import {regionChips} from "./sabyCatalogScope.js";
 // Durable acquisition boundary for the ordinary, licensed company-list UI.
 // The browser adapter must attest the ACTUAL current filters and selection;
 // planned filters, visible row counts and a click alone are not proof.
@@ -279,24 +280,25 @@ function restoreFile(root,account){
   return path.join(root,"restore-"+account+".json");
 }
 function validBaseline(b){
-  return b&&typeof b.region==="string"&&Array.isArray(b.chips)&&
-    (b.region?label(b.region)&&b.chips.length===1&&b.chips[0]===b.region:b.chips.length===0);
+  const chips=regionChips(b,b?.statusChip??"");
+  return !!chips&&(b.statusChip===undefined||!!b.statusChip)&&typeof b.region==="string"&&
+    (b.region?label(b.region)&&chips.length===1&&chips[0]===b.region:chips.length===0);
 }
 export function readCatalogRestore(root,account){
   const file=restoreFile(root,account);
   if(!fs.existsSync(file))return null;
   const r=JSON.parse(readLocal(file,4096).toString("utf8"));
-  need(r.version===1&&r.account===account&&validBaseline(r.baseline),"RESTORE_RECORD");
+  need(r.version===(r.baseline?.statusChip?2:1)&&r.account===account&&validBaseline(r.baseline),"RESTORE_RECORD");
   return r.baseline;
 }
 export function reserveCatalogRestore(root,account,baseline){
   need(validBaseline(baseline),"RESTORE_BASELINE");
   const file=restoreFile(root,account);
-  exclusiveFile(file,JSON.stringify({version:1,account,baseline})+"\n");
+  exclusiveFile(file,JSON.stringify({version:baseline.statusChip?2:1,account,baseline})+"\n");
 }
 export function clearCatalogRestore(root,account,baseline){
   const saved=readCatalogRestore(root,account);
-  need(saved&&saved.region===baseline.region&&JSON.stringify(saved.chips)===JSON.stringify(baseline.chips),"RESTORE_CHANGED");
+  need(saved&&saved.region===baseline.region&&saved.statusChip===baseline.statusChip&&JSON.stringify(saved.chips)===JSON.stringify(baseline.chips),"RESTORE_CHANGED");
   fs.unlinkSync(restoreFile(root,account));
   syncDirectory(root);
 }

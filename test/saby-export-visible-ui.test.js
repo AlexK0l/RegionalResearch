@@ -142,7 +142,7 @@ function toolbarFixture({scoped=false,wrappers=1,exact=1,buttons=1,cards=1,chang
   page.url=()=>route;
   const card=new Locator("card");
   return {page,card,clicks,events,onDiagnostic:e=>events.push(e),
-    setRoute:v=>{route=v;}};
+    showItem:()=>{expanded=true;},setRoute:v=>{route=v;}};
 }
 test("canonical detail route must be first-party, exact and unversioned",()=>{
   assert.equal(canonicalSabyExportDetailRoute(detailUrl),detailUrl);
@@ -210,4 +210,23 @@ test("observed 17+19 dialog uses a complete independently enumerated control inv
   future.group_counts=[18,19];future.sections.push({name:"Ещё раздел",checked:false,disabled:false});
   future.coverage.grouped_controls++;future.coverage.total_controls++;
   assert.equal(attestSabyExportDialog(future).fleet_unavailable,true);
+});
+
+test("an export item that mounted during ownership recheck is never toggled away",async()=>{
+  for(const valid of [true,false]){
+    const f=toolbarFixture();
+    let proofs=0;
+    const run=openSabyExportDialog({...f,verifyOwner:async()=>{
+      if(++proofs===3){f.showItem();return valid;}
+      return true;
+    },timeout:150});
+    if(valid){
+      assert.equal((await run).key,"dialog");
+      assert.deepEqual(f.clicks,["exact-button","caption"]);
+      assert.equal(proofs,5);
+    }else{
+      await assert.rejects(run,/OWNER_CHANGED/);
+      assert.deepEqual(f.clicks,["exact-button"]);
+    }
+  }
 });

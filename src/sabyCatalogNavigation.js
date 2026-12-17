@@ -1,3 +1,4 @@
+import {returnToSabyList} from "./sabyCatalogReturn.js";
 // Reuse only browser-observed catalog/detail history, not guessed routes
 // or a second persistent tab. Navigation hints NEVER establish ownership.
 import {sabyCardRoute} from "./sabyCard.js";
@@ -24,11 +25,11 @@ function sameHistoryCard(a,b){
   x.searchParams.delete("local");y.searchParams.delete("local");
   return compareSabyVerifiedFleetDetail(x.href,y.href).ok;
 }
-export function rememberSabyCatalogOrigin(page,origin,verifiedDetail){
+export function rememberSabyCatalogOrigin(page,origin,verifiedDetail,{stamp,inn}={}){
   origins.delete(page);
   const listing=listUrl(origin),detail=safeSabyNavigationUrl(verifiedDetail);
   if(!listing||!detail||page.url()!==verifiedDetail||sabyCardRoute(detail)!=="detail")return false;
-  origins.set(page,{listing,detail});
+  origins.set(page,{listing,detail,stamp,previousInn:inn});
   return true;
 }
 export function rememberSabyEmptyCatalog(page){
@@ -130,6 +131,17 @@ export async function openSabyCatalog(page,{
   }
   if(permitted&&prior?.empty&&page.url()===prior.listing)
     return {historyAttempted:true,historyHit:true};
+  if(reuse===true&&prior?.detail&&validInn(inn)&&validInn(prior.previousInn)&&
+     inn!==prior.previousInn&&prior.detail===page.url()){
+    const close=await returnToSabyList(page,prior,timeoutMs);
+    if(close==="mounted")return {historyAttempted:false,historyHit:true,closedDetail:true};
+    if(close==="miss"){
+      // A late close may already have popped the history entry.
+      // No speculative second Back, and no search in an unknown scope.
+      await page.goto(SABY_CATALOG_URL,{waitUntil:"commit",timeout:timeoutMs});
+      return {historyAttempted:false,historyHit:false,closedDetail:false};
+    }
+  }
   const canReuse=permitted&&prior?.detail&&sameHistoryCard(prior.detail,page.url())&&
     typeof page.goBack==="function";
   if(canReuse){

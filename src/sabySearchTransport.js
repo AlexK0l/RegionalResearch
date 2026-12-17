@@ -62,7 +62,7 @@ export function trackSabySessionSockets(page){
 }
 export const hasSabySessionSocketTracker=page=>SESSION_SOCKETS.has(page);
 
-export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true}={}){
+export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,onDispatch}={}){
   if(!VALID_INN.test(String(inn||"")))throw Error("SABY_TRANSPORT_INN_INVALID");
   ACTIVE.get(page)?.stop();
   const counts={
@@ -74,6 +74,12 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true}=
   };
   const pending=new Set(),exactPending=new Map(),socketOff=[],attachedSockets=new Set();
   let stopped=false,armed=initiallyArmed===true;
+  let armedAt=performance.now(),firstDispatch=null;
+  const dispatched=method=>{
+    if(firstDispatch!==null)return;
+    firstDispatch=Math.round(performance.now()-armedAt);
+    try{onDispatch?.({method,first_dispatch_ms:firstDispatch});}catch{/* telemetry only */}
+  };
   const requestSeen=request=>{
     if(stopped||!armed)return;
     try{
@@ -87,7 +93,7 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true}=
       if(exactSabyInnTransportToken(request.url(),inn)||
         exactSabyInnTransportToken(request.postData?.(),inn)){
         counts.exact_inn_async_requests++;
-        exactPending.set(request,false);
+        exactPending.set(request,false);dispatched("http");
       }
     }catch{
       // A diagnostic must never prevent a company search.
@@ -121,8 +127,9 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true}=
       attachedSockets.add(socket);
       const onFrame=frame=>{
         if(!stopped&&armed&&typeof frame?.payload==="string"&&
-          exactSabyInnTransportToken(frame.payload,inn))
-          counts.exact_inn_ws_frames++;
+          exactSabyInnTransportToken(frame.payload,inn)){
+          counts.exact_inn_ws_frames++;dispatched("websocket");
+        }
       };
       socket.on("framesent",onFrame);
       socketOff.push(()=>socket.off?.("framesent",onFrame));
@@ -136,9 +143,15 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true}=
       if(stopped)return;
       for(const key of Object.keys(counts))counts[key]=0;
       pending.clear();exactPending.clear();
-      armed=true;
+      armedAt=performance.now();firstDispatch=null;armed=true;
     },
     summary:()=>({...counts}),
+    dispatch:()=>({
+      method:counts.exact_inn_async_requests?"http":counts.exact_inn_ws_frames?"websocket":"unobserved",
+      ...(firstDispatch===null?{}:{first_dispatch_ms:firstDispatch}),
+      exact_dispatch_observed:self.hasExactInnEvidence(),
+      exact_response_settled:self.hasSettledExactInnResponse()
+    }),
     hasExactInnEvidence:()=>
       counts.exact_inn_async_requests>0||counts.exact_inn_ws_frames>0,
     // Transmission alone does not prove a completed search. Require

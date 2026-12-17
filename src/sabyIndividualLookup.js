@@ -100,6 +100,14 @@ export function selectDirectInnRow(rows){
  // first card remains a review. Never copy data from another row.
  return Array.isArray(rows)&&rows.length?0:-1;
 }
+export function directQueryProof(before,now,dispatch){
+ if(!before||!directResultScope(now)||!now.rows?.length||before.documentStamp!==now.documentStamp)
+   return "unconfirmed";
+ if(dispatch?.exact_response_settled===true)return "http_completed";
+ const changed=typeof now.gridStamp==="string"&&typeof before.gridStamp==="string"&&now.gridStamp!==before.gridStamp;
+ if(changed)return dispatch?.exact_dispatch_observed?"dispatched_and_changed":"changed_grid_only";
+ return "unconfirmed";
+}
 export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=null}={}){
  const inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim(),kpps=priorKpps(row,inn);
  if(!inn||!name)fail("search_no_unique_result");
@@ -153,7 +161,10 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    fail("card_legal_name_unverified");
  };
  // Observe only request counts before navigation.
- const transport=observeSabySearchTransport(p,inn,{armed:false});
+ // inn_submitted is the legacy UI timing boundary only. An outgoing
+ // first-party request with this exact token has its own timestamp.
+ const transport=observeSabySearchTransport(p,inn,{armed:false,
+   onDispatch:e=>emit({stage:"query_dispatched",...e})});
  try{
    const retry=settings.reportNameCheck===true&&settings.publicIdentityFallback===true&&
      settings.reviewNav?.take?.(row);
@@ -178,6 +189,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(!mounted||mounted.panelOpen){
      const n=await openSabyCatalog(p,{reuse:settings.reuseCatalogHistory===true,timeoutMs:settings.timeoutMs,inn});
      navigation={history_attempted:!!n.historyAttempted,history_hit:!!n.historyHit,
+       closed_detail:n.closedDetail===true,
        navigation_ms:Math.round(performance.now()-navStart)};
      if(!n.historyHit){
        if(settings.reviewNav)coldStart=performance.now();
@@ -188,7 +200,15 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    // The real list and the dedicated input are sufficient to start.
    // The filter's presence, chip labels and count are diagnostics only.
    const ready=async()=>{
-     const state=await waitDirectCatalog(p,inn,s=>!s.busy&&!s.panelOpen,8000);
+     const check=s=>!s.busy&&!s.panelOpen;
+     let state=await waitDirectCatalog(p,inn,check,navigation?.history_hit&&!submitted?3200:8000);
+     if(!state&&navigation?.history_hit&&!submitted){
+       emit({stage:"catalog_return_not_ready"});
+       await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
+       navigation.history_hit=false;
+       await sleep(1400);
+       state=await waitDirectCatalog(p,inn,check,8000);
+     }
      if(!state||state.serviceError){
        emit({stage:"catalog_not_ready",list:safeListDiag(await readDirectSabyCatalog(p,inn))});
        fail("search_input_failed","systemic");
@@ -225,19 +245,24 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    let queryStarted=0;
    const submit=async()=>{
      stage="submit";
-     transport.arm();
      const fields={};
      const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
+       beforeFirstFill:()=>transport.arm(),dispatchSeen:()=>transport.hasExactInnEvidence()||blocked(),
        onTiming:(key,ms)=>{fields[key]=(fields[key]??0)+ms;},
        timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:2});
      if(!r.ok){
        emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason,...fields});
        fail("search_input_failed","systemic");
      }
+     if(blocked())fail("search_service_unavailable","systemic");
      submitted=true;queryStarted=Date.now();
-     emit({stage:"inn_submitted",attempts:r.attempts,...fields});
+     emit({stage:"inn_submitted",attempts:r.attempts,...fields,...transport.dispatch()});
    };
-   const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.rows.length>0||s.serviceError||s.capped||
+   // An exact row may still be the old grid while the request is in
+   // flight. Keep observing it instead of failing before completion.
+   const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.serviceError||s.capped||
+     s.rows.length>0&&(s.gridStamp!==baseline.gridStamp||!transport.hasExactInnEvidence()||
+       transport.hasSettledExactInnResponse()||blocked())||
      s.explicitEmpty&&Date.now()-queryStarted>=1200);
    const blocked=()=>{
      const x=transport.summary();
@@ -253,8 +278,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      const latest=s||await readDirectSabyCatalog(p,inn);
      emit({stage:"query_result",list:safeListDiag(latest),settled:!!s&&available(s),
        grid_unchanged:!!latest&&latest.gridStamp===baseline.gridStamp,
-       exact_dispatch_observed:transport.hasExactInnEvidence(),
-       exact_response_settled:transport.hasSettledExactInnResponse(),
+       ...transport.dispatch(),
        transport:transport.summary()});
      if(latest?.serviceError||blocked())fail("search_service_unavailable","systemic");
      return s;
@@ -267,11 +291,21 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    // reset. Never repeat an observed dispatched query or a positive
    // result. The ordinary search is read-only.
    if(silent(state||await readDirectSabyCatalog(p,inn))){
-     silentRecovered=true;stage="silent_query_recovery";
-     emit({stage:"silent_query_recovery",mode:"fresh_catalog",new_export:false});
-     await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
-     await sleep(1400);baseline=await ready();
-     await submit();state=await waitResult();
+     // One last read before discarding a mounted document. A delayed
+     // response, positive row, changed input or blocked session wins.
+     const fresh=await readDirectSabyCatalog(p,inn);
+     if(blocked()||fresh?.serviceError)fail("search_service_unavailable","systemic");
+     if(!silent(fresh)){
+       state=await waitResult();
+     }else{
+       silentRecovered=true;stage="silent_query_recovery";
+       emit({stage:"silent_query_recovery",mode:"fresh_catalog",new_export:false});
+       await openSabyCatalog(p,{reuse:false,timeoutMs:settings.timeoutMs,inn});
+       await sleep(1400);baseline=await ready();
+       if(blocked())fail("search_service_unavailable","systemic");
+       if(transport.hasExactInnEvidence())fail("search_zero_unconfirmed");
+       await submit();state=await waitResult();
+     }
    }
    const expand=async()=>{
      if(expanded||!state?.activeEmpty)return;
@@ -294,6 +328,8 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    // filter for every company or require a zero-chip postcondition.
    const current=state||await readDirectSabyCatalog(p,inn);
    const onlyBranches=!!current?.rows.length&&current.rows.every(r=>r.branch);
+   const priorBranch=onlyBranches&&current===state&&
+     directQueryProof(baseline,state,transport.dispatch())!=="unconfirmed"?state:null;
    if(current?.inputExact&&!current.serviceError&&!current.capped&&
       (current.explicitEmpty||onlyBranches)&&current.chips>0){
      let tried=widenedScopes.get(p);
@@ -325,17 +361,28 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
        }
      }
    }
-   if(state?.serviceError)fail("search_service_unavailable","systemic");
+   if(state?.serviceError||blocked())fail("search_service_unavailable","systemic");
    if(state?.capped)fail("search_ambiguous");
    if(!state?.rows.length){
      emit({stage:"no_result",explicit:!!state?.explicitEmpty,expanded,widened,
        scope_verified:state?.chips===0&&state?.filterVisible===true});
      // Never convert an active-only, filtered, or otherwise unknown
      // absence into a durable company absence. No zero-fleet inference.
-     fail(state?.emptyOther&&expanded&&state.chips===0&&state.filterVisible===true?
+     fail(transport.hasSettledExactInnResponse()&&state?.emptyOther&&expanded&&state.chips===0&&state.filterVisible===true?
        "search_confirmed_empty":"search_zero_unconfirmed");
    }
    if(!directResultScope(state))fail("search_scan_error","systemic");
+   // A local cache can serve a fresh visible result without a network
+   // event. An unchanged grid cannot be attributed to an unobserved
+   // request. Neither kind of evidence proves legal ownership.
+   let proof=directQueryProof(baseline,state,transport.dispatch());
+   // Widening may keep the exact same branch-only results on screen.
+   // Preserve the review path only. This cannot authorize a head office.
+   if(proof==="unconfirmed"&&widened&&priorBranch&&state.documentStamp===priorBranch.documentStamp&&
+      state.gridStamp===priorBranch.gridStamp&&JSON.stringify(state.rows)===JSON.stringify(priorBranch.rows)&&
+      state.rows.every(r=>r.branch===true))proof="prior_branch_review";
+   emit({stage:"query_proof",basis:proof,...transport.dispatch()});
+   if(proof==="unconfirmed")fail("search_zero_unconfirmed");
    const index=selectDirectInnRow(state.rows);
    if(index<0)fail("search_ambiguous");
    const selected=state.rows[index],origin=p.url();
@@ -361,7 +408,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    if(trace.hasSubscribers)trace.publish({event:"owner_check",inn,status:code,pair:card.pairReason,
      head_tab:card.headTab,branch:card.branch||selected.branch,ceased:card.ceased,ip:inn.length===12,
      name_match:sameRegisteredName(name,card.title),kpp_present:!!card.kpp});
-   const remembered=settings.reuseCatalogHistory===true&&rememberSabyCatalogOrigin(p,origin,card.route);
+   const remembered=settings.reuseCatalogHistory===true&&rememberSabyCatalogOrigin(p,origin,card.route,{stamp:state.documentStamp,inn});
    emit({stage:"own_card",...cardTiming,history_enabled:settings.reuseCatalogHistory===true,
      history_origin_remembered:remembered,status:code,kpp_present:!!card.kpp,
      legal_status:card.ceased?"ceased_label_observed":"not_established",branch:card.branch});

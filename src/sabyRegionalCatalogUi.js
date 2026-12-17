@@ -1,3 +1,4 @@
+import {regionChips} from "./sabyCatalogScope.js";
 // Direct regional workflow supplied by the account operator, 11 Dec.
 // No OKVED, taxonomy selection, header checkbox fallback or private RPC.
 import fs from "node:fs/promises";
@@ -64,7 +65,7 @@ export function directSelectedCount(snapshot){
 }
 async function sameSnapshot(p,observed,predicate,ms=15000){
  return waitCatalogState(p,s=>s.matchedCount===observed.count&&
-   catalogFilterDigest(s.chips)===observed.filterDigest&&predicate(s),ms);
+   regionChips(s,observed.statusChip??"")?.length===1&&catalogFilterDigest(s.chips)===observed.filterDigest&&predicate(s),ms);
 }
 async function chooseAll(p,observed,emit){
  // Enter selection mode, then deliberately mark ONE ordinary company.
@@ -115,7 +116,7 @@ async function excelAction(p){
 }
 export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit=null}={}){
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
-   observed.chips?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
+   regionChips(observed,observed.statusChip??"")?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
  need(Number.isSafeInteger(maxRows)&&maxRows>0&&maxRows<=100000,"LOCAL_LIMIT");
  const ready=await sameSnapshot(p,observed,s=>!(directSelectedCount(s)>0)&&!(s.selectedCount>0));
  need(ready,"REGION_NOT_READY");

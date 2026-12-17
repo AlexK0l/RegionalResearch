@@ -34,11 +34,16 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    const wrappers=[...b.querySelectorAll(".controls-FilterView__text-wrapper")].filter(show);
    const w=wrappers.length===1?wrappers[0]:null;
    const label=clean(b.innerText);
-   const named=w?.getAttribute("name")||"";
-   const title=w?.getAttribute("title")||"";
+   const fields=[b,...b.querySelectorAll("[name]")].filter(n=>show(n)&&n.getAttribute("name"));
+   const named=fields.length===1?fields[0].getAttribute("name"):"";
+   const titles=[b,w,...fields].filter(Boolean).map(n=>clean(n.getAttribute("title"))).filter(Boolean);
    const cloud=b.closest(".controls-FilterView__cloud")||w?.classList.contains("controls-FilterView__text_state_cloud");
-   const standard=w&&w.classList.contains("controls-FilterView__text_state_enabled")&&!named&&!title&&!cloud;
-   const anyStatus=/^status$/i.test(named)&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
+   const standard=w&&w.classList.contains("controls-FilterView__text_state_enabled")&&
+     !fields.length&&!titles.length&&!cloud&&/^(?:все|всё)$/iu.test(label)&&
+     !b.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
+   const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
+   const anyStatus=wrappers.length<=1&&(/^status$/i.test(named)||!fields.length&&w&&titles.some(isStatus))&&
+     titles.every(t=>t===label||isStatus(t))&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
    if(standard||anyStatus)defaults.push(label);
    else restrictions.push({field:named.slice(0,40),label:label.slice(0,80)});
  }
@@ -82,11 +87,11 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    }
    if(nodes.length>200)return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
      restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows:[],capped:true,
-     panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
+     documentStamp:performance.timeOrigin,panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
  }
  return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
    restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
-   panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
+   documentStamp:performance.timeOrigin,panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
 }
 export async function readDirectSabyCatalog(p,inn=""){
  if(!route(p))return null;
@@ -140,7 +145,7 @@ export function directResultScope(state){
 }
 export async function clickDirectResult(p,inn,snapshot,index){
  const now=await readDirectSabyCatalog(p,inn);
- need(directResultScope(now)&&
+ need(directResultScope(now)&&now.documentStamp===snapshot.documentStamp&&now.gridStamp===snapshot.gridStamp&&
    JSON.stringify(now.restrictions)===JSON.stringify(snapshot.restrictions)&&
    JSON.stringify(now.rows)===JSON.stringify(snapshot.rows),"RESULT_CHANGED");
  const rows=visible(p.locator(DIRECT_CATALOG_LIST+" "+DIRECT_RESULT).filter({has:

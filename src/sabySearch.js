@@ -194,7 +194,7 @@ export async function submitSabyCompanySearch(page, inn, {
   actionTimeoutMs=8000,
   maxAttempts=2,registeredNameQuery=false,
   wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-  onRetry=()=>{}
+  onRetry=()=>{},beforeFirstFill=()=>{},dispatchSeen=()=>false
 }={}) {
   const identifier=registeredNameQuery?safeSabyRegisteredNameQuery(inn):String(inn||"");
   if((registeredNameQuery?!identifier:!/^(?:\d{10}|\d{12})$/.test(identifier)) ||
@@ -206,10 +206,14 @@ export async function submitSabyCompanySearch(page, inn, {
     try{return await fn();}
     finally{onTiming(key,Math.round(performance.now()-start));}
   };
-  let stage="find";
+  let stage="find",armed=false;
+  // A slow press can return an error after the request was sent. Hand
+  // control back to the result verifier without issuing another Enter.
+  const dispatched=attempt=>({ok:true,method:"observed_dispatch",attempts:attempt});
   for(let attempt=1;attempt<=limit;attempt++){
     if(!isListRoute())
       return {ok:false,reason:"route_changed",stage,attempts:attempt-1};
+    if(armed&&dispatchSeen())return dispatched(attempt-1);
     // The caller may have already waited for initial hydration. The
     // first actual action still finds a fresh safe field AFTER that wait.
     const found=await measure("field_find_ms",()=>findSearch(page,{
@@ -231,6 +235,8 @@ export async function submitSabyCompanySearch(page, inn, {
         field=handle.asElement();
         if(!field||!isListRoute()||!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
       }
+      if(armed&&dispatchSeen())return dispatched(attempt-1);
+      if(!armed){beforeFirstFill();armed=true;}
       stage="fill";
       await measure("field_fill_ms",()=>field.fill(identifier,{timeout:actionTimeoutMs}));
       if(!isListRoute())
@@ -243,6 +249,7 @@ export async function submitSabyCompanySearch(page, inn, {
       // Do not log Playwright exceptions, dynamic selectors, DOM or values.
       if(!isListRoute())
         return {ok:false,reason:"route_changed",stage,attempts:attempt};
+      if(armed&&dispatchSeen())return dispatched(attempt);
       if(attempt===limit)
         return {ok:false,reason:"search_action_timeout",
           stage,attempts:attempt};

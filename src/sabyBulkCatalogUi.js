@@ -1,3 +1,4 @@
+import {anyStatus,regionChips,sameRegionCaption} from "./sabyCatalogScope.js";
 // Public catalog UI. December 8 live evidence provides the toolbar
 // selectors. Every later click requires an exact current UI match.
 import {createHash} from "node:crypto";
@@ -178,32 +179,42 @@ async function state(p){
       const busy=!scope||[...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"],[class*="loading-indicator_overlay"]')].some(visible);
       const blocks=[...document.querySelectorAll(selectors.chips)].filter(visible);
       const chips=[];
-      let neutral=0;
+      let neutral=0;const statusCandidates=[];
       for(const block of blocks){
         const label=String(block.innerText||"").replace(/\s+/gu," ").trim();
         const wrappers=[...block.querySelectorAll(".controls-FilterView__text-wrapper")].filter(visible);
         const w=wrappers.length===1?wrappers[0]:null;
-        // The default "Все" caption is rendered as a block too. Only
-        // discard the neutral, anonymous, enabled toolbar presentation.
-        // Titled, named, removable and cloud filters remain restrictions.
+        const named=[block,...block.querySelectorAll('[name]')].filter(node=>node.getAttribute("name")&&visible(node));
+        const titles=[...new Set([block,w,...named].filter(Boolean)
+          .map(node=>String(node.getAttribute("title")||"").trim()).filter(Boolean))];
+        // An anonymous enabled "Все" is a presentation only. A child
+        // field, including one nested inside an unnamed wrapper, is not.
         if(w&&/^(?:Все|Всё)$/iu.test(label)&&w.classList.contains("controls-FilterView__text_state_enabled")&&
-           !w.getAttribute("name")&&!w.getAttribute("title")&&!block.getAttribute("title")&&
+           !named.length&&!titles.length&&
            !w.classList.contains("controls-FilterView__text_state_cloud")&&!block.closest(".controls-FilterView__cloud")&&
            !block.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]'))neutral++;
-        else chips.push(label);
+        else {
+          chips.push(label);
+          const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
+          const status=named.length===1?/^status$/iu.test(named[0].getAttribute("name")):
+            !named.length&&!!w&&titles.some(isStatus);
+          if(status&&wrappers.length<=1&&titles.every(t=>t===label||isStatus(t)))
+            statusCandidates.push(label);
+        }
       }
       if(neutral>1)return null;
       const search=[...document.querySelectorAll(".contractor-Main-SearchString__Input input")].filter(visible);
       const counter=[...document.querySelectorAll(selectors.operations+" "+selectors.counter)].filter(visible);
       const counterText=counter.length===1?String(counter[0].innerText||"").replace(/\s+/gu," ").trim():"";
-      return {chips,neutral,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
+      return {chips,neutral,statusCandidates,body:String(document.body.innerText||"").slice(0,100000),counterText,settled:!busy,
         searchEmpty:search.length===0||search.length===1&&String(search[0].value||"").trim()==="",
         documentStamp:performance.timeOrigin};
     },{selectors:S});
   }catch(e){if(remount(e))return null;throw e;}
   if(!snapshot||!isCatalogRoute(p))return null;
-  const {body,...rest}=snapshot;
-  return {...rest,...parseCatalogCounts(body)};
+  const {body,statusCandidates=[],...rest}=snapshot;
+  const statusChip=statusCandidates.length===1&&anyStatus(statusCandidates[0])?statusCandidates[0]:null;
+  return {...rest,...(statusChip?{statusChip}:{}),...parseCatalogCounts(body)};
 }
 async function stable(p,accept,timeout=15000,observe=null){
   return poll(async()=>{
@@ -270,7 +281,7 @@ export function catalogRegionLabels(region){
   const n=norm(region);
   if(!n||n.length>150||/[\x00-\x1f<>]/.test(n))return [];
   const variants=[n];
-  if(/ область$/u.test(n))variants.push(n.replace(/ область$/u," обл"));
+  if(/ область$/u.test(n))variants.push(n.replace(/ область$/u," обл"),n.replace(/ область$/u," обл."));
   if(/ автономный округ$/u.test(n))variants.push(n.replace(/ автономный округ$/u," АО"));
   if(/^Республика /u.test(n)){variants.push(n.replace(/^Республика /u,"Респ "));variants.push(n.slice(11)+" респ");}
   if(/^город /iu.test(n))variants.push(n.slice(6),"г "+n.slice(6));
@@ -346,8 +357,8 @@ export function catalogTaxonomyOptions(labels,category){
     return {index:x.index,label:x.text,description:x.description,score,mode};
   }).filter(Boolean).sort((a,b)=>b.score-a.score||a.label.localeCompare(b.label,"ru")||a.index-b.index);
 }
-const filterMatches=(s,labels,category)=>{
-  const chips=s?.chips?.map(norm)||[];
+const filterMatches=(s,labels,category,status="")=>{
+  const chips=regionChips(s,status)?.map(norm)||[];
   return chips.length===(category?2:1)&&chips.filter(x=>labels.includes(x)).length===1&&
     (!category||chips.filter(x=>categoryMatches(x,category)).length===1);
 };
@@ -355,7 +366,7 @@ async function selectedLabel(locator){
   const l=vis(locator.locator('[data-qa="SelectedCollection__item"]'));
   const n=await l.count();
   if(n===0)return "";
-  return n===1?norm(await l.innerText()):null;
+  return n===1?norm(await l.innerText())||null:null;
 }
 async function openPanel(p){
   let f=await panel(p);
@@ -390,7 +401,7 @@ async function regionOption(f,labels){
   return source.nth(matches[0]);
 }
 function regionQueries(labels){
-  return [...new Set(labels.flatMap(x=>[x,...(/ обл\.?$/u.test(x)?[x.replace(/ обл\.?$/u," область")]:[])]))].slice(0,3);
+  return [...new Set(labels.flatMap(x=>catalogRegionLabels(x.replace(/ обл\.?$/u," область"))))].slice(0,3);
 }
 async function selectRegion(f,labels){
   const existing=await selectedLabel(f.region);
@@ -510,10 +521,49 @@ export async function clearCatalogFiltersForIndividualSearch(p){
   need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
   await action("INDIVIDUAL_APPLY",()=>f.find.click({timeout:5000}));
 }
+async function regionRemovalControl(region){
+  const button=vis(region.locator('[data-qa="SelectedCollection__item"] [data-qa="SelectedCollection__item__cross"]'));
+  if(await button.count()===0){
+    // Wasaby can render the cross only on hover. Never look outside
+    // the one selected region, even if another field has a visible cross.
+    const selected=await unique(vis(region.locator('[data-qa="SelectedCollection__item"]')));
+    if(selected&&typeof selected.hover==="function")await selected.hover({timeout:1500});
+  }
+  return unique(button);
+}
 // Only remove the existing category when the region and all existing
 // visible filters are independently accounted for. A full reset is
 // the fallback for a different region or an unfamiliar filter state.
-async function configureRegionPanel(p,initial,labels){
+async function configureRegionPanel(p,initial,labels,status=""){
+  // A reset would erase a user-selected status. With such a baseline
+  // change only the proven region field. Never click a global reset.
+  if(status){
+    const original=regionChips(initial,status);
+    need(original&&original.length<=1,"STATUS_SCOPE_CHANGED");
+    const f=await openPanel(p);
+    try{
+      const current=await selectedLabel(f.region);
+      need(current!==null&&await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))===""&&
+        (current?original.length===1&&sameRegionCaption(current,original[0]):original.length===0),
+        "STATUS_PANEL_CHANGED");
+      if(current&&!labels.some(label=>sameRegionCaption(label,current))){
+        const remove=await regionRemovalControl(f.region);
+        need(remove,"REGION_REMOVE_UNAVAILABLE");
+        await action("CLEAR_REGION",()=>remove.click({timeout:5000}));
+        need(await poll(async()=>await selectedLabel(f.region)==="",7000),"REGION_CLEAR_UNCONFIRMED");
+      }
+      if(labels.length&&!labels.some(label=>sameRegionCaption(label,current))){
+        await selectRegion(f,labels);
+        // The inverse operation must already be available BEFORE applying.
+        need(await regionRemovalControl(f.region),
+          "REGION_RESTORE_UNAVAILABLE");
+      }
+      const target=await selectedLabel(f.region);
+      need((labels.length?labels.some(label=>sameRegionCaption(label,target)):target==="")&&
+         await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))==="","STATUS_TARGET_UNCONFIRMED");
+      return f;
+    }catch(error){await closePanel(f);throw error;}
+  }
   let f=await openPanel(p);
   const container=f.popup.locator(".contractor-ActivitiesChooseLookup");
   const region=await selectedLabel(f.region),category=await selectedLabel(container);
@@ -539,7 +589,7 @@ async function configureRegionPanel(p,initial,labels){
 export async function captureCatalogBaseline(p,{emit=null}={}){
   requireRoute(p);
   let last;
-  const s=await action("BASELINE_LIST",()=>stable(p,x=>ready(x)&&x.chips.length<=1&&!(x.selectedCount>0),15000,x=>{last=x;}));
+  const s=await action("BASELINE_LIST",()=>stable(p,x=>ready(x)&&x.chips.length<=(x.statusChip?2:1)&&!(x.selectedCount>0),15000,x=>{last=x;}));
   await inspectCatalogSurfaces(p,"baseline_list",emit);
   const x=s||last;
   emit?.({stage:"baseline_state",settled:!!x?.settled,search_empty:x?.searchEmpty,
@@ -549,31 +599,40 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
     last.chips.length>1?"BASELINE_MULTIPLE_FILTERS":"BASELINE_UNSTABLE");
   const f=await action("BASELINE_PANEL",()=>openPanel(p));
   let region,category;
+  const status=s.statusChip??"",present=regionChips(s,status);
   try{
     await inspectCatalogSurfaces(p,"baseline_panel",emit);
     region=await action("BASELINE_REGION",()=>selectedLabel(f.region));
-    category=await action("BASELINE_CATEGORY",()=>selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup")));
+    const box=f.popup.locator(".contractor-ActivitiesChooseLookup");
+    category=await action("BASELINE_CATEGORY",()=>selectedLabel(box));
+    await sleep(180);
+    need(region===await selectedLabel(f.region)&&category===await selectedLabel(box),"BASELINE_PANEL_UNSTABLE");
   }finally{await action("BASELINE_CLOSE",()=>closePanel(f));}
   // Safe structural evidence, never the saved search or its captions.
   emit?.({stage:"baseline_panel_proof",region_present:!!region,region_ambiguous:region===null,
     category_present:!!category,category_ambiguous:category===null,
-    region_matches_chip:!!region&&s.chips.length===1&&s.chips[0]===region,
+    region_matches_chip:!!region&&present?.length===1&&sameRegionCaption(region,present[0]),
+    status_preserved:!!status,
     filter_count:s.chips.length,neutral_count:s.neutral});
   need(category==="","BASELINE_CATEGORY_ACTIVE");
   need(region!==null,"BASELINE_REGION_AMBIGUOUS");
-  need(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0,"BASELINE_FILTER_MISMATCH");
-  return {chips:s.chips,region};
+  need(present&&(region?present.length===1&&sameRegionCaption(region,present[0]):present.length===0),
+    "BASELINE_FILTER_MISMATCH");
+  // Keep the exact toolbar spelling. The panel may use the full suffix.
+  return {chips:s.chips,region:present[0]||"",...(status?{statusChip:status}:{})};
 }
 export async function restoreCatalogBaseline(p,baseline){
   requireRoute(p);
-  const same=s=>JSON.stringify(s.chips)===JSON.stringify(baseline.chips)&&!(s.selectedCount>0);
+  const status=baseline.statusChip??"";
+  const same=s=>regionChips(s,status)!==null&&catalogFilterDigest(s.chips)===catalogFilterDigest(baseline.chips)&&!(s.selectedCount>0);
   // A fresh ordinary catalog document clears ephemeral marks/popups.
   // Verify the account-restored filter, not just the old mounted DOM.
   await openCatalogDocument(p,{reload:true});
   const current=await stable(p,ready);
   need(current,"RESTORE_CATALOG_NOT_READY");
   if(!same(current)){
-    const f=await configureRegionPanel(p,current,baseline.region?[baseline.region]:[]);
+    need((current.statusChip??"")===status,"RESTORE_STATUS_CHANGED");
+    const f=await configureRegionPanel(p,current,baseline.region?[...new Set([baseline.region,...regionQueries([baseline.region])])]:[],status);
     await f.find.click({timeout:5000});
     need(await stable(p,same),"RESTORE_UNCONFIRMED");
     await openCatalogDocument(p,{reload:true});
@@ -581,29 +640,36 @@ export async function restoreCatalogBaseline(p,baseline){
   need(await stable(p,same),"RESTORE_UNCONFIRMED_AFTER_RELOAD");
   return true;
 }
-export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=null}={}){
+export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=null,baseline=null,onBaselineVerified=null}={}){
   requireRoute(p);await p.bringToFront();
   const labels=[...new Set([...(regionLabel?[regionLabel]:[]),...catalogRegionLabels(region)])];
   need(labels.length>0&&(!category||/^\d{2}(?:\.\d{1,2}){0,2}$/.test(category.code)),"FILTER_SPEC");
   const initial=await stable(p,s=>Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0);
   need(initial,"CATALOG_NOT_READY");
+  const status=baseline?.statusChip??"";
+  if(baseline)need((initial.statusChip??"")===status&&catalogFilterDigest(initial.chips)===catalogFilterDigest(baseline.chips)&&
+      !(initial.selectedCount>0),"BASELINE_CHANGED_BEFORE_APPLY");
+  if(status)need(!category&&regionChips(initial,status)!==null,"STATUS_SCOPE_CHANGED");
+  // Only install the durable recovery guard once the captured panel
+  // and a second stable list agree. Do not "restore" a foreign change.
+  if(baseline)await onBaselineVerified?.(baseline);
   let selected=initial;
   let provenCategory=category;
-  if(!filterMatches(initial,labels,category)){
-    const f=await configureRegionPanel(p,initial,labels);
+  if(!filterMatches(initial,labels,category,status)){
+    const f=await configureRegionPanel(p,initial,labels,status);
     if(category){
       provenCategory=await action("SELECT_CATEGORY",()=>selectCategory(f,category,emit));
     }
     need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
     await action("APPLY_FILTER",()=>f.find.click({timeout:5000}));
-    selected=await stable(p,s=>filterMatches(s,labels,provenCategory)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0&&
+    selected=await stable(p,s=>filterMatches(s,labels,provenCategory,status)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0&&
       (initial.chips.length!==s.chips.length||catalogFilterDigest(initial.chips)!==catalogFilterDigest(s.chips)));
   }
   await inspectCatalogSurfaces(p,"filtered_results",emit);
-  need(selected&&filterMatches(selected,labels,provenCategory),"BOUNDED_FILTER");
+  need(selected&&filterMatches(selected,labels,provenCategory,status),"BOUNDED_FILTER");
   // A filter/count is a planning observation, never completeness proof.
   return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
-    chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true};
+    chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true,...(status?{statusChip:status}:{})};
 }
 // Real 9 December catalog log: the count link is a clickable span
 // controls-operations__simpleMultiSelector, not a role=button and not

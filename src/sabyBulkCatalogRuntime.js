@@ -175,13 +175,15 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
         }
         if(!nativeStore.canSave())throw Error("SABY_CATALOG_NATIVE_RECEIPTS_PENDING");
         await open();
-        if(!baseline){
-          baseline=await step("BASELINE",()=>captureCatalogBaseline(p,{emit:uiEmit}));
-          // No applied search mutation before the durable restore guard.
+        if(!baseline)baseline=await step("BASELINE",()=>captureCatalogBaseline(p,{emit:uiEmit}));
+        const onBaselineVerified=()=>{
+          if(modified)return;
           reserveCatalogRestore(root,account,baseline);
           modified=true;
-        }
-        try{return await step("OBSERVE_FILTER",()=>observeRegionalCatalogFilter(p,{...spec,emit:uiEmit}));}
+        };
+        try{return await step("OBSERVE_FILTER",()=>observeRegionalCatalogFilter(p,{
+          ...spec,baseline,emit:uiEmit,onBaselineVerified
+        }));}
         catch(e){await diagnostic("filter_not_admitted");throw e;}
       },
       prepare:async opts=>{
