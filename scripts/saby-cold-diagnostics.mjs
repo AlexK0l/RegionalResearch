@@ -5,7 +5,7 @@ import {channel} from "node:diagnostics_channel";
 import {safeSabyTransferException} from "../src/sabyExportTransferDiagnostics.js";
 
 const symbol=x=>typeof x==="string"&&/^[A-Za-z][A-Za-z0-9_]{0,100}$/.test(x)&&!/\d{6}/.test(x)?x:undefined;
-const fields=new Set(("stage reason code status operation phase part pair scope route mode basis "+
+const fields=new Set(("stage reason code status operation phase part pair scope route mode basis registered_relation title_relation "+
   "parse_code owner_match legal_status independent_reason private_pair_basis method error result "+
   "action state event type category source filter reason_code kind timeout_reason").split(" "));
 const nested=new Set("list structure public_verification private_registry diagnostic export_guard ledger states private_diagnostic details layout selection about fleet".split(" "));
@@ -112,6 +112,12 @@ export function summarize(file){
       "stage12_card_fallback","stage12_export_cache_hit","stage12_local_receipt_reused"].includes(stage)&&
       !decisions.has(key))decisions.set(key,{row,pass,reason:stage});
     if(row&&event==="SABY_SECTION_REVIEW"&&!clicks.has(row)&&!decisions.has(key))decisions.set(key,{row,pass,reason:e.code});
+    if(event==="public_name_check"){
+      ctx.public_checks??=[];
+      if(ctx.public_checks.length<4)ctx.public_checks.push({reason:e.reason,registered:e.registered_relation,
+        title:e.title_relation,headings:e.heading_count,late_heading:e.late_heading,ogrn:e.ogrn_present});
+    }
+    if(event==="late_about")ctx.late_about=true;
     if(event==="name_sources")ctx.sources={compact:e.compact,full:e.full_label,short:e.short_label,
       ogrn:e.private_ogrn,catalog_found:e.catalog_found,catalog_eligible:e.catalog_eligible};
     if(event==="name_evidence"||event==="alias_refused")ctx[e.part==="xlsx"?"xlsx":"card"]=e.reason;
@@ -138,9 +144,10 @@ export function summarize(file){
     if(e.failure)add("exception",e.failure.code,undefined,{sites:e.failure.sites,previous:ctx.previous,history:ctx.history});
     if(event==="refused")add("refused",e.reason);
     if(stage==="stage12_export_rejected")add("xlsx",e.parse_code,ctx.xlsx||ctx.xlsx_check,
-      {check:ctx.xlsx_check,labels:ctx.labels,sources:ctx.sources,bytes:e.byte_count,recovery:e.recovery});
+      {check:ctx.xlsx_check,labels:ctx.labels,sources:ctx.sources,public_checks:ctx.public_checks,
+        late_about:ctx.late_about,bytes:e.byte_count,recovery:e.recovery});
     if(event==="SABY_SECTION_REVIEW")add("review",e.code,
-      e.code==="card_legal_name_unverified"?ctx.card||ctx.alias?.public||ctx.card_check:
+      e.code==="card_legal_name_unverified"?e.reason||ctx.card||ctx.alias?.public||ctx.card_check:
       e.code==="card_kpp_unverified"?ctx.owner?.pair:ctx.lookup?.reason,{scope:e.scope,...ctx});
     if(stage==="stage12_xlsx_session"&&e.export_guard?.enabled===false)add("guard",e.export_guard.reason,undefined,{guard:e.export_guard});
     if(event==="SABY_CATALOG_AUTO_COMPLETE"&&!["completed","fresh_region"].includes(e.status))

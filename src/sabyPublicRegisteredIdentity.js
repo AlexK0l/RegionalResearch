@@ -3,6 +3,8 @@
 //
 // This read-only module never writes data back to Stage 12, the final XLSX,
 // the checkpoint or the Saby authenticated account.
+import {channel} from "node:diagnostics_channel";
+const trace=channel("regionalresearch.saby.test");
 import {sabyInn,sabyNameMatches} from "./sabyEnrichment.js";
 import {auditLegalForm,auditCompareName} from "./sabyIdentityAudit.js";
 const compact=s=>String(s??"").normalize("NFKC")
@@ -296,7 +298,7 @@ export async function readSabyPublicProfile(browser,inn,kpp,sourceName,{timeoutM
     const trusted=()=>!denied&&canonicalSabyPublicRoute(tab.url(),inn,kpp);
     if(!trusted())return {status:"review",reason:"public_route_untrusted"};
     if(status!==200)return {status:"review",reason:"http_status_not_ok",diagnostic:{http_status:status}};
-    let previous=null;
+    let previous=null,waitingForHeading=null;
     let observation;
     const maxAttempts=Math.max(2,Math.min(12,Math.ceil(timeoutMs/1000)));
     for(let attempt=0;attempt<maxAttempts||previous!==null;attempt++){
@@ -349,6 +351,23 @@ export async function readSabyPublicProfile(browser,inn,kpp,sourceName,{timeoutM
           expectedInn:inn,expectedKpp:kpp,expectedName:sourceName,
           publicTitle:owner.title,records,url:tab.url()
         });
+        // The public H1 can mount after the labelled requisites. Only an
+        // absent heading is transient. A visible different title, a legal
+        // form conflict or a changed record cannot be waited away.
+        const binding=JSON.stringify(records);
+        if(waitingForHeading!==null&&binding!==waitingForHeading)
+          return {status:"review",reason:"public_identity_unstable",diagnostic};
+        if(!previous&&waitingForHeading===null&&owner.visible===0&&
+          records.length===1&&exact.length===1&&
+          (checked.status==="verified"||checked.reason==="name_not_matched_to_registered_entity")){
+          waitingForHeading=binding;
+          await tab.waitForTimeout(350);
+          continue;
+        }
+        if(trace.hasSubscribers&&!previous)trace.publish({event:"public_name_check",inn,reason:checked.reason,
+          registered_relation:diagnostic.name_vs_registered,title_relation:diagnostic.name_vs_public_title,
+          heading_count:owner.visible,late_heading:waitingForHeading!==null&&owner.visible>0,
+          ogrn_present:!!checked.official_ogrn});
         if(checked.status!=="verified"&&!previous)return {...checked,diagnostic};
         const signature=JSON.stringify(checked);
         if(previous)return previous===signature?{...checked,diagnostic}:
@@ -357,7 +376,7 @@ export async function readSabyPublicProfile(browser,inn,kpp,sourceName,{timeoutM
         await tab.waitForTimeout(300);
         continue;
       }
-      if(previous)return {status:"review",reason:"public_identity_unstable",diagnostic};
+      if(previous||waitingForHeading!==null)return {status:"review",reason:"public_identity_unstable",diagnostic};
       // Saby public pages can mount sections much later than
       // DOMContentLoaded. A single navigation-tab scroll can trigger lazy
       // section mounting, without requesting a different company.

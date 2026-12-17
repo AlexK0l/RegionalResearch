@@ -19,8 +19,7 @@ import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
 import {submitSabyCompanySearch} from "./sabySearch.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
 import {diagnoseSabyPrivateOwnerStructure} from "./sabyPrivateOwnerDiagnostic.js";
-import {classifySabyIpOwner,isSabyExplicitIp,sameSabyIpFullName} from "./sabyIpOwner.js";
-import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
+import {classifySabyIpOwner,sabyInputIssue} from "./sabyIpOwner.js";
 import {checkSabyReportNames} from "./sabyReportNameCheck.js";
 import {trySabyReviewRoute} from "./sabyReviewNavigation.js";
 const branchRE=new RegExp(SABY_BRANCH_MARKER_SOURCE,"iu");
@@ -104,14 +103,20 @@ export function selectDirectInnRow(rows){
 export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=null}={}){
  const inn=sabyInn(row?.["ИНН"]),name=String(row?.["Организация"]||"").trim(),kpps=priorKpps(row,inn);
  if(!inn||!name)fail("search_no_unique_result");
- if(inn.length===12&&!verifiedInnChecksum(inn))fail("card_ip_inn_unverified");
- if(inn.length===10&&isSabyExplicitIp(name))fail("card_identity_type_conflict");
+ const issue=sabyInputIssue(inn,name);
+ const inputFailure=()=>{
+   const code=issue==="ip_source_name_incomplete"?"card_legal_name_unverified":issue;
+   const error=new SabyIndividualReview(code);
+   error.inputIssue=issue;
+   throw error;
+ };
+ if(issue&&issue!=="ip_source_name_incomplete")inputFailure();
  if(inn.length===12?kpps.length>0:kpps.some(k=>!/^\d{9}$/.test(k))||new Set(kpps).size>1)fail("card_kpp_conflict");
  // An incomplete source cannot match any card under the full-name rule.
  // Keep the same company review and avoid a pointless search or reopen.
- if(inn.length===12&&!sameSabyIpFullName(name,name)){
-   emit({stage:"ip_source_name_incomplete"});
-   fail("card_legal_name_unverified");
+ if(issue==="ip_source_name_incomplete"){
+   emit({stage:issue});
+   inputFailure();
  }
  const started=performance.now();let submitted=false,stage="catalog",silentRecovered=false;
  const verifyAlias=async(card,unique)=>{

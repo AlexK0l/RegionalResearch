@@ -28,3 +28,17 @@ export function classifySabyIpOwner({inn,name,card,kpps=[]}={}){
   if(!sameSabyIpFullName(name,card.title))return "card_legal_name_unverified";
   return card.ceased?"company_ceased":"verified";
 }
+
+// A read-only second visit cannot supply a missing source name or repair a
+// contradictory identifier. This guard never verifies or completes a row.
+export function sabyInputIssue(inn,name){
+  if(/^\d{10}$/.test(inn)&&isSabyExplicitIp(name))return "card_identity_type_conflict";
+  if(!/^\d{12}$/.test(inn))return "";
+  if(!verifiedInnChecksum(inn))return "card_ip_inn_unverified";
+  return name&&!sameSabyIpFullName(name,name)?"ip_source_name_incomplete":"";
+}
+export function matchingSabyInputIssue(row,proof){
+  const inn=String(row?.["ИНН"]||"").trim(),name=String(row?.["Организация"]||"").trim();
+  return Boolean(name&&proof?.kind==="saby_input_review_v1"&&proof.name===name&&
+    proof.reason&&proof.reason===sabyInputIssue(inn,name));
+}

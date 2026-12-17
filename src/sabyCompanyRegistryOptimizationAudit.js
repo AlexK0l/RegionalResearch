@@ -1,3 +1,4 @@
+import {matchingSabyInputIssue} from "./sabyIpOwner.js";
 // Exact read-only projection of the outstanding full-card cursor.
  // Reuse the production gap and attempt rules; no browser, network,
  // receipt changes, or persistent checkpoint writes.
@@ -35,7 +36,8 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
   const active=e=>{
     const row=e.row,inn=sabyInn(row["ИНН"]),proof=state.scoped_empty_searches?.[inn];
     if(acceptedLegalStatusProof(row)||phase==="completed"||attempted.has(phase+":"+inn)||
-      phase==="retry"&&proof?.kind==="scoped_exact_query_empty_v1"&&proof.name===String(row["Организация"]||"").trim()&&
+      phase==="retry"&&(matchingSabyInputIssue(row,state.input_reviews?.[inn])||
+        proof?.kind==="scoped_exact_query_empty_v1"&&proof.name===String(row["Организация"]||"").trim())&&
       attempted.has("full:"+inn)&&Object.hasOwn(state.full_card_attempts,"full:"+inn))return null;
     let mask=fullCardNeeds(sabyWorkGaps(e,{allVehicleCategories:allVehicles}),phase,counts.get(inn));
     if(phase==="retry"&&state.xlsx_pipeline_id)

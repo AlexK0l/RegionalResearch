@@ -45,6 +45,8 @@ import {sabyContactRetryProof,applySabyContactRetryProof} from "./sabySectionRet
 import {createSabySweepClock,summarizeSabySweepAttempts} from "./sabyStageTiming.js";
 import {SabyBrowserSessionLost,isSabyBrowserSessionLost,requireSabyBrowserSession} from "./sabyBrowserSessionHealth.js";
 
+import {matchingSabyInputIssue} from "./sabyIpOwner.js";
+
 const LEGACY_PHASES=SABY_LEGACY_PHASES;
 const PHASE_LABELS={
   contacts:"Saby: телефоны и почта",
@@ -228,7 +230,7 @@ export async function runSabyContactFirst({
   const needs=(entry,phase)=>{
     if(ceased.has(entry))return {contacts:false,financials:false,trucks:false};
     const id=sabyInn(entry.row["ИНН"]);
-    if(fullCard&&phase==="retry"&&Object.hasOwn(scopedEmpty,id))
+    if(fullCard&&phase==="retry"&&(Object.hasOwn(scopedEmpty,id)||matchingSabyInputIssue(entry.row,inputReviews[id])))
       return {contacts:false,financials:false,trucks:false};
     let sections=fullCard?fullCardNeeds(gaps.get(entry),phase,fullCounts.get(id)):
       sectionNeeds(gaps.get(entry),phase,optimized,combineRetry,
@@ -246,7 +248,7 @@ export async function runSabyContactFirst({
   const observeRetryScheduling=(entry,sections,visitOmitted)=>{
     if(!retryScheduling||ceased.has(entry))return;
     const id=sabyInn(entry.row["ИНН"]);
-    if(Object.hasOwn(scopedEmpty,id))return; // separately counted exact search proof
+    if(Object.hasOwn(scopedEmpty,id)||Object.hasOwn(inputReviews,id))return; // separately counted
     const ordinary=fullCardNeeds(gaps.get(entry),"retry",fullCounts.get(id));
     recordSabyRetryScheduling(retryScheduling,id,ordinary,sections,visitOmitted);
   };
@@ -337,6 +339,15 @@ export async function runSabyContactFirst({
         attempted.has("full:"+inn)&&Object.hasOwn(state.full_card_attempts,"full:"+inn)?
         [[inn,{kind:proof.kind,name:proof.name}]]:[];
     }):[]);
+  // Only a committed pre-search refusal for the unchanged input suppresses
+  // a retry. Old unclassified refusals, DOM and network failures still retry.
+  const inputReviews=Object.create(null);
+  if(fullCard&&passState?.strategy===SABY_FULL_CARD_STRATEGY)for(const {row} of planned){
+    const inn=sabyInn(row["ИНН"]),proof=passState.input_reviews?.[inn];
+    if(attempted.has("full:"+inn)&&Object.hasOwn(state.full_card_attempts,"full:"+inn)&&
+       !attempted.has("retry:"+inn)&&matchingSabyInputIssue(row,proof))
+      inputReviews[inn]={kind:proof.kind,name:proof.name,reason:proof.reason};
+  }
   const ownerMap=phoneOwnersForResult(result);
   const phoneClaims=state.xlsx_pipeline_id?createSabyStage12PhoneClaims({result,owners:ownerMap,tracked:passState?.xlsx_phone_additions,restoredFrom}):null;
   const refreshClaims=change=>{
@@ -358,6 +369,7 @@ export async function runSabyContactFirst({
     combined_detail_attempts:{...state.combined_detail_attempts},
     ...(fullCard?{full_card_attempts:{...state.full_card_attempts},
       scoped_empty_searches:{...scopedEmpty},
+      ...(Object.keys(inputReviews).length?{input_reviews:structuredClone(inputReviews)}:{}),
       ...(state.xlsx_pipeline_id?{xlsx_contact_retry_proofs:{...contactRetryProofs},
         ...(retryScheduling?{xlsx_retry_scheduling:structuredClone(retryScheduling)}:{})}:{})}:{})});
   const snapshot=(returned=false)=>{
@@ -403,6 +415,7 @@ export async function runSabyContactFirst({
           legacyAttempts:attempted.size-Object.keys(state.full_card_attempts).length,
           retryPending:planned.filter(e=>any(needs(e,"retry"))&&!attempted.has("retry:"+sabyInn(e.row["ИНН"]))).length,
           retrySkippedScopedEmpty:Object.keys(scopedEmpty).length,
+          retrySkippedInputReview:Object.keys(inputReviews).length,
           xlsxContactRetryProofs:Object.keys(contactRetryProofs).length,
           retryFleetAvailabilityDeferred:availabilityRetry?planned.filter(e=>{
             const id=sabyInn(e.row["ИНН"]);
@@ -733,7 +746,8 @@ export async function runSabyContactFirst({
           }
           // Do not log raw browser errors or private page contents.
           log("SABY_SECTION_REVIEW",{inn,phase,scope:consecutive?"systemic":"company",
-            code:error instanceof SabyReview?error.code:"unexpected_error"});
+            code:error instanceof SabyReview?error.code:"unexpected_error",
+            ...(error instanceof SabyReview&&error.inputIssue?{reason:error.inputIssue}:{})});
         }else{
           const relevant=(sections.contacts&&record?.contacts?.status==="collected")||
             (sections.trucks&&(record?.trucks?.status==="verified"||
@@ -809,7 +823,16 @@ export async function runSabyContactFirst({
             if(ownershipLost){
               state.stats.systemicErrors++;
               log("SABY_SECTION_REVIEW",{inn,phase,scope:"systemic",code:"card_changed_all_requested"});
-            }else state.stats.companyReviews++;
+            }else{
+              state.stats.companyReviews++;
+              // Every increment has a matching event, even when the
+              // browser succeeded and no enrichment could be accepted.
+              const code=!relevant?"no_usable_requested_fields":
+                applied?.reason==="identity_mismatch"?"enrichment_identity_mismatch":"enrichment_not_applied";
+              log("SABY_SECTION_REVIEW",{inn,phase,scope:"company",code,
+                contacts_requested:!!sections.contacts,fleet_requested:!!sections.trucks,
+                financials_requested:!!sections.financials,owner_verified:record?.identity?.verified===true});
+            }
           }
           // Separate full fleet outcomes from contact-only/quick visits.
           // Emit fixed categories, not raw Playwright errors or page data.
@@ -830,6 +853,10 @@ export async function runSabyContactFirst({
         // gaps unresolved. Another pass may retry it at most once.
         if(fullCard){
           commitFullCardVisit(state,fullCounts,key,sections);
+          if(phase==="full"&&error instanceof SabyReview&&error.scope==="company"&&error.inputIssue){
+            const proof={kind:"saby_input_review_v1",name:String(row["Организация"]||"").trim(),reason:error.inputIssue};
+            if(matchingSabyInputIssue(row,proof))inputReviews[inn]=proof;
+          }
           if(phase==="full"&&error instanceof SabyReview&&error.scopedEmptyVerified===true&&
              error.code==="search_confirmed_empty"&&error.scope==="company")
             scopedEmpty[inn]={kind:"scoped_exact_query_empty_v1",name:String(row["Организация"]||"").trim()};

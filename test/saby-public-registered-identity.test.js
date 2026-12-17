@@ -456,3 +456,43 @@ test("persistent Saby profile remains separate from a real Chromium public tab, 
   assert.equal((await verifyIsolated(privatePage,inn,kpp,source)).reason,"public_route_untrusted");
   assert.equal(loads,2);assert.equal(browser.contexts().length,1);
 });
+
+test("late public H1 must bind to unchanged requisites and survive two positive snapshots on one tab",async()=>{
+  const exercise=async frames=>{
+    const f=fakeBrowser(),tab=await f.page.context().newPage();
+    let seen=0;
+    tab.evaluate=async()=>({body:text,...frames[seen++]});
+    const result=await verifyPublicSabyIdentity({context:()=>({newPage:async()=>tab})},inn,kpp,source);
+    return {reason:result.reason,seen,opened:f.stats().opened};
+  };
+  const blank={title:"",titles:[]},ok={title:short},foreign={title:"Иная компания, АО"};
+  assert.deepEqual(await exercise([blank,ok,ok]),{reason:"same_public_profile_short_and_registered_name",seen:3,opened:1});
+  assert.deepEqual(await exercise([foreign,ok]),{reason:"name_not_matched_to_registered_entity",seen:1,opened:1});
+  assert.equal((await exercise([blank,ok,foreign])).reason,"public_identity_unstable");
+  assert.equal((await exercise([blank,{...ok,body:text.replaceAll(kpp,"111101001")}])).reason,"public_identity_unstable");
+  assert.equal((await exercise([blank,{...ok,body:""}])).reason,"public_identity_unstable");
+  assert.equal((await exercise([blank,blank,ok])).reason,"name_not_matched_to_registered_entity");
+});
+test("public mismatch diagnostics carry both name relations without actual titles, credentials or identifiers",async t=>{
+  const {observe,summarize}=await import("../scripts/saby-cold-diagnostics.mjs");
+  const fs=await import("node:fs"),os=await import("node:os"),path=await import("node:path");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-name-detail-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,"events"),stream=observe(file,[inn],()=>{});
+  try{
+    stream.record("begin",{key:"full:"+inn,operation:"prepare"});
+    const f=fakeBrowser({title:"Другая компания, АО"});
+    const result=await verifyPublicSabyIdentity(f.page,inn,kpp,source);
+    assert.equal(result.reason,"name_not_matched_to_registered_entity");
+    stream.record("alias_refused",{inn,reason:result.reason});
+    stream.record("SABY_SECTION_REVIEW",{inn,phase:"full",scope:"company",code:"card_legal_name_unverified"});
+  }finally{stream.close();}
+  const raw=fs.readFileSync(file,"utf8");
+  for(const s of [inn,kpp,ogrn,source,full,"Другая компания","https://"])assert.ok(!raw.includes(s));
+  const result=summarize(file).cases.find(c=>c.kind==="review");
+  assert.equal(result.detail,"name_not_matched_to_registered_entity");
+  assert.equal(result.public_checks.length,1);
+  assert.equal(result.public_checks[0].headings,1);
+  assert.equal(result.public_checks[0].title,"different");
+  assert.ok(result.public_checks[0].registered);
+});

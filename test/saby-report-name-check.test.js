@@ -424,3 +424,30 @@ test("menu About rechecks exact workbook bytes once with no second order, reject
   const y=menuAbout("История изменений",{ogrn:"1027739058258"});y.row.Организация=short;
   await assert.rejects(parseSabyReportOnce(y),/MISMATCH_FULL_SHORT_NAME/);
 });
+
+test("missing About widget gets one same-card observation, never a new order or a relaxed owner check",async()=>{
+  for(const sheet of [false,true]){
+    const x=menuAbout("История изменений");
+    if(sheet)x.row.Организация=short;
+    const initial=structuredClone(x.ticket);
+    delete x.scope.about;
+    let waits=0;
+    x.page.waitForTimeout=async()=>{if(++waits===1)x.scope.about={inn,kpp};};
+    if(sheet){
+      const o=await parseSabyReportOnce(x);
+      assert.equal(o.file_sha256,hash(x.bytes));assert.equal(o.registered_name_check.basis,"saby_public_pair");
+    }else assert.equal((await checkSabyReportNames(x)).reason,"saby_public_pair");
+    assert.deepEqual(x.calls,["read","read","profile","closed","read","read"]);
+    assert.deepEqual(x.ticket,initial);
+  }
+  for(const change of [x=>{},x=>x.scope.about={inn,kpp:"770201001"},x=>x.page.url=()=>route+"#other",
+    x=>{x.scope.about={inn,kpp};x.scope.text+="\nОГРН "+ogrn;},
+    x=>{x.scope.about={inn,kpp};x.scope.title="Изменённый заголовок, ООО";}]){
+    const x=menuAbout("История изменений");
+    delete x.scope.about;
+    let waits=0;
+    x.page.waitForTimeout=async()=>{waits++;change(x);};
+    assert.equal((await checkSabyReportNames(x)).ok,false);
+    assert.ok(!x.calls.includes("profile"));assert.equal(waits,1);
+  }
+});

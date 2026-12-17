@@ -774,3 +774,67 @@ test("a verified partial visit retains useful data and does not trip total-loss 
   assert.equal(out.stats.circuitOpen,false);
   assert.equal(out.stats.systemicErrors,0);
 });
+
+test("every review increment emits one reason, including a card without usable data and a rejected enrichment",async t=>{
+  const events=[];
+  t.mock.method(console,"info",line=>{
+    if(line.startsWith("[SABY_SECTION_REVIEW] "))events.push(JSON.parse(line.slice(line.indexOf("{"))));
+  });
+  const out=await runSabyContactFirst({result:result(),env:fullEnv,sessionRunner,collectSections:async(_p,r,s,sections)=>{
+    const x=record(r,sections);
+    if(r["ИНН"]===innA){
+      x.contacts={status:"missing"};x.financials={status:"missing"};x.trucks={status:"missing"};
+    }else x.identity.name="ООО Постороннее";
+    return x;
+  }});
+  assert.equal(out.stats.review,4);
+  assert.equal(events.length,out.stats.review);
+  assert.equal(events.filter(x=>x.code==="no_usable_requested_fields").length,2);
+  assert.equal(events.filter(x=>x.code==="enrichment_identity_mismatch").length,2);
+  assert.ok(events.every(e=>e.scope==="company"));
+  assert.equal(out.stats.verified,0);
+  assert.doesNotMatch(JSON.stringify(events),/Постороннее|Альфа|Бета/);
+});
+
+test("incomplete IP and an IP with a company INN stay unresolved without repeated visits after resume",async()=>{
+  const {SabyReview,openSabyExportCard}=await import("../src/sabyBrowser.js");
+  const {openSabyIndividualCard}=await import("../src/sabyIndividualLookup.js");
+  const settings={exportFirstResult:true,publicIdentityFallback:true};
+  const name="ИП Примеров П.П.",ip="123456789047";
+  const issue=await openSabyExportCard(null,{inn:innA,name},settings).catch(e=>e);
+  assert.ok(issue instanceof SabyReview);
+  assert.equal(issue.code,"card_identity_type_conflict");
+  assert.equal(issue.inputIssue,issue.code);
+  const a=await openSabyIndividualCard(null,{"ИНН":ip,"Организация":name},settings).catch(e=>e);
+  const incomplete=new SabyReview("redacted",a);
+  assert.equal(incomplete.inputIssue,"ip_source_name_incomplete");
+  const db=result([innA,ip].map(inn=>({...row(inn,"ИП"),"Организация":name})));
+  let saved;const calls=[];
+  const collector=async(_p,r)=>{
+    calls.push(r["ИНН"]);
+    throw r["ИНН"]===ip?incomplete:issue;
+  };
+  await assert.rejects(runSabyContactFirst({result:db,env:fullEnv,sessionRunner,collectSections:collector,
+    persistCheckpoint:async(_phase,p)=>{saved=structuredClone(p);
+      if(p.saby_pass_state.attempted.length===2)throw new MemoryPauseError();}}),isMemoryPause);
+  const resume=async cp=>runSabyContactFirst({result:cp.final_result,env:fullEnv,passState:cp.saby_pass_state,
+    sessionRunner,collectSections:collector});
+  const out=await resume(structuredClone(saved));
+  assert.equal(calls.length,2);
+  assert.equal(out.stats.review,2);
+  assert.equal(out.stats.retrySkippedInputReview,2);
+  assert.equal(out.stats.fullSweepCompleted,true);
+  assert.deepEqual(new Set(out.deferredInns),new Set([innA,ip]));
+  assert.deepEqual(out.completedInns,[]);
+  assert.ok(out.passState.attempted.every(x=>x.startsWith("full:")));
+  const corrected=structuredClone(saved);
+  corrected.final_result.direct_buyers.find(r=>r["ИНН"]===ip)["Организация"]="ИП Примеров Пётр Петрович";
+  const restored=await resume(corrected);
+  assert.deepEqual(calls.slice(2),[ip]);
+  assert.equal(restored.stats.retrySkippedInputReview,1);
+  const old=structuredClone(saved);
+  delete old.saby_pass_state.input_reviews;
+  const legacy=await resume(old);
+  assert.equal(legacy.stats.retrySkippedInputReview,0);
+  assert.equal(legacy.passState.attempted.length,4);
+});

@@ -117,15 +117,36 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
     if(invalid(name)||invalid(title)||!shortInput&&!sameSabyExplicitLegalForm(name,title))
       return veto("saby_scope_unsupported",invalid(name)?"source_name_invalid":invalid(title)?"title_invalid":"legal_form_not_proven");
     if(numberedLegalNameConflict(name,title))return reject("saby_number_conflict");
-    const read=async()=>{
+    const read=async(first=false)=>{
       if(page.url()!==route){observe("route_changed");return null;}
       const x=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
       if(!x){observe("no_owner_root");return null;}
       if(page.url()!==route){observe("route_changed");return null;}
       if(x.title!==title){observe("title_changed");return null;}
-      return readBlock(x,inn,kpp,observe);
+      let failure;
+      const block=readBlock(x,inn,kpp,(reason,pair)=>{failure={reason,pair};});
+      if(block)return block;
+      if(first&&failure?.reason==="no_requisite_block"&&!x.about){
+        // A text pair can render one frame before the About widget. Keep
+        // the SAME page, private title and text. Never wait out a conflict,
+        // authorize by text alone or reuse the first snapshot as a recheck.
+        const original=x.text;
+        await page.waitForTimeout(350);
+        if(page.url()!==route){observe("route_changed");return null;}
+        const y=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
+        if(page.url()!==route||!y||y.title!==title||y.text!==original){
+          observe("private_snapshot_changed");return null;
+        }
+        if(y.about){
+          const fresh=readBlock(y,inn,kpp,observe);
+          if(fresh&&trace.hasSubscribers)trace.publish({event:"late_about",inn,part});
+          return fresh;
+        }
+      }
+      observe(failure?.reason||"private_block_unavailable",failure?.pair);
+      return null;
     };
-    const block=await read();
+    const block=await read(true);
     if(!block)return reject("saby_private_conflict");
     const candidate=typeof lookupRegistration==="function"?await lookupRegistration({inn}):null;
     const catalog=eligibleRegistrationHint({row:shortInput?{...row,"Организация":title}:row,

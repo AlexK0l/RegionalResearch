@@ -76,7 +76,7 @@ import {expandSabyOwnContacts,recoverSabyDisclosureCard} from "./sabyContactDisc
 // contractor from tripping the circuit breaker for a site-wide failure.
 // Default is 'systemic' until the precise call site proves company-specific.
 export class SabyReview extends Error {
-  constructor(message,{scope="systemic",code="review",scopedEmptyVerified=false}={}) {
+  constructor(message,{scope="systemic",code="review",scopedEmptyVerified=false,inputIssue=""}={}) {
     super(message);
     this.name="SabyReview";
     this.scope=scope==="company"?"company":"systemic";
@@ -86,7 +86,12 @@ export class SabyReview extends Error {
       "search_input_failed","search_confirmed_empty",
       "search_service_unavailable","search_loading_stalled",
       "search_zero_unconfirmed","card_legal_name_unverified","card_kpp_unverified","card_kpp_conflict",
-      "card_branch_scope_unverified","company_ceased"]).has(code)?code:"review";
+      "card_branch_scope_unverified","company_ceased","card_identity_type_conflict",
+      "card_ip_inn_unverified","export_pipeline_deferred"]).has(code)?code:"review";
+    if(this.scope==="company"&&(
+      (inputIssue==="ip_source_name_incomplete"&&this.code==="card_legal_name_unverified")||
+      (["card_identity_type_conflict","card_ip_inn_unverified"].includes(inputIssue)&&inputIssue===this.code)
+    ))this.inputIssue=inputIssue;
     this.scopedEmptyVerified=this.code==="search_confirmed_empty"&&this.scope==="company"&&scopedEmptyVerified===true;
   }
 }
@@ -332,7 +337,7 @@ async function openCompany(page, row, settings, timing=null) {
       emit:e=>console.info("[SABY_INDIVIDUAL_LOOKUP] "+JSON.stringify(e))});}
     catch(e){
       if(e instanceof SabyIndividualReview)throw new SabyReview("Saby: "+e.code,
-        {scope:e.scope,code:e.code,scopedEmptyVerified:e.scopedEmptyVerified});
+        {scope:e.scope,code:e.code,scopedEmptyVerified:e.scopedEmptyVerified,inputIssue:e.inputIssue});
       throw e;
     }
   }
