@@ -48,12 +48,12 @@ function fakeBrowser({rows=1,initial=catalog,scopedText=privateText}={}){
       actions.push("private");
       return {title,text:scopedText,headings:[title]};
     },
-    context:()=>({newPage:async()=>{
+    context:()=>({browser:()=>({newContext:async()=>({route(){},routeWebSocket(){},on(){},close:async()=>{},newPage:async()=>{
       let current;
       return {goto:async u=>{assert.equal(new URL(u).hostname,"saby.ru");
           actions.push("public");current="https://saby.ru/";return {status:()=>200};},
         url:()=>current,evaluate:async()=>record,close:async()=>{}};
-    }})};
+    }})})})};
   return {page,actions,events,options:{emit:x=>events.push(x)}};
 }
 

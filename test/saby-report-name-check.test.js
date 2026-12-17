@@ -223,3 +223,45 @@ test("partial panels, duplicate owners and names outside the bound block never c
     assert.equal((await checkSabyReportNames(x)).ok,false);
   }
 });
+
+function publicWorkbook(options={}){
+  const x=input(short),legal="ООО Региональные перевозки и логистика";
+  x.bytes=bytes(legal);
+  x.scope.text=x.scope.text.split("Полное наименование")[0];
+  const publicUrl="https://saby.ru/profile/"+inn+"-"+kpp;
+  const tab={goto:async url=>{
+    assert.equal(url,publicUrl);
+    x.calls.push("profile");
+    options.onOpen?.(x);
+    return {status:()=>options.status??200};
+  },url:()=>options.url??publicUrl,waitForTimeout:async()=>{},
+  evaluate:async()=>({title:options.short??title,body:["Реквизиты","Название",options.legal??legal,
+      "ИНН",inn,"КПП",kpp,"ОГРН",options.ogrn??ogrn].join("\n")})};
+  const browser={newContext:async()=>({newPage:async()=>tab,on(){},route(){},routeWebSocket(){},
+    close:async()=>x.calls.push("closed")})};
+  x.page.context=()=>({browser:()=>browser});
+  return x;
+}
+test("a submitted workbook with an opaque short name can use both exact Saby profile labels once",async()=>{
+  const x=publicWorkbook(),result=await parseSabyReportOnce(x);
+  assert.equal(result.registered_name_check.basis,"saby_public_pair");
+  assert.equal(result.file_sha256,hash(x.bytes));
+  assert.deepEqual(x.calls,["read","profile","closed","read","read"]);
+  assert.equal(x.ticket.state,"submitted");
+  assert.equal(x.ticket.owner.registered_alias,undefined);
+});
+test("no restoration from just one caption, a changed ID, denied profile or another private owner",async()=>{
+  for(const opts of [{short:"Другая, ООО"},{legal:"ООО Другое"},{ogrn:"1027739058258"},
+    {ogrn:""},{status:403},{url:"https://saby.ru/"},{onOpen:x=>x.scope.title="Изменилось, ООО"},
+    {onOpen:x=>x.page.url=()=>route+"#other"},{onOpen:x=>x.ticket.receipt_key="f".repeat(64)}]){
+    const x=publicWorkbook(opts);
+    await assert.rejects(parseSabyReportOnce(x),/FULL_SHORT_NAME/);
+    assert.equal(x.calls.filter(c=>c==="profile").length,1);
+    assert.equal(x.calls.filter(c=>c==="closed").length,1);
+  }
+  for(const state of ["fallback","uncertain","ready","parsed"]){
+    const x=publicWorkbook();x.ticket.state=state;
+    await assert.rejects(parseSabyReportOnce(x),/FULL_SHORT_NAME/);
+    assert.deepEqual(x.calls,[]);
+  }
+});

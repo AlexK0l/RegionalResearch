@@ -244,37 +244,63 @@ export function safeSabyVisibleRequisitesText(text) {
   return matches.slice(-12).map(m=>value.slice(m.index,m.index+6500)).join("\n");
 }
 
-/** Read a canonical public profile in a separate tab, preserve original tab.
- * Return only allowlisted fields; never persist HTML, page text, cookies,
- * contact details, or remote addresses.
- */
-export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
-  timeoutMs=14000
-}={}) {
+// A signed-in profile can navigate away from the public company document.
+// Keep this read separate from all session cookies and export permissions.
+// Never follow a redirect, even when a subresource tries to leave Saby.
+export function allowedSabyProfileRequest(req,target){
+  try{
+    const url=req.url(),u=new URL(url);
+    if(req.method()!=="GET"||req.redirectedFrom()||u.protocol!=="https:"||
+       !/^(?:[a-z0-9-]+[.])*saby[.]ru$/.test(u.hostname)||u.port||u.username||u.password)return false;
+    if(req.isNavigationRequest())return req.resourceType()==="document"&&url===target;
+    return ["script","stylesheet","font","xhr","fetch"].includes(req.resourceType());
+  }catch{return false;}
+}
+
+export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,options){
+  let browser;
+  try{browser=page.context().browser();}catch{}
+  return readSabyPublicProfile(browser,inn,kpp,sourceName,options);
+}
+
+export async function readSabyPublicProfile(browser,inn,kpp,sourceName,{timeoutMs=14000}={}){
   const url=sabyPublicProfileRoute(inn,kpp);
   if(!url||!sourceName)return {status:"review",reason:"invalid_request"};
-  if(typeof page?.context!=="function")
+  if(typeof browser?.newContext!=="function")
     return {status:"review",reason:"browser_context_unavailable"};
-  let tab;
-  let diagnostic=null;
+  let isolated,tab,diagnostic=null,denied=false;
   try {
-    tab=await page.context().newPage();
-    // Reject redirects to an unrelated origin before a document is loaded.
-    if(typeof tab.route==="function")await tab.route("**/*",route=>{
-      const u=new URL(route.request().url());
-      return u.protocol==="https:"&&/^(?:[a-z0-9-]+[.])*saby[.]ru$/.test(u.hostname)&&
-        !u.port&&!u.username&&!u.password?route.continue():route.abort();
+    isolated=await browser.newContext({acceptDownloads:false,serviceWorkers:"block",locale:"ru-RU",
+      storageState:{cookies:[],origins:[]}});
+    await isolated.routeWebSocket("**/*",socket=>socket.close());
+    await isolated.route("**/*",async route=>{
+      const req=route.request();
+      if(!allowedSabyProfileRequest(req,url)){
+        if(req.isNavigationRequest()&&req.frame()===tab?.mainFrame())denied=true;
+        return route.abort().catch(()=>{});
+      }
+      let res;
+      try{
+        res=await route.fetch({maxRedirects:0,timeout:Math.min(12000,timeoutMs)});
+        if(res.status()>=300&&res.status()<400){
+          if(req.isNavigationRequest())denied=true;
+          await route.abort();
+        }else await route.fulfill({response:res});
+      }catch{await route.abort().catch(()=>{});}
+      finally{if(res)await res.dispose().catch(()=>{});}
     });
-    const response=await tab.goto(url,{
-      waitUntil:"domcontentloaded",timeout:Math.min(20000,timeoutMs)
-    });
+    tab=await isolated.newPage();
+    isolated.on("page",other=>{if(other!==tab)other.close().catch(()=>{});});
+    const response=await tab.goto(url,{waitUntil:"domcontentloaded",timeout:Math.min(20000,timeoutMs)});
     const status=Number(response?.status?.()||0);
-    if(!canonicalSabyPublicRoute(tab.url(),inn,kpp))
-      return {status:"review",reason:"public_route_untrusted"};
+    const trusted=()=>!denied&&canonicalSabyPublicRoute(tab.url(),inn,kpp);
+    if(!trusted())return {status:"review",reason:"public_route_untrusted"};
+    if(status!==200)return {status:"review",reason:"http_status_not_ok",diagnostic:{http_status:status}};
+    let previous=null;
     let observation;
     const maxAttempts=Math.max(2,Math.min(12,Math.ceil(timeoutMs/1000)));
-    for(let attempt=0;attempt<maxAttempts;attempt++){
-      if(!canonicalSabyPublicRoute(tab.url(),inn,kpp))
+    for(let attempt=0;attempt<maxAttempts||previous!==null;attempt++){
+      if(!trusted())
         return {status:"review",reason:"public_route_untrusted",diagnostic};
       observation=await tab.evaluate(()=>{
         const headings=[...document.querySelectorAll("h1")];
@@ -308,8 +334,7 @@ export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
       diagnostic.public_source_h1_matched=owner.matched;
       diagnostic.requisite_layout=diagnoseSabyPublicRequisiteLayout(
         safeSabyVisibleRequisitesText(observation.body));
-      if(status && status!==200)
-        return {status:"review",reason:"http_status_not_ok",diagnostic};
+      if(!trusted())return {status:"review",reason:"public_route_untrusted",diagnostic};
       if(diagnostic.challenge_observed)
         return {status:"review",reason:"public_page_challenge",diagnostic};
       const records=extractSabyPublicRequisites(
@@ -324,8 +349,15 @@ export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
           expectedInn:inn,expectedKpp:kpp,expectedName:sourceName,
           publicTitle:owner.title,records,url:tab.url()
         });
-        return {...checked,diagnostic};
+        if(checked.status!=="verified"&&!previous)return {...checked,diagnostic};
+        const signature=JSON.stringify(checked);
+        if(previous)return previous===signature?{...checked,diagnostic}:
+          {status:"review",reason:"public_identity_unstable",diagnostic};
+        previous=signature;
+        await tab.waitForTimeout(300);
+        continue;
       }
+      if(previous)return {status:"review",reason:"public_identity_unstable",diagnostic};
       // Saby public pages can mount sections much later than
       // DOMContentLoaded. A single navigation-tab scroll can trigger lazy
       // section mounting, without requesting a different company.
@@ -349,10 +381,10 @@ export async function verifyPublicSabyIdentity(page,inn,kpp,sourceName,{
       "requisites_unavailable";
     return {status:"review",reason,diagnostic};
   } catch {
-    return {status:"review",reason:"public_page_unavailable",
+    return {status:"review",reason:denied?"public_route_untrusted":"public_page_unavailable",
       ...(diagnostic?{diagnostic}:{})};
   } finally {
-    if(tab)await tab.close().catch(()=>{});
+    if(isolated)await isolated.close().catch(()=>{});
   }
 }
 

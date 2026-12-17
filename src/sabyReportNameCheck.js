@@ -9,6 +9,7 @@ import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {normalizedSabyNativeNames} from "./sabyNativeRegisteredNames.js";
 import {scanSabyPrivateRegistryOwner,recoverSabyDetailRequisitePair,
   extractSabyPrivateRegistryTriplet} from "./sabyPublicIdentityFallback.js";
+import {verifyPublicSabyIdentity} from "./sabyPublicRegisteredIdentity.js";
 import {eligibleRegistrationHint} from "./sabyRegistrationHint.js";
 import {takeSabyRejectedLabels} from "./sabyExportWorkbook.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
@@ -111,25 +112,37 @@ async function scopedCheck({page,row,inn,kpp,title,route,lookupRegistration},she
     const labelled=Boolean(block.full&&block.short||
       block.full&&sameRegisteredName(title,short)&&!sameRegisteredName(title,full)||
       block.short&&sameRegisteredName(title,full)&&!sameRegisteredName(title,short));
-    if(!labelled){
-      if(!catalog)return reject("saby_pair_missing");
-      // The exact catalog row must confirm the currently visible title.
-      // Without both labels, require every word or initial, in order.
-      // A bare ambiguous initialism is insufficient to order a report.
-      if(!sameRegisteredName(candidate.name,title)||!sabyAnchoredHeadNames(full,short)||
-        !sheet&&!block.full&&!sameRegisteredName(full,short)&&
-          !sufficientCaption(full,short))return reject("saby_pair_unproven");
+    const anchored=catalog&&sameRegisteredName(candidate.name,title)&&sabyAnchoredHeadNames(full,short)&&
+      (sheet||block.full||sameRegisteredName(full,short)||sufficientCaption(full,short));
+    let proof=ogrn;
+    if(!labelled&&!anchored){
+      // Only after a real submitted XLSX failed on the full/short pair.
+      // No new order, extra authenticated card or inferred abbreviation.
+      // Require BOTH exact captions, a registered OGRN and a fresh re-read
+      // of the very same private card after the isolated public read.
+      if(!sheet||!sameRegisteredName(title,short))return reject(catalog?"saby_pair_unproven":"saby_pair_missing");
+      const record=await verifyPublicSabyIdentity(page,inn,kpp,title,{timeoutMs:8000});
+      if(record.status!=="verified")return reject("saby_public_pair_unavailable");
+      const reg=record.official_ogrn;
+      if(record.official_inn!==inn||record.official_kpp!==kpp||
+        !/^[1-5]\d{12}$/.test(reg)||normalizedOgrn(reg)!==reg||
+        ogrn&&reg!==ogrn||sheet.ogrn&&reg!==sheet.ogrn||conflict(row,inn,kpp,reg)||
+        [record.official_name,record.public_short_name].some(invalid)||
+        !sameRegisteredName(record.official_name,full)||!sameRegisteredName(record.public_short_name,short)||
+        !sameSabyExplicitLegalForm(record.official_name,full)||
+        !sameSabyExplicitLegalForm(record.public_short_name,short))return reject("saby_public_pair_conflict");
+      proof=reg;
     }
-    const method=labelled?"registered_saby_private_requisites":"registered_saby_catalog_pair";
+    const method=labelled?"registered_saby_private_requisites":anchored?"registered_saby_catalog_pair":"registered_public_requisites";
     const alias=normalizedSabyNativeNames({name:sheet?title:name,registered_alias:{method,full_name:full,visible_name:short}});
     if(!alias)return reject("saby_label_conflict");
     const stable=async()=>JSON.stringify(await read())===JSON.stringify(block);
     await page.waitForTimeout(350);
     if(!await stable()||!await stable())return reject("saby_private_unstable");
-    return {ok:true,reason:labelled?"saby_labelled_pair":"saby_catalog_pair",alias,ogrn,
+    return {ok:true,reason:labelled?"saby_labelled_pair":anchored?"saby_catalog_pair":"saby_public_pair",alias,ogrn:proof,
       ...(catalog?{catalog_payload_sha256:catalog.catalog_payload_sha256}:{}),
       identity:{inn,kpp,name,verified:true,registered_name:full,public_title:short,
-        verification:method,private_pair_basis:labelled?"saby_scoped_labels":"saby_scoped_catalog"}};
+        verification:method,private_pair_basis:labelled?"saby_scoped_labels":anchored?"saby_scoped_catalog":"saby_scoped_public"}};
   }catch{return reject("saby_verification_unavailable");}
 }
 function sufficientCaption(full,short){

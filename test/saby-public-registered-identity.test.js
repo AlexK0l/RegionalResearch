@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   sabyPublicProfileRoute,canonicalSabyPublicRoute,
   extractSabyPublicRequisites,compareSabyPublicRequisites,
-  verifyPublicSabyIdentity,safeSabyPublicLoadDiagnostic,
+  verifyPublicSabyIdentity as verifyIsolated,allowedSabyProfileRequest,safeSabyPublicLoadDiagnostic,
   safeSabyVisibleRequisitesText,diagnoseSabyPublicRequisiteLayout,
   selectSabyPublicOwnerTitle
 } from "../src/sabyPublicRegisteredIdentity.js";
@@ -122,6 +122,17 @@ test("two public H1 headings: use only unique visible strict source-name match",
   assert.equal(wrongForm.reason,"name_not_matched_to_registered_entity");
 });
 
+function isolatedFixture(page,log=[]){
+  let tab;
+  const browser={async newContext(options){
+    log.push(options);
+    return {route:async()=>{},routeWebSocket:async()=>{},on:()=>{},
+      newPage:async()=>tab=await page.context().newPage(),close:async()=>{log.push("closed");await tab?.close();}};
+  }};
+  return {context:()=>({browser:()=>browser,newPage:()=>assert.fail("private context")})};
+}
+const verifyPublicSabyIdentity=(page,...args)=>verifyIsolated(isolatedFixture(page),...args);
+
 function fakeBrowser({
   body=text,title=short,titles=null,
   landed=route
@@ -132,7 +143,7 @@ function fakeBrowser({
       context:()=>({newPage:async()=>{
         opened++;
         return {
-          goto:async url=>{requested=url;},
+          goto:async url=>{requested=url;return {status:()=>200};},
           url:()=>landed,
           evaluate:async()=>({body,title,...(titles?{titles}:{})}),
           waitForTimeout:async()=>{},
@@ -182,18 +193,33 @@ test("unmatched Saby public names cannot call a secondary provider, even if inje
     assert.deepEqual(stats(),{opened:1,closed:1,requested:route});
   }
 });
-test("Saby public tab refuses an outbound navigation or a lookalike origin",async()=>{
-  let handler;
-  const {page}=fakeBrowser();
-  const tab=await page.context().newPage();
-  tab.route=async(p,h)=>{handler=h;};
-  await verifyPublicSabyIdentity({context:()=>({newPage:async()=>tab})},inn,kpp,source);
-  const allow=url=>handler({request:()=>({url:()=>url}),continue:()=>true,abort:()=>false});
+test("only the exact Saby document and first-party GET resources are permitted",()=>{
+  const allow=(url,method="GET",type="document",redirect=null)=>allowedSabyProfileRequest({
+    url:()=>url,method:()=>method,resourceType:()=>type,isNavigationRequest:()=>type==="document",
+    redirectedFrom:()=>redirect},route);
   assert.equal(allow(route),true);
-  for(const url of ["https://saby.ru.example.org/","https://example.org/","http://saby.ru/","https://login@saby.ru/"])
+  assert.equal(allow("https://cdn.saby.ru/x","GET","script"),true);
+  for(const url of ["https://saby.ru.example.org/","https://example.org/","http://saby.ru/","https://login@saby.ru/","https://saby.ru/",route+"9"])
     assert.equal(allow(url),false);
+  assert.equal(allow(route,"POST"),false);
+  assert.equal(allow(route,"GET","document",{}),false);
+  assert.equal(allow("https://other.invalid/x","GET","script"),false);
 });
-
+test("public verification creates an empty, download-disabled browser context and never borrows the private tab",async()=>{
+  const log=[],fixture=fakeBrowser();
+  assert.equal((await verifyIsolated(isolatedFixture(fixture.page,log),inn,kpp,source)).status,"verified");
+  assert.deepEqual(log,[{acceptDownloads:false,serviceWorkers:"block",locale:"ru-RU",storageState:{cookies:[],origins:[]}},"closed"]);
+  assert.equal((await verifyIsolated(fixture.page,inn,kpp,source)).reason,"browser_context_unavailable");
+  assert.equal(fixture.stats().opened,1);
+});
+test("late change of the public record vetoes the first matching snapshot",async()=>{
+  const fixture=fakeBrowser(),tab=await fixture.page.context().newPage();
+  let n=0;
+  tab.evaluate=async()=>({body:++n===1?text:text.replaceAll(kpp,"111101001"),title:short});
+  const result=await verifyPublicSabyIdentity({context:()=>({newPage:async()=>tab})},inn,kpp,source);
+  assert.equal(result.reason,"public_identity_unstable");
+  assert.equal(n,2);
+});
 test("public browser verified request preserves original tab and closes child tab",async()=>{
   const {page,stats}=fakeBrowser();
   const result=await verifyPublicSabyIdentity(page,inn,kpp,source);
@@ -262,8 +288,8 @@ test("public Saby profile waits for lazy-loaded requisites after DOMContentLoade
   assert.equal(result.status,"verified");
   assert.equal(result.official_inn,inn);
   assert.equal(result.diagnostic.h1_has_text,true);
-  assert.equal(calls,3);
-  assert.equal(waits,2);
+  assert.equal(calls,4);
+  assert.equal(waits,3);
   assert.equal(opened,1);
   assert.equal(closed,1);
 });
@@ -397,4 +423,36 @@ test("public verifier embeds safe registered-label offsets on unavailable result
   assert.equal(result.diagnostic.requisite_layout.anchors,1);
   assert.equal(result.diagnostic.requisite_layout.field_layouts[0].name_values,0);
   assert.equal(closed,1);
+});
+test("persistent Saby profile remains separate from a real Chromium public tab, including cookies and redirects",
+  {skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1"},async t=>{
+  const {chromium}=await import("playwright");
+  const ctx=await chromium.launchPersistentContext("",{headless:true});
+  t.after(()=>ctx.close());
+  await ctx.addCookies([{name:"private",value:"private",url:route}]);
+  const privatePage=ctx.pages()[0],browser=ctx.browser();
+  assert.ok(browser?.newContext);
+  const original=browser.newContext.bind(browser);
+  let redirect=false,loads=0,isolatedCookies,limit;
+  browser.newContext=async opts=>{
+    const isolated=await original(opts);
+    isolatedCookies=await isolated.cookies(route);
+    const install=isolated.route.bind(isolated);
+    isolated.route=(pattern,handler)=>install(pattern,request=>handler({
+      request:()=>request.request(),abort:()=>request.abort(),
+      fetch:async options=>{
+        limit=options.maxRedirects;loads++;
+        return {status:()=>redirect?302:200,dispose:async()=>{}};
+      },
+      fulfill:()=>request.fulfill({status:200,contentType:"text/html; charset=utf-8",
+        body:"<h1>"+short+"</h1><pre>"+text+"</pre>"})
+    }));
+    return isolated;
+  };
+  assert.equal((await verifyIsolated(privatePage,inn,kpp,source)).status,"verified");
+  assert.deepEqual(isolatedCookies,[]);assert.equal(limit,0);
+  assert.equal(privatePage.url(),"about:blank");
+  redirect=true;
+  assert.equal((await verifyIsolated(privatePage,inn,kpp,source)).reason,"public_route_untrusted");
+  assert.equal(loads,2);assert.equal(browser.contexts().length,1);
 });
