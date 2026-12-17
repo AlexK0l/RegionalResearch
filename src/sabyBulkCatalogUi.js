@@ -554,6 +554,11 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
     region=await action("BASELINE_REGION",()=>selectedLabel(f.region));
     category=await action("BASELINE_CATEGORY",()=>selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup")));
   }finally{await action("BASELINE_CLOSE",()=>closePanel(f));}
+  // Safe structural evidence, never the saved search or its captions.
+  emit?.({stage:"baseline_panel_proof",region_present:!!region,region_ambiguous:region===null,
+    category_present:!!category,category_ambiguous:category===null,
+    region_matches_chip:!!region&&s.chips.length===1&&s.chips[0]===region,
+    filter_count:s.chips.length,neutral_count:s.neutral});
   need(category==="","BASELINE_CATEGORY_ACTIVE");
   need(region!==null,"BASELINE_REGION_AMBIGUOUS");
   need(region?s.chips.length===1&&s.chips[0]===region:s.chips.length===0,"BASELINE_FILTER_MISMATCH");

@@ -71,3 +71,17 @@ test("ambiguous baseline remains blocked without clearing, selecting or ordering
   await assert.rejects(captureCatalogBaseline(a.p),/BASELINE_CATEGORY_ACTIVE/);
   assert.deepEqual(a.calls,["close"]);
 });
+test("panel verdict distinguishes an extra chip from a different selected region without printing either",async()=>{
+  for(const region of ["","private region"]){
+    const {p,calls}=fixture([{name:"unknown",text:"saved value"}],{region});
+    p.mainFrame=()=>p;
+    const events=[];
+    await assert.rejects(captureCatalogBaseline(p,{emit:e=>events.push(e)}),/BASELINE_FILTER_MISMATCH/);
+    const proof=events.find(e=>e.stage==="baseline_panel_proof");
+    assert.equal(proof.region_present,!!region);
+    assert.equal(proof.region_matches_chip,false);
+    assert.equal(proof.filter_count,1);
+    assert.doesNotMatch(JSON.stringify(proof),/saved value|private region/);
+    assert.deepEqual(calls,["close"]);
+  }
+});
