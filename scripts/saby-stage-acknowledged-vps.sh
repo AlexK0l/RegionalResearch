@@ -5,7 +5,7 @@ cd /opt/regionalresearch
 trap 'rc=$?; echo "ROW110_LAUNCH_ERROR line=$LINENO status=$rc"; exit "$rc"' ERR
 rev=$1
 [[ "$(id -un)" == regionalresearch && "$rev" =~ ^[a-f0-9]{40}$ ]]
-[[ "$(git rev-parse "$rev^")" == c5f3890b94fdf3355e7a5685f138b55b0e8232cb ]]
+[[ "$(git rev-parse "$rev^")" == 0d23d0c98aa1debde30daa37d45828acb6ce6b8d ]]
 [[ "$(git rev-parse HEAD)" == 2b911bc85f60f1636169f36d5ec83c0039463fff ]]
 exec 8<data/.saby-ryazan-cold-20261217.lock
 flock -n 8 || { echo ROW110_COLD_BUSY; exit 1; }
@@ -26,10 +26,10 @@ echo ROW110_TESTING
   cd "$d"
   node --check scripts/saby-stage-acknowledged.mjs
   SABY_CATALOG_BROWSER_FIXTURES=1 node --test --test-concurrency=1 --test-reporter=tap \
-    test/saby-{acknowledged-owner,stage-acknowledged,export-serial-adapter,export-owner-recovery,export-pipeline,stage12-owner-window,cold-confirm,export-dialog-browser,ryazan-cold,export-workbook,report-name-check,cold-timing}.test.js
+    test/saby-{profile-display,acknowledged-owner,stage-acknowledged,export-serial-adapter,export-owner-recovery,export-pipeline,stage12-owner-window,cold-confirm,export-dialog-browser,ryazan-cold,export-workbook,report-name-check,cold-timing}.test.js
 ) > "$d/test.tap" 2>&1 || { echo ROW110_TESTS_FAILED; grep '^not ok' "$d/test.tap" || :; exit 1; }
 awk '/^# (tests|pass|fail|skipped|cancelled|todo) /{a[$2]=$3} END{
-  if (a["tests"]<145||a["tests"]!=a["pass"]||a["skipped"]+a["fail"]+a["cancelled"]+a["todo"])exit 1
+  if (a["tests"]<153||a["tests"]!=a["pass"]||a["skipped"]+a["fail"]+a["cancelled"]+a["todo"])exit 1
   print "ROW110_TESTS_OK",a["pass"]
 }' "$d/test.tap"
 pid=$(systemctl show regionalresearch -p MainPID --value)

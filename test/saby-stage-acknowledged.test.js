@@ -16,10 +16,10 @@ const stamp=new Date().toISOString();
 const owner={verified:true,name:"ООО Пример",inn:"7707083893",kpp:"770101001",verified_at:stamp,
   source_url:"https://profile.saby.ru/page/contractor-info?id="+randomUUID()};
 const evidence={owner,observed_at:stamp,index:null,mode:"export_first_passive",navigation_total:null};
-function workbook(inn){
+function workbook(inn,short=owner.name){
   const b=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([["Наименование поля","Значение"],[],
-    ["Полное название",owner.name],["Краткое название",owner.name],["ИНН",inn],
+    ["Полное название",owner.name],["Краткое название",short],["ИНН",inn],
     ["КПП",owner.kpp],["Численность сотрудников","12 чел."]]),"О компании");
   return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
 }
@@ -108,12 +108,21 @@ test("postmortem restricts the old output to ordinal 110 and safe codes",()=>{
 });
 
 import {EventEmitter,once} from "node:events";
-import {restrictedAdapter} from "../scripts/saby-stage-acknowledged.mjs";
+import {restrictedAdapter,parseStaged} from "../scripts/saby-stage-acknowledged.mjs";
 import {SABY_EXPORT_UI as ui} from "../src/sabyExportVisibleUi.js";
-test("isolated adapter exposes only recover and download, clicks the exact key once and checks the real XLSX",async t=>{
+for(const caption of [false,true])test("isolated adapter checks the exact key and real XLSX, distinct display="+caption,async t=>{
   const {args,parent,calls}=await fixture(t),ctx=new EventEmitter(),page=new EventEmitter();
-  const file=path.join(parent,"fixture.xlsx");fs.writeFileSync(file,workbook(owner.inn));
-  const filename="Сведения по контрагенту Пример, ООО (ИНН "+owner.inn+").xlsx";
+  const before=structuredClone(args.snapshot);
+  const heading=caption?"Пример Карго":owner.name;
+  const file=path.join(parent,"fixture.xlsx");
+  fs.writeFileSync(file,workbook(owner.inn,caption?"ООО Пример Карго":owner.name));
+  const filename="Сведения по контрагенту "+(caption?heading:"Пример, ООО")+" (ИНН "+owner.inn+").xlsx";
+  const profile="https://saby.ru/profile/"+owner.inn+"-"+owner.kpp;
+  const tab={url:()=>profile,goto:async url=>{
+    assert(caption);assert.equal(url,profile);return {status:()=>200};
+  },waitForTimeout:async()=>{},evaluate:async()=>({title:heading,body:["Реквизиты","Название",owner.name,
+    "ИНН",owner.inn,"КПП",owner.kpp,"ОГРН","1027700132195"].join("\n")})};
+  ctx.browser=()=>({newContext:async()=>({newPage:async()=>tab,on(){},route(){},routeWebSocket(){},close:async()=>{}})});
   const download={suggestedFilename:()=>filename,failure:async()=>null,path:async()=>file,delete:async()=>{}};
   const locator=selector=>({
     filter(){return this;},first(){return this;},waitFor:async()=>{},count:async()=>1,
@@ -132,7 +141,7 @@ test("isolated adapter exposes only recover and download, clicks the exact key o
     }
   });
   Object.assign(page,{goto:async url=>assert.equal(url,owner.source_url),url:()=>owner.source_url,
-    evaluate:async(fn,value)=>value==="exact"?"exact":({title:owner.name,
+    waitForTimeout:async()=>{},evaluate:async(fn,value)=>value==="exact"?"exact":({title:heading,headings:[heading],
       text:"Реквизиты\nИНН\n"+owner.inn+"\nКПП\n"+owner.kpp}),
     locator,context:()=>ctx,waitForEvent:async name=>(await once(page,name))[0]});
   args.openAdapter=()=>{
@@ -140,6 +149,20 @@ test("isolated adapter exposes only recover and download, clicks the exact key o
     assert.deepEqual(Object.keys(api).sort(),["download","recoverReady"]);
     return api;
   };
+  const retain=args.retain;
+  args.retain=async(data,sha256,names)=>{
+    await retain(data,sha256);
+    if(caption)assert.equal(names.saby_display.card_title,heading);
+    else assert.equal(names,null);
+    const binding=hash("bound");
+    const m={version:2,binding,sha256,recovery_names:names,proof_hash:hash(JSON.stringify([binding,sha256,names]))};
+    const staged={data,binding,m,ticket:args.ticket,evidence};
+    assert.equal(parseStaged(staged).file_sha256,sha256);
+    assert.throws(()=>parseStaged({...staged,m:{...m,proof_hash:"invalid"}}),/EXISTING_BINDING/);
+    if(caption)assert.throws(()=>parseStaged({...staged,m:{version:1,sha256,binding}}),/MISMATCH_FULL_SHORT_NAME/);
+    else assert.equal(parseStaged({...staged,m:{version:1,sha256,binding}}).file_sha256,sha256);
+  };
   assert.equal((await recoverCopy(args)).parsed,true);
+  assert.deepEqual(args.snapshot,before);
   assert.deepEqual(calls,["history","history","history","history","click","retain"]);
 });

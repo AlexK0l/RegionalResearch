@@ -20,6 +20,7 @@ import {createSabySerialExportAdapter} from "../src/sabyExportSerialAdapter.js";
 import {runSabyTransferPreflight} from "../src/sabyExportTransferDiagnostics.js";
 import {withSabyBrowser} from "../src/sabyBrowser.js";
 import {sabyProfileSessionReady} from "../src/sabyAuth.js";
+import {recoveredSabyOwner} from "../src/sabyNativeRegisteredNames.js";
 import {parseSabyExportPilot} from "../src/sabyExportPilot.js";
 
 const app="/opt/regionalresearch",folder=app+"/data/saby-cold/ryazan-20261217";
@@ -79,7 +80,7 @@ function capture(){
       "recovery_history_state","recovery_exact_ready","download_detail_failed","recoverReady_failed",
       "download_failed","name_evidence","alias_refused"].includes(e.stage))return;
     const v={stage:e.stage,reason:label(e.reason),phase:label(e.phase)};
-    for(const k of ["stored_alias","accepted","exact_ready"])if(typeof e[k]==="boolean")v[k]=e[k];
+    for(const k of ["stored_alias","stored_display","accepted","exact_ready"])if(typeof e[k]==="boolean")v[k]=e[k];
     for(const k of ["pending","visible_exports","consecutive_ready"])
       if(Number.isInteger(e[k])&&e[k]>=0&&e[k]<=1000)v[k]=e[k];
     if(seen.has(digest(v)))return;
@@ -129,8 +130,10 @@ export async function recoverCopy({directory,account,sweepId,snapshot,ticket,evi
       result.bytes.length>0&&result.bytes.length<=32*1024*1024,"TRANSFER");
     await guard();
     const sha=hash(result.bytes);
-    await retain(result.bytes,sha);
-    const parsed=parseSabyExportPilot(result.bytes,ticket.owner,ticket,evidence);
+    const names=result.recovery_names??null;
+    const owner=recoveredSabyOwner(ticket,names);
+    await retain(result.bytes,sha,names);
+    const parsed=parseSabyExportPilot(result.bytes,owner,ticket,evidence);
     check(sha===parsed.file_sha256&&sha===hash(result.bytes),"PARSE_HASH");
     const terminal=await store.persistRecovered(ref,parsed);
     const local=await readSabyStage12LocalReceipts({directory,account,sweepId});
@@ -151,6 +154,14 @@ export function restrictedAdapter({page,ticket,evidence,onEvent}){
       return openSabyAcknowledgedCard({page,ticket:t,evidence,onEvent});
     }});
   return {recoverReady:adapter.recoverReady,download:adapter.download};
+}
+
+export function parseStaged({m,binding,data,ticket,evidence}){
+  check(m.binding===binding&&m.sha256===hash(data),"EXISTING_FILE");
+  const names=m.recovery_names??null;
+  check(m.version===1&&m.recovery_names===undefined||
+    m.version===2&&m.proof_hash===digest([binding,m.sha256,names]),"EXISTING_BINDING");
+  return parseSabyExportPilot(data,recoveredSabyOwner(ticket,names),ticket,evidence);
 }
 
 async function main(){
@@ -195,8 +206,7 @@ async function main(){
     privateDir(destination);
     check(fs.existsSync(manifest)&&fs.existsSync(file),"PARTIAL_STAGE");
     const m=json(manifest),data=bytes(file);
-    check(m.binding===binding&&m.sha256===hash(data)&&m.version===1,"EXISTING_FILE");
-    const parsed=parseSabyExportPilot(data,ticket.owner,ticket,evidence);
+    const parsed=parseStaged({m,binding,data,ticket,evidence});
     check(parsed.file_sha256===m.sha256,"LOCAL_PARSE");
     unchanged();out("REUSED",{parsed:true,new_orders:0,downloads:0,source_unchanged:true});return;
   }
@@ -215,10 +225,11 @@ async function main(){
       check(digest(snapshot.items)===digest(items),"SNAPSHOT");
       return recoverCopy({directory:work+"copy",account,sweepId,snapshot,ticket,evidence,guard,
         openAdapter:()=>restrictedAdapter({page,ticket,evidence,onEvent}),
-        retain:async(data,sha256)=>{
+        retain:async(data,sha256,names)=>{
           fs.mkdirSync(destination,{mode:0o700});
           cold.write(file,data,{once:true});
-          cold.write(manifest,{version:1,binding,sha256},{once:true});
+          cold.write(manifest,{version:2,binding,sha256,recovery_names:names,
+            proof_hash:digest([binding,sha256,names])},{once:true});
           out("SAVED",{folder:destination,validated:false,source_unchanged:true});
         }});
     },{env:browser,acceptDownloads:true});
