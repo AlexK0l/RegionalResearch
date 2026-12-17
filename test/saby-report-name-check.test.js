@@ -203,3 +203,23 @@ test("a terminal rejection can only use card fallback on retry, even if a newer 
   finally{await session.close();}
   assert.deepEqual(actions,["card"]);
 });
+test("Saby menu and responsive About headings do not hide the single labelled owner",async()=>{
+  for(const prefix of ["Реквизиты\nКонтакты\n","Реквизиты\n","Регистрационные данные\nКонтакты\n"]){
+    const x=input();
+    x.scope.text=prefix+x.scope.text;
+    const r=await checkSabyReportNames(x);
+    assert.ok(r.ok,r.reason);
+    assert.deepEqual(x.calls,["read","read","read"]);
+  }
+  const x=input();
+  x.scope.text=x.scope.text.replace("Реквизиты","Реквизиты\nО компании");
+  const result=await checkSabyReportNames(x);
+  assert.ok(result.ok,result.reason);
+});
+test("partial panels, duplicate owners and names outside the bound block never combine",async()=>{
+  for(const prefix of ["Реквизиты\nИНН "+inn+"\n","Реквизиты\nКПП 773401001\n",
+    "Реквизиты\nПолное название\n"+full+"\n","Реквизиты\nИНН "+inn+"\nКПП "+kpp+"\n"]){
+    const x=input(); x.scope.text=prefix+x.scope.text;
+    assert.equal((await checkSabyReportNames(x)).ok,false);
+  }
+});

@@ -5,7 +5,7 @@ import {readFileSync,mkdtempSync,rmSync,statSync,readdirSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import XLSX from "xlsx";
-import {reviewLedger,inspectRejectedCopy} from "../scripts/saby-review-coverage.mjs";
+import {reviewLedger,inspectRejectedCopy,recheckRejectedCopy,stageSabyReview} from "../scripts/saby-review-coverage.mjs";
 import {openSabyStage12ExportStore} from "../src/sabyStage12ExportStore.js";
 import {sabyBulkTargetKpp} from "../src/sabyCompanyRegistryBulkEvidence.js";
 import {sabyOfficialBulkOwner} from "../src/sabyOfficialBulkOwner.js";
@@ -55,6 +55,7 @@ test("a name rejection survives a crash as one protected copy, one terminal tick
   const store=await openSabyStage12ExportStore(opts);
   try{
     const t=await store.queue.reserve(owner,selection);
+    await store.persistSupplement(t,{owner,index:null,mode:"export_first_passive",navigation_total:null,observed_at:owner.verified_at});
     await store.queue.submitted(t.id,key);
     const ready=await store.queue.ready(t.id,key);
     const d={reason:"parse_failed",file_sha256:hash(bytes),byte_count:bytes.length,
@@ -83,6 +84,32 @@ test("a name rejection survives a crash as one protected copy, one terminal tick
     assert.equal(counts.diagnostics[0].ogrn_present,false);
     const artifact=JSON.parse(readFileSync(path.join(dir,"rejected-"+ticket.id+".json")));
     assert.throws(()=>inspectRejectedCopy(bytes,{...ticket,receipt_key:"f".repeat(64)},artifact),/FILE_BINDING/);
+    const candidate={inn:owner.inn,kpp:owner.kpp,ogrn:"1027700132195",name:owner.name,payload_hash:"c".repeat(64)};
+    const row=result.direct_buyers[0],registry={registrationHint:()=>candidate};
+    const evidence=JSON.parse(readFileSync(path.join(dir,"supplement-"+ticket.id+".json")));
+    const valid={bytes,ticket,artifact,row,evidence,candidate},staging=path.join(directory,"review");
+    const approved=recheckRejectedCopy(valid);
+    assert.ok(approved);
+    assert.equal(approved.observation.file_sha256,hash(bytes));
+    for(const delta of [{candidate:null},{candidate:{...candidate,kpp:"771101001"}},
+      {row:{...row,Организация:"АО РТ"}},{evidence:{...evidence,owner:{...owner,verified:false}}},
+      {evidence:{...evidence,observed_at:"2020-01-01"}},{evidence:{...evidence,owner:{...owner,source_url:owner.source_url+"X"}}}])
+      assert.equal(recheckRejectedCopy({...valid,...delta}),null);
+    assert.throws(()=>recheckRejectedCopy({...valid,bytes:Buffer.alloc(bytes.length)}),/FILE_BINDING/);
+    for(const state of ["uncertain","reserved","parsed","submitted","ready"])
+      assert.throws(()=>recheckRejectedCopy({...valid,ticket:{...ticket,state}}),/FILE_BINDING/);
+    for(let n=0;n<2;n++){
+      const totals=reviewLedger({dir,cp,registry,staging});
+      assert.equal(totals.staged,1);
+      assert.equal(totals.missing_originals,0);
+      assert.equal(totals.new_saves,0);
+    }
+    assert.deepEqual(readdirSync(staging),[ticket.id+".json"]);
+    const stored=path.join(staging,ticket.id+".json");
+    assert.equal(statSync(stored).mode&0o077,0);
+    assert.throws(()=>stageSabyReview(staging,{...approved,receipt_key:"a".repeat(64)}),/STAGING_CONFLICT/);
+    assert.deepEqual(JSON.parse(readFileSync(stored)),JSON.parse(JSON.stringify(approved)));
+    assert.equal(second.ticketFor(owner.inn).state,"fallback");
     await assert.rejects(second.queue.reserve(owner,selection),/DUPLICATE_OWNER/);
     assert.deepEqual([ledger(),JSON.stringify(cp)],before);
   }finally{await second.close();}

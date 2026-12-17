@@ -29,18 +29,29 @@ function readBlock(text,inn,kpp){
   if(pair.kpp!==kpp||!["strict_private_block","audited_private_label_block"].includes(pair.basis))return null;
   const lines=text.split(/[\r\n]+/u).map(x=>x.trim()).filter(Boolean);
   const starts=lines.flatMap((x,i)=>header.test(x)?[i]:[]);
-  if(starts.length!==1)return null;
-  const first=starts[0]+1,fields={};
-  for(let i=first;i<Math.min(lines.length,first+45);i++){
-    if(boundary.test(lines[i]))break;
-    const m=/^(ИНН|КПП|ОГРН|Полное (?:название|наименование)|(?:Краткое|Сокращенное|Сокращённое) (?:название|наименование))(?=$|[\s:：])[\s:：]*(.*)$/iu.exec(lines[i]);
-    if(!m)continue;
-    const key=/^полное/iu.test(m[1])?"full":m[1].includes(" ")?"short":m[1].toUpperCase();
-    if(Object.hasOwn(fields,key))return null;
-    const value=m[2]||lines[i+1];
-    if(!value||boundary.test(value))return null;
-    fields[key]=value;
+  // The navigation rail may repeat the section title. Only entirely
+  // empty menu headings may be skipped. A partial competing block is
+  // still a veto, even if a later record appears to be complete.
+  let fields=null;
+  for(const start of starts){
+    const block={};
+    for(let i=start+1;i<Math.min(lines.length,start+46);i++){
+      if(header.test(lines[i]))break;
+      if(/^О компании\s*:?$/iu.test(lines[i])&&i===start+1)continue;
+      if(boundary.test(lines[i]))break;
+      const m=/^(ИНН|КПП|ОГРН|Полное (?:название|наименование)|(?:Краткое|Сокращенное|Сокращённое) (?:название|наименование))(?=$|[\s:：])[\s:：]*(.*)$/iu.exec(lines[i]);
+      if(!m)continue;
+      const key=/^полное/iu.test(m[1])?"full":m[1].includes(" ")?"short":m[1].toUpperCase();
+      if(Object.hasOwn(block,key))return null;
+      const value=m[2]||lines[i+1];
+      if(!value||boundary.test(value)||header.test(value)||!m[2]&&i===start+45)return null;
+      block[key]=value;
+    }
+    if(!Object.keys(block).length)continue;
+    if(fields)return null;
+    fields=block;
   }
+  if(!fields)return null;
   if(fields.ИНН!==inn||fields.КПП!==kpp)return null;
   if(/ОГРН/iu.test(text)&&((text.match(/ОГРН/giu)||[]).length!==1||
     !/^[1-5]\d{12}$/.test(fields.ОГРН)||normalizedOgrn(fields.ОГРН)!==fields.ОГРН||

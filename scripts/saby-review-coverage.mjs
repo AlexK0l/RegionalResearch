@@ -4,7 +4,7 @@
 // queue mutations, browser, automatic download, field import or new Save.
 import fs from "node:fs";
 import path from "node:path";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {openSabyCompanyRegistry,sabyRegistryAccount,sabyRegistryPath} from "../src/sabyCompanyRegistry.js";
@@ -12,7 +12,10 @@ import {sabyAnchoredHeadNames,sameSabyExplicitLegalForm} from "../src/sabyOffici
 import {sameSabyIpFullName} from "../src/sabyIpOwner.js";
 import {sameRegisteredName} from "../src/sabyRegisteredName.js";
 import {eligibleRegistrationHint} from "../src/sabyRegistrationHint.js";
-import {parseSabyExportXlsx} from "../src/sabyExportWorkbook.js";
+import {parseSabyExportPilot} from "../src/sabyExportPilot.js";
+import {normalizedSabyNativeNames} from "../src/sabyNativeRegisteredNames.js";
+import {safeSabyNavigationUrl} from "../src/sabyVisitPolicy.js";
+import {parseSabyExportXlsx,takeSabyRejectedLabels} from "../src/sabyExportWorkbook.js";
 import {normalizeSabyExportSelection} from "../src/sabyExportPolicy.js";
 import {createSabyExportQueue} from "../src/sabyExportQueue.js";
 
@@ -58,7 +61,7 @@ export async function reviewTimings(lines,jobs,attempts,ipReviews=new Set()){
 
 // Only compare a local file with an already terminal exact rejection.
 // Supplying a different XLSX for the same company never reaches the parser.
-export function inspectRejectedCopy(bytes,ticket,artifact){
+function rejectedCopy(bytes,ticket,artifact){
   need(Buffer.isBuffer(bytes)&&ticket?.state==="fallback"&&ticket.reason==="parse_failed"&&
     uuid(ticket.id)&&normalizeSabyExportSelection(ticket.selected_request)&&/^[a-f0-9]{64}$/.test(ticket.receipt_key)&&
     artifact?.reason===mismatch&&artifact.version===1&&artifact.id===ticket.id&&
@@ -67,12 +70,69 @@ export function inspectRejectedCopy(bytes,ticket,artifact){
   try{
     parseSabyExportXlsx(bytes,ticket.owner,{expectedSelection:ticket.selected_request});
   }catch(error){
-    if(error.message===mismatch&&error.nameReview)return error.nameReview;
+    if(error.message===mismatch&&error.nameReview)return {flags:error.nameReview,labels:takeSabyRejectedLabels(error)};
   }
   throw Error("REVIEW_REJECTION_CHANGED");
 }
 
-export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
+export function inspectRejectedCopy(bytes,ticket,artifact){
+  return rejectedCopy(bytes,ticket,artifact).flags;
+}
+
+// Historical tickets remain terminal. Reconstruct only a separate local
+// observation from the ORIGINAL bytes, owner, pre-submit snapshot and
+// account-scoped Saby catalog. No browser, fake live proof or state change.
+export function recheckRejectedCopy({bytes,ticket,artifact,row,evidence,candidate}){
+  const {labels}=rejectedCopy(bytes,ticket,artifact);
+  const {owner}=ticket,{inn,kpp,name}=owner;
+  if(!labels||owner.registered_alias||!safeSabyNavigationUrl(owner.source_url)||
+    safeSabyNavigationUrl(owner.source_url)!==owner.source_url||
+    evidence?.owner?.verified!==true||evidence.owner.name!==name||
+    evidence.owner.registered_alias||!sameRegisteredName(row?.["Организация"],name)||
+    !sameRegisteredName(name,labels.short)||!sameRegisteredName(candidate?.name,name)||
+    labels.inn!==inn||labels.kpp!==kpp||!sabyAnchoredHeadNames(labels.full,labels.short))return null;
+  const anchor=eligibleRegistrationHint({row,inn,kpp,title:name,candidate});
+  if(!anchor||labels.ogrn!=null&&labels.ogrn!==anchor.ogrn)return null;
+  const alias=normalizedSabyNativeNames({name,registered_alias:{method:"registered_saby_catalog_pair",
+    full_name:labels.full,visible_name:labels.short}});
+  if(!alias)return null;
+  let observation;
+  try{
+    observation=parseSabyExportPilot(bytes,{...owner,ogrn:anchor.ogrn,registered_alias:alias},ticket,evidence);
+  }catch{return null;}
+  if(observation.file_sha256!==artifact.file_sha256||observation.identity?.inn!==inn||
+    observation.identity.kpp!==kpp||observation.identity.ogrn!==labels.ogrn||
+    observation.identity.basis!=="about_inn_kpp_independent_registered_names")return null;
+  return {version:1,kind:"saby_archive_review",ticket_id:ticket.id,receipt_key:ticket.receipt_key,
+    source_sha256:artifact.file_sha256,catalog_sha256:anchor.catalog_payload_sha256,
+    supplement_sha256:sha(JSON.stringify(evidence)),observation};
+}
+
+// Separate from both the authoritative ledger and production observations.
+// Refuse symlinks, conflicting copies and overwrites. Identical runs are idempotent.
+export function stageSabyReview(folder,record){
+  need(uuid(record.ticket_id)&&record.kind==="saby_archive_review","STAGING_RECORD");
+  need(path.isAbsolute(folder)&&fs.realpathSync(path.dirname(folder))===path.dirname(folder),"STAGING_PATH");
+  if(!fs.existsSync(folder))fs.mkdirSync(folder,{mode:0o700});
+  const st=fs.lstatSync(folder);
+  need(st.isDirectory()&&fs.realpathSync(folder)===folder&&!(st.mode&0o077),"STAGING_DIRECTORY");
+  const file=path.join(folder,record.ticket_id+".json"),tmp=path.join(folder,"."+randomUUID()+".tmp");
+  const data=JSON.stringify(record)+"\n";
+  const fd=fs.openSync(tmp,"wx",0o600);
+  try{
+    try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    try{fs.linkSync(tmp,file);}
+    catch(e){
+      if(e.code!=="EEXIST")throw e;
+      const dest=fs.lstatSync(file);
+      need(dest.isFile()&&dest.size===Buffer.byteLength(data)&&fs.readFileSync(file,"utf8")===data,"STAGING_CONFLICT");
+    }
+  }finally{fs.unlinkSync(tmp);}
+  const d=fs.openSync(folder,"r");
+  try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
+}
+
+export function reviewLedger({dir,cp,registry,companies=[],copies=null,staging=null}){
   const state=cp.saby_pass_state,metrics=state.xlsx_metrics;
   const snapshot=readJSON(path.join(dir,"ledger.json"));
   const queue=createSabyExportQueue({snapshot,maxPending:2,persist:()=>{throw Error("REVIEW_READ_ONLY");}});
@@ -118,7 +178,7 @@ export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
       assess(files,a.inn,t.owner);
     }
   }
-  const matched=new Set(),diagnostics=[];
+  const matched=new Set(),diagnostics=[],recovered=[];
   for(const folder of new Set([path.resolve(dir),...(copies?[path.resolve(copies)]:[])])){
     need(fs.realpathSync(folder)===folder&&fs.lstatSync(folder).isDirectory(),"COPY_DIRECTORY");
     const sizes=new Set([...rejections.values()].map(x=>x.artifact.byte_count));
@@ -131,10 +191,18 @@ export function reviewLedger({dir,cp,registry,companies=[],copies=null}){
       const bytes=fs.readFileSync(file),key=sha(bytes),item=rejections.get(key);
       if(!item||matched.has(key))continue;
       const flags=inspectRejectedCopy(bytes,item.ticket,item.artifact);
-      matched.add(key);diagnostics.push({hash_prefix:key.slice(0,12),...flags});
+      const {ticket,artifact}=item;
+      const supplement=path.join(dir,"supplement-"+ticket.id+".json");
+      const record=fs.existsSync(supplement)?recheckRejectedCopy({bytes,ticket,artifact,
+        evidence:readJSON(supplement),row:sources.get(ticket.owner.inn),
+        candidate:registry?.registrationHint(ticket.owner.inn)}):null;
+      if(record)recovered.push(record);
+      matched.add(key);diagnostics.push({hash_prefix:key.slice(0,12),...flags,reconciled:!!record});
     }
   }
-  return {orders:tickets.length,parsed:metrics.parsed,rejected:metrics.rejected,
+  if(staging)for(const record of recovered)stageSabyReview(staging,record);
+  return {reconciled:recovered.length,staged:staging?recovered.length:0,
+    missing_originals:rejections.size-matched.size,orders:tickets.length,parsed:metrics.parsed,rejected:metrics.rejected,
     name_reviews:registry?names:null,xlsx_name_rejections:files,registry_available:!!registry,
     matching_files:matched.size,diagnostics,new_saves:0};
 }
@@ -161,7 +229,10 @@ export async function reviewSabySources(){
     !sameSabyIpFullName(r["Организация"],r["Организация"])).length}:null;
   const registry=openSabyCompanyRegistry({filename:sabyRegistryPath(env),account,readOnly:true});
   try{
-    const totals=reviewLedger({dir,cp,registry,companies,copies});
+    const parent=path.dirname(dir),inbox=path.join(parent,"copies-"+s.xlsx_pipeline_id);
+    const staging=process.argv.includes("--stage-reviewed")?path.join(parent,"review-"+s.xlsx_pipeline_id):null;
+    const source=copies&&copies!=="--stage-reviewed"?copies:fs.existsSync(inbox)?inbox:null;
+    const totals=reviewLedger({dir,cp,registry,companies,copies:source,staging});
     console.log("REVIEW_COVERAGE",JSON.stringify({timing,ip_reviews,...totals}));
   }finally{registry.close();}
 }
