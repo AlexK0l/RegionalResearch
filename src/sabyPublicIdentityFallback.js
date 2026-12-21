@@ -257,7 +257,7 @@ export function extractSabyPrivateRegistryTriplet(text,expectedInn,expectedKpp){
   const unique=[...new Map(found.map(x=>[JSON.stringify(x),x])).values()];
   return unique.length===1?unique[0]:null;
 }
-export function scanSabyPrivateRegistryOwner({inn}={}){
+export function scanSabyPrivateRegistryOwner({inn,includeDocument=false}={}){
   const roots=[...document.querySelectorAll('[data-qa="contractorCard-dialog-Stack"]')];
   if(roots.length!==1||!roots[0].isConnected)return null;
   const root=roots[0],clean=x=>String(x||"").replace(/\s+/gu," ").trim();
@@ -327,7 +327,8 @@ export function scanSabyPrivateRegistryOwner({inn}={}){
         /^Владельцы История изменений ИНН Сумма(?:,|\s|$)/u.test(clean(head.innerText));
     }
   }
-  return {title,text,...(about?{about,relatedOnly}:{}),...(ownersInnColumn?{ownersInnColumn}:{})};
+  return {title,text,...(about?{about,relatedOnly}:{}),...(ownersInnColumn?{ownersInnColumn}:{}),
+    ...(includeDocument?{documentStamp:performance.timeOrigin}:{})};
 }
 
 // Never override conflicting requisite sections with the compact widget.

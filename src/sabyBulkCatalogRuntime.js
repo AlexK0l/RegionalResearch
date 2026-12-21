@@ -95,14 +95,24 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     !Number.isSafeInteger(observed.count)||observed.count<0)throw Error("SABY_CATALOG_AUTO_OBSERVATION");
   if(observed.count===0)return finish("region_empty");
   abort();
-  const prepared=await provider.prepare({observed,maxRows:policy.maxRows});
+  // Only the unmarked UI can propose a new, independently confirmed
+  // count. Never change the scope or the admission count after prepare.
+  let admitted=observed.count,open=true;
+  const confirmCount=count=>{
+    if(!open||!Number.isFinite(observed.documentStamp)||!Number.isSafeInteger(count)||count<=0||
+      count>policy.maxRows||observed.nationalCount&&count>=observed.nationalCount)return false;
+    open=false;admitted=count;
+    return true;
+  };
+  const prepared=await provider.prepare({observed,maxRows:policy.maxRows,confirmCount});
+  open=false;summary.matched=admitted;
   abort();
   if(performance.now()-started>=(policy.maxElapsedMs??180000))return finish("time_budget_used");
   const b=prepared.batch;
   if(b.regional!==true||b.region!==region||b.scope!=="all"||b.filterDigest!==observed.filterDigest||
-    b.matchedCount!==observed.count||!Number.isSafeInteger(b.count)||b.count<1||b.count>observed.count||b.count>policy.maxRows)
+    b.matchedCount!==admitted||!Number.isSafeInteger(b.count)||b.count<1||b.count>admitted||b.count>policy.maxRows)
     throw Error("SABY_CATALOG_AUTO_SELECTION");
-  summary.selected=b.count;summary.partial=b.count!==observed.count;
+  summary.selected=b.count;summary.partial=b.count!==admitted;
   const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,
     maxRows:policy.maxRows,allowNewExport:true,python,beforeReserve});
   if(result.status==="pending_reconciliation")return finish(result.status);
@@ -132,9 +142,11 @@ export function catalogResumePlan(env,pass,region){
   const current=records.filter(x=>x.cycleId===pass.xlsx_pipeline_id);
   if(current.length===1&&current[0].region===region&&current[0].regional&&
      (current[0].phase==="downloaded"||current[0].phase==="imported"&&current[0].reserved))return "recover_only";
+  const beforeMark=(c.operation==="BASELINE"&&
+    ["SABY_CATALOG_UI_BASELINE_UNSUPPORTED","SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH"].includes(c.code))||
+    (c.operation==="PREPARE_SELECTION"&&c.code==="SABY_DIRECT_CATALOG_REGION_NOT_READY");
   if(current.length||records.some(x=>x.phase!=="imported")||catalogAccountPending(root,account)||
-     catalogRestorePending(env)||c.status!=="unavailable"||c.operation!=="BASELINE"||
-     !["SABY_CATALOG_UI_BASELINE_UNSUPPORTED","SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH"].includes(c.code)||
+     catalogRestorePending(env)||c.status!=="unavailable"||!beforeMark||
      c.baseline_retry!==undefined||c.tickets||c.ordered||c.selected||c.rows||c.pending||c.restore_pending||c.imported_fields_rows||
      pass.xlsx_registry_bulk_imports)return null;
   return "baseline_retry";
@@ -189,7 +201,7 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
       try{
         const saved=readCatalogRestore(root,account);
         if(!saved)throw Error("SABY_CATALOG_RESTORE_RECORD");
-        await open();await step("RECOVER_FILTER",()=>restoreCatalogBaseline(p,saved));
+        await open();await step("RECOVER_FILTER",()=>restoreCatalogBaseline(p,saved,{emit:uiEmit,expectedRegion:restoreOnly?region:null}));
         clearCatalogRestore(root,account,saved);
         emit({stage:"restored_previous_catalog"});
       }catch{throw Error("SABY_CATALOG_RESTORE_REQUIRED");}
@@ -224,7 +236,7 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
         try{return await step("PREPARE_SELECTION",()=>prepareDirectRegionalBatch(p,{...opts,emit:uiEmit}));}
         catch(e){await diagnostic("selection_not_admitted");throw e;}
       },
-      reset:()=>step("RESET_FILTER",()=>restoreCatalogBaseline(p,baseline))
+      reset:()=>step("RESET_FILTER",()=>restoreCatalogBaseline(p,baseline,{emit:uiEmit,expectedRegion:region}))
     };
     result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit,python:sabyBulkPython(env),beforeReserve,recoverOnly});
   }catch(e){
@@ -235,7 +247,7 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
     try{
       if(p&&baseline&&modified){
         try{
-          await step("RESTORE_FILTER",()=>restoreCatalogBaseline(p,baseline));
+          await step("RESTORE_FILTER",()=>restoreCatalogBaseline(p,baseline,{emit:uiEmit,expectedRegion:region}));
           clearCatalogRestore(root,account,baseline);
         }catch{
           // Keep the guard. On cancellation preserve JOB_CANCELLED,

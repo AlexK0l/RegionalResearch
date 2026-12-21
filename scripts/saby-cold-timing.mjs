@@ -46,7 +46,7 @@ function measure(events){
       if(ms(item[key]))detail[key]=(detail[key]??0)+item[key];
   }
   for(const [k,keys] of [
-    ["catalog_ready",["history_attempted","history_hit"]],
+    ["catalog_ready",["history_attempted","history_hit","companies_link","document_reused","forced_reload"]],
     ["own_card",["history_enabled","history_origin_remembered"]],
     ["query_result",["exact_dispatch_observed","exact_response_settled"]]
   ]){
@@ -159,7 +159,8 @@ export function fullExcelTiming(text){
   return {complete:x.length,parsed:x.filter(v=>v.kind==="parsed").length,
     mean_ms:Object.fromEntries(Object.entries(stats).filter(([k])=>k!=="gap"&&k!=="checkpoint")
       .map(([k,v])=>[k,Math.round(v.mean_ms)])),median_ms:stats.visit?.median_ms,p95_ms:stats.visit?.p95_ms,
-    list_reuse:flags("history_hit"),dispatch:flags("exact_dispatch_observed"),response:flags("exact_response_settled"),
+    list_reuse:flags("history_hit"),document_reuse:flags("document_reused"),forced_reload:flags("forced_reload"),
+    companies_link:flags("companies_link"),dispatch:flags("exact_dispatch_observed"),response:flags("exact_response_settled"),
     finance_samples:finance.length,finance_mean_ms:finance.length?Math.round(finance.reduce((a,b)=>a+b,0)/finance.length):null,
     partial_visits:report.incomplete,unreadable:report.unreadable};
 }

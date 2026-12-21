@@ -226,3 +226,38 @@ test("paused pass is admitted only with all terminal company receipts and the pr
    assert.throws(()=>batchBudget([{...batch,...bad}],{...binding,intent,pending:true}),/SABY_BATCH/);
  }
 });
+
+test("only the unmarked region-not-ready error can resume, once and after durable filter recovery",async t=>{
+  const {opts}=fixture(t),{plan}=resumeFixture(opts.root);
+  const x={operation:"PREPARE_SELECTION",code:"SABY_DIRECT_CATALOG_REGION_NOT_READY"};
+  assert.equal(plan(x),"baseline_retry");
+  for(const delta of [{operation:"BASELINE"},{baseline_retry:true},{operation:"RESTORE_FILTER"},{selected:1},
+    {code:"SABY_DIRECT_CATALOG_FIRST_ROW_NOT_MARKED"},{pending:true},{ordered:1},{restore_pending:true}]){
+    assert.equal(plan({...x,...delta}),null);
+  }
+  reserveCatalogRestore(opts.root,account,{chips:[],region:""});
+  assert.equal(plan(x),null);
+  clearCatalogRestore(opts.root,account,{chips:[],region:""});
+  await runCatalogAcquisitionCycle(opts);
+  assert.equal(plan(x),null);
+});
+
+test("reconfirmed regional count reaches admission, closes before reservation and cannot authorize a second export",async t=>{
+  const {opts,calls}=fixture(t);
+  const {observe,prepare}=opts.provider;
+  opts.provider.observe=async spec=>({...await observe(spec),documentStamp:42,nationalCount:34685653,count:3});
+  let late;
+  opts.provider.prepare=async ({observed,confirmCount})=>{
+    late=confirmCount;
+    assert.equal(confirmCount(0),false);
+    assert.equal(confirmCount(34685653),false);
+    assert.equal(confirmCount(2),true);
+    assert.equal(confirmCount(1),false);
+    return prepare({observed:{...observed,count:2}});
+  };
+  const result=await runCatalogAcquisitionCycle({...opts,beforeReserve:b=>{
+    assert.equal(late(3),false);assert.equal(b.matchedCount,2);assert.equal(b.count,2);
+  }});
+  assert.equal(result.matched,2);assert.equal(result.rows,2);assert.equal(result.partial,false);
+  assert.equal((await runCatalogAcquisitionCycle(opts)).ordered,0);assert.equal(calls.export,1);
+});

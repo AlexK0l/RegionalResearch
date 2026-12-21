@@ -570,7 +570,7 @@ async function regionRemovalControl(region){
 // Only remove the existing category when the region and all existing
 // visible filters are independently accounted for. A full reset is
 // the fallback for a different region or an unfamiliar filter state.
-async function configureRegionPanel(p,initial,labels,status=""){
+async function configureRegionPanel(p,initial,labels,status="",emit=null){
   // A reset would erase a user-selected status. With such a baseline
   // change only the proven region field. Never click a global reset.
   if(status){
@@ -578,10 +578,30 @@ async function configureRegionPanel(p,initial,labels,status=""){
     need(original&&original.length<=1,"STATUS_SCOPE_CHANGED");
     const f=await openPanel(p);
     try{
-      const current=await selectedLabel(f.region);
-      need(current!==null&&await selectedLabel(f.popup.locator(".contractor-ActivitiesChooseLookup"))===""&&
-        (current?original.length===1&&sameRegionCaption(current,original[0]):original.length===0),
-        "STATUS_PANEL_CHANGED");
+      // The toolbar and popup are separate Wasaby components. A visible
+      // input does not imply the SelectedCollection has mounted. Only an
+      // absent expected value may be retried, never a conflicting one.
+      const box=f.popup.locator(".contractor-ActivitiesChooseLookup");
+      let seen=false,current,reads=0;
+      const end=Date.now()+6500;
+      for(;;){
+        requireRoute(p);
+        current=await selectedLabel(f.region);
+        const category=await selectedLabel(box);
+        const agrees=original.length===1?sameRegionCaption(current,original[0]):current==="";
+        const pending=!seen&&original.length===1&&current===""&&category==="";
+        reads++;
+        if(reads===1||!pending||Date.now()>=end)emit?.({stage:"region_panel_check",reads,
+          expected:original.length===1,present:!!current,ambiguous:current===null,region_matches:agrees,
+          category_present:!!category,category_ambiguous:category===null,waiting:pending});
+        if(!pending){
+          need(agrees&&category==="","STATUS_PANEL_CHANGED");
+          if(seen)break;
+          seen=true;
+        }
+        need(Date.now()<end,"REGION_PANEL_NOT_MOUNTED");
+        await sleep(220);
+      }
       if(current&&!labels.some(label=>sameRegionCaption(label,current))){
         const remove=await regionRemovalControl(f.region);
         need(remove,"REGION_REMOVE_UNAVAILABLE");
@@ -693,23 +713,35 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
   // Keep the exact toolbar spelling. The panel may use the full suffix.
   return {chips:s.chips,region:present[0]||"",...(status?{statusChip:status}:{})};
 }
-export async function restoreCatalogBaseline(p,baseline){
+export async function restoreCatalogBaseline(p,baseline,{emit=null,expectedRegion=null}={}){
   requireRoute(p);
   const status=baseline.statusChip??"";
-  const same=s=>regionChips(s,status)!==null&&catalogFilterDigest(s.chips)===catalogFilterDigest(baseline.chips)&&!(s.selectedCount>0);
+  const same=s=>ready(s)&&regionChips(s,status)!==null&&catalogFilterDigest(s.chips)===catalogFilterDigest(baseline.chips)&&!(s.selectedCount>0);
   // A fresh ordinary catalog document clears ephemeral marks/popups.
   // Verify the account-restored filter, not just the old mounted DOM.
   await openCatalogDocument(p,{reload:true});
   const current=await stable(p,ready);
   need(current,"RESTORE_CATALOG_NOT_READY");
+  const visible=regionChips(current,status);
+  const target=visible?.length===1&&!!expectedRegion&&catalogRegionLabels(expectedRegion).includes(visible[0]);
+  emit?.({stage:"restore_state",baseline:same(current),status_matches:(current.statusChip??"")===status,
+    filter_count:current.chips.length,target_region:target,matched:current.matchedCount,selected:current.selectedCount});
   if(!same(current)){
     need((current.statusChip??"")===status,"RESTORE_STATUS_CHANGED");
-    const f=await configureRegionPanel(p,current,baseline.region?[...new Set([baseline.region,...regionQueries([baseline.region])])]:[],status);
+    // A restore from the isolated runner must never erase another
+    // operator's region. A changed filter keeps the recovery guard.
+    if(expectedRegion)need(target&&!(current.selectedCount>0),"RESTORE_FOREIGN_SCOPE");
+    const f=await configureRegionPanel(p,current,baseline.region?[...new Set([baseline.region,...regionQueries([baseline.region])])]:[],status,emit);
     await f.find.click({timeout:5000});
     need(await stable(p,same),"RESTORE_UNCONFIRMED");
     await openCatalogDocument(p,{reload:true});
   }
   need(await stable(p,same),"RESTORE_UNCONFIRMED_AFTER_RELOAD");
+  if(expectedRegion){
+    const restored=await captureCatalogBaseline(p,{emit});
+    need(restored.region===baseline.region&&(restored.statusChip??"")===status&&
+      catalogFilterDigest(restored.chips)===catalogFilterDigest(baseline.chips),"RESTORE_PANEL_UNCONFIRMED");
+  }
   return true;
 }
 export async function observeRegionalCatalogFilter(p,{region,regionLabel,category=null,emit=null,baseline=null,onBaselineVerified=null}={}){
@@ -728,19 +760,45 @@ export async function observeRegionalCatalogFilter(p,{region,regionLabel,categor
   let selected=initial;
   let provenCategory=category;
   if(!filterMatches(initial,labels,category,status)){
-    const f=await configureRegionPanel(p,initial,labels,status);
+    const f=await configureRegionPanel(p,initial,labels,status,emit);
     if(category){
       provenCategory=await action("SELECT_CATEGORY",()=>selectCategory(f,category,emit));
     }
     need(await f.find.count()===1&&norm(await f.find.innerText())==="Найти","FIND_ACTION");
     await action("APPLY_FILTER",()=>f.find.click({timeout:5000}));
-    selected=await stable(p,s=>filterMatches(s,labels,provenCategory,status)&&Number.isSafeInteger(s.matchedCount)&&s.matchedCount>=0&&
-      (initial.chips.length!==s.chips.length||catalogFilterDigest(initial.chips)!==catalogFilterDigest(s.chips)));
+    // A chip can settle well before the matching rows. Do not bind a
+    // new regional selection to the previous national result count.
+    const fromAll=!category&&regionChips(initial,status)?.length===0;
+    let previous="";
+    selected=await stable(p,s=>filterMatches(s,labels,provenCategory,status)&&ready(s)&&
+      (!fromAll||initial.matchedCount===0||s.matchedCount<initial.matchedCount)&&
+      catalogFilterDigest(initial.chips)!==catalogFilterDigest(s.chips),20000,s=>{
+        if(!s)return;
+        const diagnostic={stage:"region_count_check",matched:s.matchedCount,previous_count:initial.matchedCount,
+          region_matches:filterMatches(s,labels,provenCategory,status),filter_count:s.chips.length,
+          status_matches:(s.statusChip??"")===status,settled:s.settled,search_empty:s.searchEmpty};
+        const key=JSON.stringify(diagnostic);
+        if(key!==previous)emit?.(diagnostic);
+        previous=key;
+      });
   }
   await inspectCatalogSurfaces(p,"filtered_results",emit);
   need(selected&&filterMatches(selected,labels,provenCategory,status),"BOUNDED_FILTER");
+  if(baseline&&!category){
+    // Re-observe before freezing the order. The count may still change,
+    // the filter, session and unmarked state may not.
+    const first=selected;
+    selected=await stable(p,s=>ready(s)&&s.documentStamp===first.documentStamp&&
+      !(s.selectedCount>0)&&filterMatches(s,labels,null,status)&&
+      catalogFilterDigest(s.chips)===catalogFilterDigest(first.chips)&&
+      (regionChips(initial,status)?.length!==0||initial.matchedCount===0||s.matchedCount<initial.matchedCount));
+    emit?.({stage:"region_confirmed",confirmed:!!selected,first_count:first.matchedCount,matched:selected?.matchedCount});
+    need(selected,"REGIONAL_SNAPSHOT_CHANGED");
+  }
   // A filter/count is a planning observation, never completeness proof.
   return {region,scope:"all",count:selected.matchedCount,filterDigest:catalogFilterDigest(selected.chips),
+    ...(baseline&&!category?{documentStamp:selected.documentStamp,
+      nationalCount:regionChips(initial,status)?.length===0?initial.matchedCount:null}:{}),
     chips:selected.chips,regionLabels:labels,category:provenCategory,observed:true,...(status?{statusChip:status}:{})};
 }
 // Real 9 December catalog log: the count link is a clickable span

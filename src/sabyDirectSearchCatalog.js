@@ -23,6 +23,9 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    filter=one(document,'[data-qa="ContractorCommon-filterCompany__view"]'),
    input=one(document,'[data-name="sabyPage-MainLayout__searchTemplate"] .contractor-Main-SearchString__Input input[type="text"]');
  if(!root||!input||input.disabled||input.readOnly)return null;
+ // A late route change can expose the previous grid behind a live card.
+ if([...document.querySelectorAll('[data-qa="contractorCard-dialog-Stack"],[data-qa="longOperations_history__popup"],'+
+    '[templateforlog="ContractorCard/Cards/ToolBar/SaveToFile"],input[type="password"],input[autocomplete="one-time-code"]')].some(show))return null;
  // The actual 11 Dec post-reset screen has ONE standard FilterView__block,
  // not zero. Its text_state_enabled is not a selected cloud filter.
  // Identify an applied filter by its named/titled text wrapper or cloud,

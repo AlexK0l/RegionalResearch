@@ -15,6 +15,7 @@ import {projectSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimiz
 import {sabyWholeRegionBaseline} from "../src/sabyWholeRegionOwner.js";
 import {sabyEligibleRows,sabyInn} from "../src/sabyEnrichment.js";
 import {withSabyBrowser} from "../src/sabyBrowser.js";
+import {sampleOwners,testCompaniesList} from "./saby-warm-companies.mjs";
 import * as cold from "./saby-ryazan-cold.mjs";
 import {runAudit} from "./saby-cold-live-audit.mjs";
 
@@ -34,7 +35,8 @@ function privateDir(d){
 }
 function ui(e){
   if(!["catalog_ready","baseline_state","baseline_panel_proof","baseline_refusal","catalog_operation",
-      "regional_selection","excel_requested","excel_processing","excel_downloaded","regional_batch_complete",
+      "region_panel_check","region_count_check","region_confirmed","count_confirmed_before_mark","selection_state","restore_state",
+      "first_company_marked","regional_selection","excel_requested","excel_processing","excel_downloaded","regional_batch_complete",
       "restored_previous_catalog","catalog_restore_pending","recovery_unavailable"].includes(e.stage))return;
   send("UI",Object.fromEntries(Object.entries(e).filter(([k,v])=>typeof v==="boolean"||Number.isFinite(v)||
     ["stage","mode","operation","reason","code","status"].includes(k)&&/^[a-zA-Z0-9_]{1,120}$/.test(v))));
@@ -84,6 +86,18 @@ export async function verifyBatch({env,cycleId,input,entries}){
   }finally{registry.close();}
 }
 
+async function recoverPendingFilter({env,check,session=withSabyBrowser}){
+  // A killed worker can leave an account filter to restore. Never
+  // release it by deleting the guard. Use the original inverse control.
+  if(catalogRestorePending(env)){
+    await session(async ctx=>{
+      await check();
+      await acquireSabyRegionalCatalog({env,page:ctx.page,context:ctx.context,region,restoreOnly:true,emit:ui});
+    },{env,acceptDownloads:false});
+    need(!catalogRestorePending(env),"RESTORE_REQUIRED");
+  }
+}
+
 // The additional one-shot marker lives outside the output directory so
 // losing the isolated catalog cannot silently authorize another order.
 export async function processBatch({env,cycleId,input,check,marker,session=withSabyBrowser,announce=send}){
@@ -93,15 +107,7 @@ export async function processBatch({env,cycleId,input,check,marker,session=withS
   const budget=()=>batchBudget(listCatalogAcquisitions(ledger,account),{account,cycleId,
     pending:catalogAccountPending(ledger,account),intent:fs.existsSync(marker)?json(marker):null});
   await check();
-  // A killed worker can leave an account filter to restore. Never
-  // release it by deleting the guard. Use the original inverse control.
-  if(catalogRestorePending(env)){
-    await session(async ctx=>{
-      await check();
-      await acquireSabyRegionalCatalog({env,page:ctx.page,context:ctx.context,restoreOnly:true,emit:ui});
-    },{env,acceptDownloads:false});
-    need(!catalogRestorePending(env),"RESTORE_REQUIRED");
-  }
+  await recoverPendingFilter({env,check,session});
   const mode=budget(),local=mode==="local_only";
   announce("MODE",{mode,targets:entries.length,individual_orders:0});
   if(!local)requireSabyBulkPython(sabyBulkPython(env));
@@ -140,7 +146,9 @@ export function requireStoppedRun({orders,ledger,snapshot,state,catalog,baseline
 }
 
 async function main(){
-  need(process.cwd()===app&&process.getuid()!==0&&process.argv.length===4&&process.argv[3]==="--one-region","INVOCATION");
+  const option=process.argv[3];
+  need(process.cwd()===app&&process.getuid()!==0&&process.argv.length===4&&
+    ["--one-region","--restore-and-list","--check-both"].includes(option),"INVOCATION");
   const cfg=cold.coldRuntime.readConfig(process.argv[2]),account=sabyRegistryAccount(cfg.SABY_LOGIN);
   const old=cold.settings(cfg,dir,root),env=cold.settings(cfg,out,root);
   env.SABY_PROFILE_DIR=fileURLToPath(new URL("../batch-profile",import.meta.url));
@@ -171,22 +179,49 @@ async function main(){
       !catalogAccountPending(path.resolve(cfg.SABY_CATALOG_AUTO_STATE_DIR||"data/saby-catalog-acquisition"),account),"OTHER_CATALOG");
   };
   await check();
-  privateDir(out);privateDir(env.SABY_CATALOG_AUTO_STATE_DIR);
   const binding={version:1,account,root,cycleId,input:meta.input_hash,source:hash(JSON.stringify(before))};
   const file=out+"/binding.json",marker=out+".intent.json";
+  // Follow-up checks must use the previous run's durable state. A
+  // missing directory cannot serve as proof of an unused export.
+  if(option!=="--one-region")need(fs.existsSync(file)&&fs.existsSync(env.SABY_CATALOG_AUTO_STATE_DIR),"PREVIOUS_RUN_MISSING");
+  privateDir(out);privateDir(env.SABY_CATALOG_AUTO_STATE_DIR);
   if(!fs.existsSync(file))cold.write(file,binding,{once:true});
   need(same(binding,json(file)),"BINDING");
   send("PIN",{attempts:state.attempted.length,orders,baseline:catalog.reason,scope:region});
   let summary;
   try{
-    const {report,result,orders:count}=await processBatch({env,cycleId,input,check,marker});
-    await check();
-    cold.write(out+"/projection.json",{kind:"isolated_catalog_projection",input_hash:meta.input_hash,report,result});
-    send("IMPORT",{rows:report.selected,...report.summary,...report.stats,reuse:report.reuse});
-    send("COVERAGE",report.coverage);
-    send("EFFECT",{fields:report.fields,before:report.before,after:report.after,delta:report.delta});
-    summary={folder:out,new_catalog_orders:count,new_individual_orders:0,pass_started:false,
-      full_selection:true,original_verified:true,filter_restored:true,second_export:false};
+    if(option==="--restore-and-list"){
+      await recoverPendingFilter({env,check});
+      summary={new_catalog_orders:0,new_individual_orders:0,pass_started:false};
+    }else{
+      const {report,result,orders:count}=await processBatch({env,cycleId,input,check,marker});
+      await check();
+      cold.write(out+"/projection.json",{kind:"isolated_catalog_projection",input_hash:meta.input_hash,report,result});
+      send("IMPORT",{rows:report.selected,...report.summary,...report.stats,reuse:report.reuse});
+      send("COVERAGE",report.coverage);
+      send("EFFECT",{fields:report.fields,before:report.before,after:report.after,delta:report.delta});
+      summary={folder:out,new_catalog_orders:count,new_individual_orders:0,pass_started:false,
+        full_selection:true,original_verified:true,filter_restored:true,second_export:false};
+      send("REGIONAL_VERIFIED",summary);
+    }
+    if(option!=="--one-region"){
+      const safeList=async()=>{
+        await check();
+        const ledgerRoot=env.SABY_CATALOG_AUTO_STATE_DIR;
+        const mode=batchBudget(listCatalogAcquisitions(ledgerRoot,account),{account,cycleId,
+          pending:catalogAccountPending(ledgerRoot,account),intent:fs.existsSync(marker)?json(marker):null});
+        need(!catalogRestorePending(env)&&!catalogAccountPending(ledgerRoot,account)&&
+          (mode==="one_region"||listCatalogAcquisitions(ledgerRoot,account)[0].phase==="imported")&&
+          cold.checkAccount(old,cycleId)===prior,"UNSAFE_LIST_CHECK");
+      };
+      await safeList();
+      const rows=sampleOwners(json(sweep+"/ledger.json").items,plan);
+      send("LIST_START",{owners:rows.length,orders:0,filter_changes:false});
+      summary.list=await withSabyBrowser(({page,settings})=>testCompaniesList({
+        page,settings,rows,check:safeList,announce:send
+      }),{env:{...env,SABY_PROFILE_DIR:fileURLToPath(new URL("../list-profile",import.meta.url))},acceptDownloads:false});
+      await safeList();
+    }
   }finally{
     need(same(before,pin())&&cold.checkAccount(old,cycleId)===prior&&
       same(orders,cold.inspectOrders(old,state,plan).summary),"SOURCE_CHANGED");

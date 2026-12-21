@@ -52,7 +52,7 @@ test("one verified return reuses the list; reload or late close never causes a s
     goto:async()=>{actions.push("reload");url=list;},goBack:async()=>{actions.push("back");url=list;}};
     assert(rememberSabyCatalogOrigin(page,list,detail,{stamp:121,inn}));
     const r=await openSabyCatalog(page,{reuse:true,inn:mode==="same"?inn:next});
-    assert.deepEqual(actions,mode==="mounted"?["close"]:["same","no_button"].includes(mode)?["back"]:["close","reload"]);
+    assert.deepEqual(actions,["mounted","remounted","timeout"].includes(mode)?["close"]:["back"]);
     assert.equal(r.closedDetail===true,mode==="mounted");
     await openSabyCatalog(page,{reuse:true,inn:next});
     assert.equal(actions.at(-1),"reload");
@@ -335,7 +335,7 @@ test("the observed Companies link stays usable when Back has exhausted its budge
       evaluateHandle:async(fn,proof)=>{
         if(fn===findSabyDetailClose)return {asElement:()=>null,dispose:async()=>{}};
         assert.equal(fn,findSabyCompaniesLink);
-        assert.deepEqual(proof,{detail,listing:list,stamp:33});
+        assert.deepEqual(proof,{detail,listing:list,stamp:33,explain:true});
         return {asElement:()=>mode==="hidden"?null:{click:async()=>{
           actions.push("companies");url=list;if(mode==="timeout")throw Error("late");
         }},dispose:async()=>{}};
@@ -343,7 +343,7 @@ test("the observed Companies link stays usable when Back has exhausted its budge
     for(let i=0;i<3;i++)noteSabyCatalogColdFallback(p);
     assert(rememberSabyCatalogOrigin(p,list,detail,{stamp:33,inn}));
     const result=await openSabyCatalog(p,{reuse:true,inn:mode==="same_inn"?inn:next});
-    assert.deepEqual(actions,mode==="timeout"?["companies","reload"]:["hidden","same_inn"].includes(mode)?["reload"]:["companies"]);
+    assert.deepEqual(actions,["hidden","same_inn"].includes(mode)?["reload"]:["companies"]);
     assert.equal(result.historyHit,mode==="same");
   }
 });
@@ -366,7 +366,9 @@ test("Companies link requires exact visible native navigation with no covered, d
   }
   const link=()=>findSabyCompaniesLink({detail,listing:list,stamp:performance.timeOrigin});
   assert.equal(link(),a);
-  overlay=true;assert.equal(link(),null);overlay=false;
+  overlay=true;assert.equal(link(),null);
+  assert.equal(findSabyCompaniesLink({detail,listing:list,stamp:performance.timeOrigin,explain:true}),"popup_present");
+  overlay=false;
   shadow=true;assert.equal(link(),null);shadow=false;
   mounted=true;assert.equal(link(),null);mounted=false;
   duplicate=true;assert.equal(link(),null);duplicate=false;
@@ -428,4 +430,102 @@ test("Chromium: sidebar Companies remounts the absent list with one native click
   assert.equal(r.companiesLink,true);assert.equal(r.historyHit,true);
   assert.equal(page.url(),list);assert.equal(loads,1);
   assert.deepEqual(await page.evaluate(()=>[window.clicks,performance.timeOrigin]),[1,stamp]);
+});
+
+test("230 verified cross-document returns keep the live detail stamp even after the history budget",async()=>{
+  const {rememberSabyStandaloneCard,noteSabyCatalogColdFallback}=await import("../src/sabyCatalogNavigation.js");
+  const {findSabyCompaniesLink}=await import("../src/sabyCatalogReturn.js");
+  let url=detail,stamp=20,clicks=0,reloads=0,backs=0,probes=0;
+  const p={url:()=>url,waitForURL:async()=>{},evaluate:async()=>stamp,
+    evaluateHandle:async(fn,proof)=>{
+      probes++;
+      assert.equal(fn,findSabyCompaniesLink);
+      assert.deepEqual(proof,{detail,listing:list,stamp,explain:true});
+      return {asElement:()=>({click:async()=>{clicks++;url=list;}}),dispose:async()=>{}};
+    },goBack:async()=>{backs++;},goto:async()=>{reloads++;url=list;}};
+  for(let i=0;i<3;i++)noteSabyCatalogColdFallback(p);
+  for(let i=0;i<230;i++){
+    url=detail;stamp++;
+    const options={inn:i%2?inn:next,detailStamp:stamp};
+    assert(i%2?rememberSabyStandaloneCard(p,detail,options):
+      rememberSabyCatalogOrigin(p,list,detail,{...options,stamp:stamp-1,listEntry:"old"}));
+    const r=await openSabyCatalog(p,{reuse:true,inn:i%2?next:inn});
+    assert.equal(r.companiesLink,true);assert.equal(r.historyHit,true);
+  }
+  assert.deepEqual({probes,clicks,reloads,backs},{probes:230,clicks:230,reloads:0,backs:0});
+  url=detail;
+  assert.equal(rememberSabyStandaloneCard(p,detail,{inn}),false);
+  assert(rememberSabyStandaloneCard(p,detail,{inn,detailStamp:stamp}));
+  url=detail.replace("11111111-","22222222-");
+  await openSabyCatalog(p,{reuse:true,inn:next});
+  assert.deepEqual([probes,backs,reloads],[230,0,1]);
+});
+
+test("a slow shell at the catalog URL is awaited before any forced navigation",async()=>{
+  const {enterSabyLookupCatalog}=await import("../src/sabyIndividualLookup.js");
+  const events=[];let reads=0,reloads=0;
+  const p={url:()=>list,goto:async()=>{reloads++;},evaluate:async fn=>{
+    if(fn.name!=="inspectDirectSabyCatalogDOM")return 400;
+    if(++reads<3)return null;
+    return {documentStamp:400,busy:false,panelOpen:false,rows:[],visibleRows:40};
+  }};
+  const baseline=await enterSabyLookupCatalog(p,next,{reuseCatalogHistory:true},e=>events.push(e));
+  assert.equal(baseline.documentStamp,400);
+  assert.equal(reloads,0);assert.equal(events.at(-1).document_reused,true);
+  assert.equal(events.at(-1).mounted_at_entry,false);
+  assert.equal(events.at(-1).forced_reload,false);
+  assert.equal(reads,4);
+});
+
+test("a native list return may hydrate after 3.2s without goto or accepting a busy grid",async()=>{
+  const {enterSabyLookupCatalog}=await import("../src/sabyIndividualLookup.js");
+  let url=detail,reads=0,reloads=0;
+  const events=[],p={url:()=>url,waitForURL:async()=>{},goto:async()=>{reloads++;url=list;},
+    evaluateHandle:async()=>({asElement:()=>({click:async()=>{url=list;}}),dispose:async()=>{}}),
+    evaluate:async fn=>fn.name!=="inspectDirectSabyCatalogDOM"?20:
+      {documentStamp:20,busy:++reads<=15,panelOpen:false,rows:[],visibleRows:40}};
+  assert(rememberSabyCatalogOrigin(p,list,detail,{inn,stamp:11,detailStamp:20}));
+  const baseline=await enterSabyLookupCatalog(p,next,{reuseCatalogHistory:true},e=>events.push(e));
+  assert.equal(baseline.busy,false);assert.equal(reloads,0);
+  assert.equal(events.at(-1).companies_link,true);
+  assert.equal(events.at(-1).document_reused,true);
+});
+
+test("eight production searches on one page bind each new INN and KPP without any document navigation",async()=>{
+  const {sampleOwners,testCompaniesList}=await import("../scripts/saby-warm-companies.mjs");
+  const {findSabyCompaniesLink}=await import("../src/sabyCatalogReturn.js");
+  const plan=Array.from({length:8},(_,i)=>String(7700000000+i));
+  const kpp="770101001",name="ООО Фикстура",title="Фикстура, ООО";
+  const tickets=plan.map(inn=>({state:"parsed",receipt_key:"ok",owner:{inn,kpp,name}}));
+  const rows=sampleOwners(tickets,plan);
+  assert.throws(()=>sampleOwners(tickets.slice(0,7),plan),/SAMPLE/);
+  assert.throws(()=>sampleOwners([...tickets,tickets[0]],plan),/ROSTER/);
+  let url=list,typed="",target="",clicks=0,checks=0;
+  const visits=[],searches=[];
+  const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
+    fill:async value=>{typed=value;},press:async key=>{
+      assert.equal(key,"Enter");target=typed;searches.push(target);
+    },nth(){return this;},boundingBox:async()=>({width:200,height:28}),
+    click:async()=>{url=detail.replace("11111111-",target.slice(2)+"-");}};
+  const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>loc,waitForURL:async()=>{},waitForTimeout:async()=>{},
+    evaluate:async(fn,opts)=>{
+      if(fn.name==="inspectDirectSabyCatalogDOM")return {documentStamp:88,busy:false,panelOpen:false,
+        serviceError:false,inputExact:opts.inn===target,visibleRows:1,innCells:1,chips:0,capped:false,
+        explicitEmpty:false,restrictions:[],gridStamp:target,rows:opts.inn===target?[{display:title,branch:false}]:[]};
+      if(fn.name==="scanSabyPrivateRegistryOwner"){
+        assert.equal(opts.inn,target);assert.equal(opts.includeDocument,true);
+        return {title,documentStamp:88,text:["Реквизиты","ИНН",target,"КПП",kpp].join("\n")};
+      }
+      return 88;
+    },
+    evaluateHandle:async(fn,{stamp})=>({dispose:async()=>{},asElement:()=>fn===findSabyCompaniesLink?{
+      click:async()=>{assert.equal(stamp,88);clicks++;url=list;}
+    }:null})});
+  const result=await testCompaniesList({page,rows,settings:{timeoutMs:8000},check:async()=>{checks++;},
+    announce:(k,o)=>visits.push([k,o])});
+  assert.equal(checks,8);assert.equal(clicks,7);assert.equal(result.verified_reuse,7);
+  assert.deepEqual(searches,plan);assert.equal(result.forced_reloads,0);
+  assert.equal(page.listenerCount("request"),0);
+  assert(!JSON.stringify(visits).includes("77000000"));
+  assert.equal(visits.at(-1)[0],"LIST_RESULT");
 });

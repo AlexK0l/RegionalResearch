@@ -152,3 +152,46 @@ test("multiple exact-INN list results open the first card and still require own 
  assert.equal(events.find(x=>x.stage==="result_selected").exact_rows,2);
  assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
 });
+
+test("two verified owners on a parked result grid use one Companies click and two fresh searches",
+ {skip:!enabled,timeout:35000},async t=>{
+  const p=await fixture(t,"active");
+  const events=[],options={emit:e=>events.push(e),readOnlyScope:true};
+  const first=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings,options);
+  assert.equal(first.identity.inn,inn);
+  let documents=0;
+  p.on("request",r=>{if(r.isNavigationRequest())documents++;});
+  await p.evaluate(({foreign})=>{
+    const a=document.createElement("a");
+    a.dataset.qa="Компании";a.dataset.name="company-list-prof";a.href="/page/company-list-prof";
+    a.className="NavigationPanels-Accordion__item NavigationPanels-Accordion__item_level-1 NavigationPanels-Accordion__prevent-default";
+    a.innerHTML='<span data-qa="NavigationPanels-Accordion__icon" class="Company">Company</span><span hidden data-qa="NavigationPanels-Accordion__title">Компании</span>';
+    document.body.prepend(a);
+    a.onclick=e=>{
+      e.preventDefault();window.trace.push("companies");
+      history.replaceState({},"","/page/company-list-prof");
+      setTimeout(()=>{document.querySelector("#card").hidden=true;document.querySelector("#catalog").hidden=false;},450);
+    };
+    document.querySelector("#query").onkeydown=e=>{
+      if(e.key!=="Enter"||e.target.value!==foreign)return;
+      window.trace.push("search");
+      document.querySelector("#result mark").textContent=foreign;
+      document.querySelector("#other").hidden=true;
+      document.querySelector("#card .contractor-Dialog_INNKPP-pointer").textContent=foreign;
+    };
+  },{foreign});
+  const second=await openSabyIndividualCard(p,{"ИНН":foreign,"Организация":name},settings,options);
+  assert.equal(second.identity.inn,foreign);
+  assert.equal(documents,0);
+  assert.deepEqual(await p.evaluate(()=>trace),["search","card","companies","search","card"]);
+  const ready=events.filter(e=>e.stage==="catalog_ready").at(-1);
+  assert.ok(ready.companies_link&&ready.document_reused&&!ready.forced_reload);
+});
+
+test("the read-only list probe never widens the account scope or opens an active-only empty result",
+ {skip:!enabled,timeout:30000},async t=>{
+  const p=await fixture(t,"ceased");
+  await assert.rejects(openSabyIndividualCard(p,{"ИНН":inn,"Организация":name},settings,{readOnlyScope:true}),
+    e=>e?.code==="search_zero_unconfirmed");
+  assert.deepEqual(await p.evaluate(()=>trace),["search"]);
+});

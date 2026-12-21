@@ -68,7 +68,10 @@ export function summarizeLive(before,combined){
     if(e.pass!=="full")continue;
     if(k==="own_card")inc(list,e.history_enabled===true?e.history_origin_remembered===true?"remembered":"unbound":
       e.history_enabled===false?"disabled":"unknown");
-    if(k==="catalog_ready")inc(list,e.history_hit===true?e.closed_detail?"closed":"back_hit":
+    if(k==="catalog_reload")inc(list,"reload_"+code(e.reason,["disabled","no_origin","detail_changed",
+      "standalone_no_link","new_card_no_link","history_budget","back_missed","back_unavailable",
+      "mount_timeout","entry_failed","companies_failed","close_failed","silent_query_recovery","scope_widen"]));
+    if(k==="catalog_ready")inc(list,e.history_hit===true?e.companies_link?"companies":e.closed_detail?"closed":"back_hit":
       e.history_attempted===true?"back_missed":e.history_hit===false?"cold_without_back":"mounted_at_entry");
     if(k==="catalog_return_not_ready")inc(list,"not_ready");
     if(k==="cold_catalog_probe")inc(list,e.ready?"early_ready":"slow_mount");

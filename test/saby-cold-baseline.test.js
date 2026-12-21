@@ -121,7 +121,7 @@ test("a nested named filter is not an anonymous default",async()=>{
 // Model two independent surfaces: applying the panel changes the list,
 // while merely closing the panel does not. Reload preserves the account
 // filter and clears selection. No export or network method is supplied.
-function regionalList({count=77212,download,status="В любом статусе"}={}){
+function regionalList({count=77212,download,status="В любом статусе",lag=0,latePanel=0,wrongPanel=false}={}){
   let listener;
   const region="Рязанская область",log=[];
   let stamp=10,open=false,draft="",applied="",query="",marked=0,allMenu=false;
@@ -129,10 +129,10 @@ function regionalList({count=77212,download,status="В любом статусе
     filter(){return this;},first(){return this;},nth(i){assert.equal(i,0);return this;},
     or(){return this;},getByRole(){return control("mark");},hover:async()=>{},
     count:async()=>Number(({popup:open,child:false,categorySelected:false,
-      regionSelected:!!draft,remove:!!draft,menu:allMenu})[key]??true),
+      regionSelected:!!draft&&!(stamp>10&&latePanel-- > 0),remove:!!draft,menu:allMenu})[key]??true),
     inputValue:async()=>query,fill:async x=>{query=x;},
     getAttribute:async k=>key==="export"&&k==="title"?"Выгрузить":null,
-    innerText:async()=>({find:"Найти",regionSelected:draft,option:region})[key],
+    innerText:async()=>({find:"Найти",regionSelected:wrongPanel&&stamp>10?"Другая область":draft,option:region})[key],
     evaluateAll:async(fn,allowed)=>fn([{innerText:region,closest:()=>null}],allowed),
     locator(s){
       if(s.includes("item__cross"))return control("remove");
@@ -169,7 +169,7 @@ function regionalList({count=77212,download,status="В любом статусе
     goto:async url=>{assert.equal(url,CATALOG);stamp++;marked=0;open=false;},
     evaluate:async(fn,args)=>args?.selectors?{documentStamp:stamp,settled:true,searchEmpty:true,
       chips:[...(status?[status]:[]),...(applied?["Рязанская обл."]:[])],statusCandidates:status?[status]:[],
-      body:applied?"Найдено "+count:"Найдено 34 674 492",
+      body:applied&&lag--<=0?"Найдено "+count:"Найдено 34 674 492",
       counterText:marked?"Отмечено "+marked:"Отметить"}:stamp};
   page.on=(event,fn)=>{assert.equal(event,"download");listener=fn;};
   page.off=(event,fn)=>{assert.equal(listener,fn);listener=null;};
@@ -392,7 +392,7 @@ test("isolated batch: select once, validate workbook, import, restore original f
   const one=await processBatch(opts);
   assert.equal(one.orders,1);assert.equal(one.report.fields.applied,2);assert.equal(one.report.delta.fleet_sections_avoided,0);
   assert.equal(one.report.reuse,"fresh_region");assert.deepEqual(input,source);
-  assert.equal(log.filter(v=>v==="export").length,1);assert.deepEqual(log.slice(-3),["filter","remove","find"]);
+  assert.equal(log.filter(v=>v==="export").length,1);assert.deepEqual(log.slice(-5),["filter","remove","find","filter","close"]);
   fs.unlinkSync(base+"/companies.xlsx");
   const offline={...opts,session:async()=>assert.fail("must not reopen Saby")};
   const two=await processBatch(offline);
@@ -410,4 +410,69 @@ test("an empty list filter can set and remove one region without a global Reset 
   assert.equal(real.count,77212);
   await restoreCatalogBaseline(page,baseline);
   assert.deepEqual(log,["filter","close","filter","option","find","filter","remove","find"]);
+});
+
+test("late national count and delayed region selection hydrate before the irreversible boundary",async()=>{
+  const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const {page,log,region}=regionalList({lag:4,latePanel:5});
+  const baseline=await captureCatalogBaseline(page);
+  const observed=await observeRegionalCatalogFilter(page,{region,baseline});
+  assert.equal(observed.count,77212);
+  await restoreCatalogBaseline(page,baseline,{expectedRegion:region});
+  assert.deepEqual(log,["filter","close","filter","option","find","filter","remove","find","filter","close"]);
+});
+
+test("a foreign region or a conflicting popup retains the guard without a Reset, Find or Save",async()=>{
+  const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const {page,log,region}=regionalList({wrongPanel:true});
+  const baseline=await captureCatalogBaseline(page);
+  await observeRegionalCatalogFilter(page,{region,baseline});
+  log.length=0;
+  await assert.rejects(restoreCatalogBaseline(page,baseline,{expectedRegion:"Московская область"}),/FOREIGN_SCOPE/);
+  assert.deepEqual(log,[]);
+  await assert.rejects(restoreCatalogBaseline(page,baseline,{expectedRegion:region}),/STATUS_PANEL_CHANGED/);
+  assert.deepEqual(log,["filter","close"]);
+});
+
+test("the next isolated session restores the recorded status before allowing any individual search",async t=>{
+  const {acquireSabyRegionalCatalog,catalogRestorePending}=await import("../src/sabyBulkCatalogRuntime.js");
+  const {observeRegionalCatalogFilter}=await import("../src/sabyBulkCatalogUi.js");
+  const {reserveCatalogRestore}=await import("../src/sabyBulkCatalogAcquisition.js");
+  const {sabyRegistryAccount}=await import("../src/sabyCompanyRegistry.js");
+  const fs=await import("node:fs"),os=await import("node:os"),path=await import("node:path");
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"rr-only-restore-")));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const env={SABY_LOGIN:"fixture",SABY_CATALOG_AUTO_STATE_DIR:root};
+  const {page,log,region}=regionalList({latePanel:4});
+  const context={};page.context=()=>context;
+  const baseline=await captureCatalogBaseline(page);
+  await observeRegionalCatalogFilter(page,{region,baseline,
+    onBaselineVerified:b=>reserveCatalogRestore(root,sabyRegistryAccount(env.SABY_LOGIN),b)});
+  assert.ok(catalogRestorePending(env));
+  log.length=0;
+  const opts={env,context,page,restoreOnly:true,beforeReserve:async()=>assert.fail("no order")};
+  await assert.rejects(acquireSabyRegionalCatalog({...opts,region:"Тверская область"}),/RESTORE_REQUIRED/);
+  assert.ok(catalogRestorePending(env));assert.deepEqual(log,[]);
+  const result=await acquireSabyRegionalCatalog({...opts,region});
+  assert.equal(result.status,"restored_only");
+  assert.equal(catalogRestorePending(env),false);
+  assert.deepEqual(log,["filter","remove","find","filter","close"]);
+});
+
+test("a stale preselection count is rechecked in the same scope before the first mark, never by repeating Find",async()=>{
+  const {observeRegionalCatalogFilter}=await import("../src/sabyBulkCatalogUi.js");
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  const {page,log,region}=regionalList();
+  const baseline=await captureCatalogBaseline(page);
+  const actual=await observeRegionalCatalogFilter(page,{region,baseline});
+  const observed={...actual,count:actual.count-1};
+  log.length=0;
+  await assert.rejects(prepareDirectRegionalBatch(page,{observed}),/UNCONFIRMED_COUNT_CHANGE/);
+  assert.deepEqual(log,[]);
+  let updates=0;
+  const {batch}=await prepareDirectRegionalBatch(page,{observed,confirmCount:n=>{
+    updates++;assert.equal(n,actual.count);assert.deepEqual(log,[]);return true;
+  }});
+  assert.equal(updates,1);assert.equal(batch.count,77212);assert.equal(batch.matchedCount,77212);
+  assert.deepEqual(log,["mark","counter","all"]);
 });

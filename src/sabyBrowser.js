@@ -17,7 +17,7 @@ import {observeSabySearchTransport,shouldRecoverSilentSabySearch,
   trackSabySessionSockets,hasSabySessionSocketTracker}
   from "./sabySearchTransport.js";
 import {SABY_CATALOG_URL,openSabyCatalog,rememberSabyCatalogOrigin,
-  forgetSabyCatalogOrigin,rememberSabyEmptyCatalog,rememberSabySettledCatalog,
+  forgetSabyCatalogOrigin,rememberSabyStandaloneCard,rememberSabyEmptyCatalog,rememberSabySettledCatalog,
   rememberSabyResolvedCatalog,noteSabyCatalogColdFallback} from "./sabyCatalogNavigation.js";
 import {scanSabySelectedResultAnchor,selectSabyStableObservedLink,resolveSabyDetailFromCatalog} from "./sabyCatalogLinkResolver.js";
 import {readScopedSabyEmpty,scopedSabyEmptyConfirmed} from "./sabyScopedSearchEmpty.js";
@@ -2510,6 +2510,11 @@ async function openSavedSabyFinanceCard(page,row,settings,freshVerifiedUrl=null)
         const assessment=await initialGate.read(page,inn,name,{markupFirst:settings.markupFastPath!==false});
         if(assessment.ok&&assessment.detail?.hasScopedInn&&page.url()===assessment.verifiedRoute&&
            sameSabyDetailId(url,assessment.verifiedRoute)){
+          if(settings.reuseCatalogHistory===true&&settings.exportFirstResult===true){
+            const detailStamp=await page.evaluate(()=>performance.timeOrigin).catch(()=>null);
+            if(page.url()!==assessment.verifiedRoute)break;
+            rememberSabyStandaloneCard(page,assessment.verifiedRoute,{inn,detailStamp});
+          }
           console.info("[SABY_FINANCE_SAVED_CARD] "+(assessment.proof==="scoped_markup"?"verified_markup":"verified"));
           return {identity:{inn,name:assessment.verifiedName,verified:true},verifiedRoute:assessment.verifiedRoute};
         }

@@ -63,10 +63,13 @@ export function directSelectedCount(snapshot){
  Number.isSafeInteger(snapshot?.matchedCount)&&snapshot.matchedCount>0)return snapshot.matchedCount;
  return text==="Отметить"?0:null;
 }
+const sameScope=(s,observed)=>
+  (observed.documentStamp===undefined||s.documentStamp===observed.documentStamp)&&
+  regionChips(s,observed.statusChip??"")?.length===1&&catalogFilterDigest(s.chips)===observed.filterDigest;
 async function sameSnapshot(p,observed,predicate,ms=15000){
- return waitCatalogState(p,s=>s.matchedCount===observed.count&&
-   regionChips(s,observed.statusChip??"")?.length===1&&catalogFilterDigest(s.chips)===observed.filterDigest&&predicate(s),ms);
+ return waitCatalogState(p,s=>s.matchedCount===observed.count&&sameScope(s,observed)&&predicate(s),ms);
 }
+const unmarked=s=>!(s.selectedCount>0)&&(!norm(s.counterText)||directSelectedCount(s)===0);
 async function chooseAll(p,observed,emit){
  // Enter selection mode, then deliberately mark ONE ordinary company.
  // Do not open the "Отметить" dropdown at zero selected records.
@@ -114,12 +117,35 @@ async function excelAction(p){
  if(standard)return standard;
  return null;
 }
-export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit=null}={}){
+export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit=null,confirmCount=null}={}){
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
    regionChips(observed,observed.statusChip??"")?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
  need(Number.isSafeInteger(maxRows)&&maxRows>0&&maxRows<=100000,"LOCAL_LIMIT");
- const ready=await sameSnapshot(p,observed,s=>!(directSelectedCount(s)>0)&&!(s.selectedCount>0));
+ let previous="";
+ // The national count may outlive the region chip. Require an unmarked
+ // grid in this document. Only the pre-mark phase may rebind a count.
+ const ready=await waitCatalogState(p,s=>sameScope(s,observed)&&unmarked(s)&&
+   Number.isSafeInteger(s.matchedCount)&&s.matchedCount>0&&
+   (!observed.nationalCount||s.matchedCount<observed.nationalCount),15000,s=>{
+   const info={stage:"selection_state",expected_count:observed.count,visible:!!s,settled:s?.settled,
+     search_empty:s?.searchEmpty,matched:s?.matchedCount,selected:s?.selectedCount,counter:directSelectedCount(s),
+     filter_count:s?.chips.length,digest_matches:!!s&&catalogFilterDigest(s.chips)===observed.filterDigest,
+     same_document:!!s&&s.documentStamp===observed.documentStamp,
+     unmarked:!!s&&unmarked(s),region_matches:!!s&&sameScope(s,observed)};
+   const key=JSON.stringify(info);
+   if(previous!==key)emit?.(info);
+   previous=key;
+ });
  need(ready,"REGION_NOT_READY");
+ if(ready.matchedCount!==observed.count){
+   need(typeof confirmCount==="function"&&Number.isFinite(observed.documentStamp)&&
+     ready.matchedCount<=maxRows,"UNCONFIRMED_COUNT_CHANGE");
+   const next={...observed,count:ready.matchedCount};
+   need(await sameSnapshot(p,next,unmarked,6000),"UNCONFIRMED_COUNT_CHANGE");
+   need(confirmCount(next.count)===true,"COUNT_CHANGE_REFUSED");
+   emit?.({stage:"count_confirmed_before_mark",previous_count:observed.count,matched:next.count});
+   observed=next;
+ }
  const marked=await chooseAll(p,observed,emit),count=directSelectedCount(marked);
  need(Number.isSafeInteger(count)&&count<=maxRows,"LOCAL_ROW_LIMIT");
  const batch={region:observed.region,scope:"all",filterDigest:observed.filterDigest,count,

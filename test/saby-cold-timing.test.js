@@ -97,3 +97,14 @@ test("dispatch timing follows the selected grid after a delayed response or an e
   assert.deepEqual(summary.dispatch,{yes:1,observed:1});
   assert.deepEqual(summary.response,{yes:1,observed:1});
 });
+
+test("a natural navigation is distinct from a hard reload and a reused document",()=>{
+ const a=visit(111,0),b=visit(112,200),c=visit(113,400);
+ Object.assign(a.find(e=>e.stage==="catalog_ready"),{document_reused:true,companies_link:true,forced_reload:false});
+ Object.assign(b.find(e=>e.stage==="catalog_ready"),{document_reused:false,companies_link:true,forced_reload:false});
+ Object.assign(c.find(e=>e.stage==="catalog_ready"),{document_reused:false,companies_link:false,forced_reload:true});
+ const report=fullExcelTiming(log([...a,...b,...c,...visit(114,600)]));
+ assert.deepEqual(report.document_reuse,{yes:1,observed:3});
+ assert.deepEqual(report.forced_reload,{yes:1,observed:3});
+ assert.deepEqual(report.companies_link,{yes:2,observed:3});
+});
