@@ -268,6 +268,25 @@ export function workbook(cp,plan,report){
   add("Диагностика",report.cases.map(x=>({"Номер проверки":x.row||"","Время UTC":new Date(x.at).toISOString(),
     "Проход":x.pass,"Операция":x.operation,"Тип":x.kind,"Причина":x.reason,"Подробность":x.detail,
     "Место в коде":x.sites?.[0]})));
+  if(report.review){
+    const {pass,verified,imported,unresolved,orders}=report.review;
+    const summary=[
+      ["Статус","Промежуточная копия. Проход Saby не завершён."],
+      ["Компаний в плане",plan.length],["Компаний с учтённым визитом",pass.unique],
+      ["Без учтённого визита",pass.unvisited.join(", ")||"нет"],
+      ["Подтверждённых заказов",orders.acknowledged],["Разобрано ранее",orders.parsed],
+      ["Отклонено ранее",orders.rejected],["Подтверждено по данным Saby",verified.length],
+      ["Добавлено в копию",imported.length],["Осталось на проверке",unresolved.length],
+      ["Новых заказов при сверке",0]
+    ];
+    add("Статус прохода",summary.map(([field,value])=>({"Показатель":field,"Значение":value})));
+    book.Sheets["Статус прохода"]["!cols"]=[{wch:40},{wch:65}];
+    add("Проверка выгрузок",[...imported,...unresolved.map(v=>v.row)].sort((a,b)=>a-b).map(n=>({
+      "Номер проверки":n,"ИНН":plan[n-1],"Название подтверждено":verified.includes(n)?"да":"нет",
+      "Добавлено в копию":imported.includes(n)?"да":"нет",
+      "Причина пропуска":unresolved.find(v=>v.row===n)?.reason||""})));
+    book.Sheets["Проверка выгрузок"]["!cols"]=[18,18,26,23,48].map(wch=>({wch}));
+  }
   return XLSX.write(book,{type:"buffer",bookType:"xlsx",compression:true});
 }
 async function idle(token){

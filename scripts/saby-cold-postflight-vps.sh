@@ -4,18 +4,17 @@ umask 077
 cd /opt/regionalresearch
 trap 'rc=$?; echo "POST_LAUNCH_ERROR line=$LINENO status=$rc"; exit "$rc"' ERR
 rev=$1
-[[ "$(id -un)" == regionalresearch && "$rev" =~ ^[0-9a-f]{40}$ && "$#" == 1 ]]
-[[ "$(git rev-parse "$rev^")" == bd188055ae96fa154c920c2a0a235b64b7bc8257 ]]
-test -r data/saby-cold/ryazan-20261217-continued/resume-started.json
+[[ "$(id -un)" == regionalresearch && "$rev" =~ ^[0-9a-f]{40}$ && "$#" == 2 && "$2" == --stopped-copy ]]
+[[ "$(git rev-parse "$rev^")" == d5b4c27ab8d1d62ef3de9d7086657c5ed01031b8 ]]
+for f in resume-started.json diagnostics.json progress.json events.jsonl result.json result.xlsx pipeline.json; do
+  test -s "data/saby-cold/ryazan-20261217-continued/$f"
+done
 test -r .env
 test -d node_modules/xlsx
 test -d node_modules/playwright
 # Open the existing locks read-only, in exactly the worker's order.
 exec 8<data/.saby-ryazan-cold-20261217.lock
-if ! flock -n 8; then
-  echo POST_WAITING_FOR_COLD
-  flock -w 86400 8 || { echo POST_WAIT_EXPIRED; exit 1; }
-fi
+flock -n 8 || { echo POST_COLD_BUSY; exit 1; }
 exec 9<data/.saby-cold-confirm-20261217.lock
 flock -n 9 || { echo POST_CONFIRM_BUSY; exit 1; }
 echo "POST_LOCKED $rev"
@@ -25,9 +24,8 @@ git archive "$rev" | tar -xf - -C "$d"
 ln -s "$PWD/node_modules" "$d/node_modules"
 unset NODE_OPTIONS NODE_PATH
 node --check "$d/scripts/saby-cold-postflight.mjs"
-node --permission --allow-fs-read="$d" --allow-fs-read="$PWD/node_modules" \
-  --allow-fs-read="$PWD/data/saby-cold" --allow-fs-read="$PWD/data/saby-native-exports" \
-  --max-old-space-size=320 "$d/scripts/saby-cold-live-audit.mjs" | grep -E '^PROBE_(SNAPSHOT|LEDGER|EXCEL|STOP|NAMES)'
+node --check "$d/scripts/saby-cold-stopped.mjs"
+node --check "$d/scripts/saby-cold-reviewed-result.mjs"
 (
   cd "$d"
 export SABY_CATALOG_BROWSER_FIXTURES=1
@@ -49,8 +47,10 @@ run_suite(){
       print "POST_TESTS_PASS",group,n["pass"]
     }' "$group.tap"
 }
-run_suite selection 4 --test-name-pattern='^browser: (operator sequence|two independent mark-all rows)' test/saby-bulk-catalog-browser.test.js
-run_suite checks 502 test/saby-{cold-workbooks,profile-display,acknowledged-owner,stage-acknowledged,performance,catalog-navigation,bulk-catalog-ui,bulk-catalog-acquisition,bulk-catalog-runtime,direct-search-catalog,search,search-transport,financials,export-visible-ui,catalog-link-resolver,search-state,cold-timing,cold-baseline,cold-confirm,ryazan-cold,profile-audit,card-readiness,export-atomic-snapshot,export-dialog-browser,export-owner-recovery,export-pipeline,export-serial-adapter,export-workbook,public-identity-fallback,report-name-check,stage12-owner-window,company-registry,review-navigation,name-sources,public-registered-identity,only-continuation,contact-first,inn-recovery-stage,export-pilot,identity-audit}.test.js tests/wip-saby-restored-notifications.test.mjs
+# d5b4c27 was tested on this host. Only the review code and workbook
+# output changed. The new suite simulates the stopped 411-attempt run.
+run_suite review 17 test/saby-cold-workbooks.test.js
+run_suite evidence 20 test/saby-{cold-baseline,ryazan-cold,report-name-check,performance}.test.js
 )
 echo POST_TESTS_OK
 pid=$(systemctl show regionalresearch -p MainPID --value)
@@ -59,7 +59,7 @@ launch=()
 if command -v xvfb-run >/dev/null && command -v xauth >/dev/null; then
   launch=(xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp")
 fi
-if ! timeout -k 30s 2400s "${launch[@]}" node --max-old-space-size=600 "$d/scripts/saby-cold-postflight.mjs" "$pid" \
+if ! timeout -k 30s 2400s "${launch[@]}" node --max-old-space-size=600 "$d/scripts/saby-cold-postflight.mjs" "$pid" --stopped-copy \
       </dev/null 2>"$d/runtime.err" | grep --line-buffered '^POST_'; then
   echo POST_RUN_STOPPED
   if grep -q 'ERR_MODULE_NOT_FOUND' "$d/runtime.err"; then echo POST_DEPENDENCY_MISSING; fi

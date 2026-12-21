@@ -62,7 +62,7 @@ function applyOne(copy,t,observation,importedAt){
   return {trial,reason:"imported"};
 }
 
-export async function reviewedResult({dataRoot,sweep,cp,plan,trace,orders,readProfile,guard,report=()=>{}}){
+export async function reviewedResult({dataRoot,sweep,cp,plan,trace,orders,readProfile,guard,report=()=>{},partial=null}){
   const original=digest(cp),ledger=read(sweep+"/ledger.json"),snapshot=queue(JSON.parse(ledger));
   const owners=entries(cp),ordinal=new Map(plan.map((inn,i)=>[inn,i+1]));
   const keys=snapshot.items.map(t=>t.receipt_key);
@@ -154,17 +154,28 @@ export async function reviewedResult({dataRoot,sweep,cp,plan,trace,orders,readPr
   }
   await check();
   const result={verified,imported,unresolved,profiles,profiles_stopped:stopped,new_orders:0,new_downloads:0};
-  if(!imported.length)return result;
+  if(partial){
+    const accounted=[...imported,...unresolved.map(v=>v.row)];
+    need(accounted.length===orders.summary.rejected&&new Set(accounted).size===accounted.length&&
+      orders.rows.filter(t=>t.state==="fallback").every(t=>accounted.includes(t.row)),"MISSING_DECISION");
+    result.partial=true;
+    if(!exists(dir))fs.mkdirSync(dir,{mode:0o700});
+    const st=fs.lstatSync(dir);
+    need(st.isDirectory()&&st.uid===process.getuid()&&fs.realpathSync(dir)===dir&&!(st.mode&0o077),"DIRECTORY");
+  }else if(!imported.length)return result;
   const before=buildAudit(cp,plan,orders,trace),after=buildAudit({...cp,...copy},plan,copies,trace);
   const delta=Object.fromEntries(Object.keys(before.coverage.filled).map(k=>[k,after.coverage.filled[k]-before.coverage.filled[k]]));
   need(Object.values(delta).every(x=>x>=0),"COVERAGE_LOST");
-  const folder=path.join(dir,"result-"+digest([original,hash(ledger),verified,imported,unresolved]).slice(0,20));
-  const document={region:cp.region,...copy,review:{verified,imported,unresolved,delta,source_sha256:original,ledger_sha256:hash(ledger)}};
+  const status=partial?{partial:true,pass_finished:false,pass:partial}:null;
+  const folder=path.join(dir,(partial?"partial-":"result-")+digest([original,hash(ledger),verified,imported,unresolved,
+    ...(partial?[status]:[])]).slice(0,20));
+  const document={region:cp.region,...copy,review:{...status,verified,imported,unresolved,delta,source_sha256:original,ledger_sha256:hash(ledger)}};
   if(!exists(folder)){
     const tmp=fs.mkdtempSync(path.join(dir,".tmp-"));
     try{
       write(tmp+"/result.json",document,{once:true});
-      const b=workbook({...cp,...copy},plan,{...after,cases:trace.cases});
+      const b=workbook({...cp,...copy},plan,{...after,cases:trace.cases,
+        ...(partial?{review:{pass:partial,verified,imported,unresolved,orders:orders.summary}}:{})});
       write(tmp+"/result.xlsx",b,{once:true});
       write(tmp+"/manifest.json",{json:hash(read(tmp+"/result.json")),xlsx:hash(b)},{once:true});
       await check();
@@ -173,7 +184,7 @@ export async function reviewedResult({dataRoot,sweep,cp,plan,trace,orders,readPr
   }
   const m=json(folder+"/manifest.json"),book=read(folder+"/result.xlsx");
   need(m.json===hash(read(folder+"/result.json"))&&m.xlsx===hash(book)&&
-    digest(json(folder+"/result.json").final_result)===digest(copy.final_result)&&
+    digest(json(folder+"/result.json"))===digest(document)&&
     readWorkbook(book,{type:"buffer",bookSheets:true}).SheetNames[0]==="Результаты Saby","OUTPUT");
   return {...result,folder,delta};
 }

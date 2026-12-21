@@ -36,7 +36,7 @@ function book(o,full,short){
     ["Численность сотрудников","12 чел."]]),"О компании");
   return XLSX.write(b,{type:"buffer",bookType:"xlsx",compression:true});
 }
-async function fixture(t,withFiles=false){
+async function fixture(t,withFiles=false,{names=labels,ordered}={}){
   const dataRoot=mkdtempSync(join(os.tmpdir(),"rr-batch-"));
   t.after(()=>rmSync(dataRoot,{recursive:true,force:true}));
   const run=dataRoot+"/saby-cold/ryazan-20261217",stage=dataRoot+"/saby-staged-ryazan-20261217-row110";
@@ -46,7 +46,7 @@ async function fixture(t,withFiles=false){
   const root="9ea795f4-a439-466a-8358-a17dc1616502",revision="b9be031f89d467006cf441e98d1f67f04a864ea2";
   const plan=Array.from({length:413},(_,i)=>Array.from({length:10},(_,k)=>String(770000000+i)+k).find(verifiedInnChecksum));
   const input={region:"Рязанская область",final_result:{direct_buyers:plan.map((inn,i)=>
-    ({"ИНН":inn,"Организация":labels[i+1]?.[0]??"ООО Пример"})),intermediaries:[],leasing:[]},saby_deferred_inns:plan};
+    ({"ИНН":inn,"Организация":names[i+1]?.[0]??"ООО Пример"})),intermediaries:[],leasing:[]},saby_deferred_inns:plan};
   const cp={...input,phase:"saby",source_mode:"saby",saby_whole_region_run:{root_source_id:root},
     saby_continuation_source_job_id:root,saby_continuation_root_job_id:root,saby_stats:{xlsxBlocked:true},
     saby_pass_state:{version:1,strategy:"full_card_v3",attempted:plan.slice(0,109).map(x=>"full:"+x),
@@ -55,12 +55,12 @@ async function fixture(t,withFiles=false){
   encode(run+"/progress.json",{hash:digest(cp),cp});
   for(const f of ["result.json","result.xlsx","diagnostics.json"])encode(run+"/"+f,{ok:true});
   const q=createSabyExportQueue({persist:async()=>{}}),events=[];
-  const selected=Array.from({length:109},(_,i)=>i+1).filter(n=>!labels[n]).slice(0,61)
-    .concat(Object.keys(labels).map(Number)).sort((a,b)=>a-b);
+  const selected=ordered??Array.from({length:109},(_,i)=>i+1).filter(n=>!names[n]).slice(0,61)
+    .concat(Object.keys(names).map(Number)).sort((a,b)=>a-b);
   const files={};
   for(const row of selected){
     const inn=plan[row-1],kpp="770101001";
-    const [name,full,short=name]=labels[row]||["ООО Пример"];
+    const [name,full,short=name]=names[row]||["ООО Пример"];
     const owner={verified:true,name,inn,kpp,verified_at:new Date().toISOString(),
       source_url:"https://profile.saby.ru/page/contractor-info?id="+randomUUID()};
     const t=await q.reserve(owner,{format:"xlsx",sections:["О компании"],fleet_unavailable:true});
@@ -68,7 +68,7 @@ async function fixture(t,withFiles=false){
     await q.submitted(t.id,key);
     for(const stage of ["save_click_start","save_click_returned"])
       events.push(JSON.stringify({event:"SABY_STAGE12_XLSX",at:Date.now(),stage,row,pass:"full"}));
-    if(row!==110)await q.ready(t.id,key);
+    if(row!==110||!full)await q.ready(t.id,key);
     if(!full){
       const observation=withFiles?parseSabyExportPilot(book(owner,name,name),owner,t,{
         owner,observed_at:owner.verified_at,index:null,navigation_total:null,mode:"export_first_passive"
@@ -97,17 +97,17 @@ async function fixture(t,withFiles=false){
       {receipt_key:key,ready:false,pending:true,owner_matched:false},r],receipt_key:key,notice:{state:"pending",owner_matched:false}});
     const hashes=["supplement","receipt-intent","receipt-pending"].map(k=>hash(readFileSync(prefix(k))));
     const binding=digest([root,digest(input),id,ticket,evidence,hashes]);
-    const names={id:t.id,receipt_key:key,saby_display:{inn,kpp,ogrn,method:"registered_public_requisites",
+    const recoveryNames={id:t.id,receipt_key:key,saby_display:{inn,kpp,ogrn,method:"registered_public_requisites",
       match:"registered_full_name",private_pair_basis:"strict_private_block",full_name:full,public_title:short,card_title:short}};
     encode(stage+"/original.xlsx",data);
-    encode(stage+"/receipt.json",{version:2,binding,sha256,recovery_names:names,proof_hash:digest([binding,sha256,names])});
+    encode(stage+"/receipt.json",{version:2,binding,sha256,recovery_names:recoveryNames,proof_hash:digest([binding,sha256,recoveryNames])});
   }
   encode(run+"/events.jsonl",events.join("\n"));encode(sweep+"/ledger.json",q.snapshot());
   const calls=[],reports=[];
   const readProfile=async(inn,kpp,source)=>{
     const row=plan.indexOf(inn)+1;
     calls.push(row);
-    const [title,full]=labels[row];
+    const [title,full]=names[row];
     const tab={url:()=>"https://saby.ru/profile/"+inn+"-"+kpp,goto:async url=>{
       assert.equal(url,tab.url());return {status:()=>200};
     },waitForTimeout:async()=>{},evaluate:async()=>({title,body:["Реквизиты","Название",full,"ИНН",inn,"КПП",kpp,"ОГРН",ogrn].join("\n")})};
@@ -410,4 +410,98 @@ test("postflight only revisits distinct eligible name failures within the curren
     {...r,row:125},{...r,row:321},{...r,row:400}];
   assert.deepEqual(sampleNames(cases),[114,118,125,321]);
   assert.deepEqual(sampleNames(cases,[{row:114},{row:118}]),[125,321,400]);
+});
+
+import {describeStopped,stoppedReviewIssues,readEvents} from "../scripts/saby-cold-stopped.mjs";
+import {inspectStoppedRun} from "../scripts/saby-cold-postflight.mjs";
+import {summarize} from "../scripts/saby-cold-diagnostics.mjs";
+import {inspectOrders,readProgress,assertCursor} from "../scripts/saby-ryazan-cold.mjs";
+import {runAudit as liveAudit} from "../scripts/saby-cold-live-audit.mjs";
+import {reviewedResult as makeReviewCopy} from "../scripts/saby-cold-reviewed-result.mjs";
+
+test("stopped 411/413: 310 receipts, 296 parsed, 14 retained, corroborate only matching Saby originals in a partial copy", {timeout:120000},async t=>{
+  const selected=Array.from({length:311},(_,i)=>i+1).filter(n=>n!==231);
+  const review=[132,136,172,174,175,180,185,197,225,230,250,283,300,311];
+  const fix=await fixture(t,true,{ordered:selected,names:Object.fromEntries(review.map(n=>[n,labels[26]]))});
+  const {sweep,options:{dataRoot,readProfile}}=fix;
+  const old=dataRoot+"/saby-cold/ryazan-20261217",dir=old+"-continued";
+  const revision="c704c1c01a23f52fd7e87a4fc3fe56a6a1d404f1",handoff=hash("bound");
+  const env={SABY_STAGE12_EXPORT_STATE_DIR:dataRoot+"/saby-native-exports",SABY_LOGIN:"fixture"};
+  const cp=readProgress(old+"/progress.json"),s=cp.saby_pass_state,id=s.xlsx_pipeline_id,plan=s.planned_inns;
+  s.attempted=plan.flatMap((x,i)=>[231,385].includes(i+1)?[]:["full:"+x]);
+  s.xlsx_owner_deferrals={["full:"+plan[230]]:{count:2,operation:"prepare"},["full:"+plan[384]]:{count:2,operation:"prepare"}};
+  cp.saby_stats={fullSweepCompleted:false,circuitOpen:true,xlsxBlocked:false,xlsxOwnerDeferred:true,
+    phase:"full",passTotal:413,passProcessed:411};
+  assertCursor(cp,cp.saby_continuation_root_job_id,plan);
+  mkdirSync(dir);
+  encode(dir+".json",{...read(old+".json"),revision,handoff});
+  encode(dir+"/resume-started.json",{revision,handoff,id});
+  encode(dir+"/input.json",readFileSync(old+"/input.json"));
+  encode(dir+"/pipeline.json",{id});encode(dir+"/progress.json",{hash:digest(cp),cp});
+  const result={region:cp.region,final_result:cp.final_result,saby_stats:cp.saby_stats};
+  encode(dir+"/result.json",result);
+  const log=readFileSync(old+"/events.jsonl","utf8")+"\n";
+  encode(old+"/events.jsonl",log.split("\n").slice(0,136).join("\n")+"\n");
+  const tail=[{event:"SABY_SECTION_PLAN",phase:"full",scheduled:413,visited:411},
+    {event:"failed",row:231,operation:"prepare",failure:{code:"timeout"}},
+    {event:"SABY_STAGE12_OWNER_QUEUE_DEFERRED",row:231,operation:"prepare"},
+    {event:"SABY_STAGE12_XLSX",stage:"export_owner_proof_missing",row:385,reason:"scoped_identity_missing"},
+    {event:"failed",row:385,operation:"prepare",failure:{code:"SABY_EXPORT_KPP_OR_SCOPED_OWNER_UNVERIFIED"}},
+    {event:"SABY_STAGE12_OWNER_QUEUE_DEFERRED",row:385,operation:"prepare"},
+    {event:"SABY_STAGE12_OWNER_QUEUE_HELD",phase:"full"}];
+  encode(dir+"/events.jsonl",log+tail.map(e=>JSON.stringify({at:Date.now(),...e})).join("\n")+"\n");
+  const orders=inspectOrders(env,s,plan),trace=summarize(dir+"/events.jsonl");
+  const catalog={pending:false,restore_pending:false},snapshot=liveAudit(dataRoot);
+  const report={finished:false,revision,prior_unchanged:true,unreadable_events:0,...trace,orders:orders.summary,
+    receipts:orders.rows,individual_save_clicks:trace.ui,catalog,progress:{phase:"saby",full:411,retry:0,attempts:411}};
+  encode(dir+"/diagnostics.json",report);
+  const messages=[];
+  const opts={dir,env,cp,plan,orders,catalog,report,trace,snapshot,announce:(k,v)=>messages.push([k,v])};
+  assert.equal(postflightSafe({...opts,orders:orders.summary,ledger:snapshot.ledger}),false);
+  const partial=await inspectStoppedRun(opts);
+  assert.deepEqual(partial.unvisited,[231,385]);assert.equal(partial.pause,"owner_retry_budget");
+  assert.equal(partial.full,411);assert.equal(partial.unique,411);assert.equal(partial.retry,0);
+  assert.equal(messages.find(x=>x[0]==="IMPORTS")[1].checked,296);
+  assert.doesNotMatch(JSON.stringify(messages),/\d{9}|@|https?:|Сибирская/);
+  const before=readFileSync(sweep+"/ledger.json");
+  const input={cp,dataRoot,sweep,plan,partial,orders,trace,guard:async()=>{},readProfile:async(...a)=>{
+    const data=await readProfile(...a);
+    return plan.indexOf(a[0])===131?{...data,official_kpp:"777701002"}:data;
+  }};
+  const out=await makeReviewCopy(input);
+  assert.equal(out.imported.length,13,JSON.stringify(out));
+  assert.equal(out.unresolved.length,1);assert.equal(out.unresolved[0].row,132);
+  assert.equal(out.profiles,14);assert.equal(out.new_orders,0);assert.equal(out.new_downloads,0);
+  assert.equal(read(out.folder+"/result.json").review.pass_finished,false);
+  const book=XLSX.readFile(out.folder+"/result.xlsx");
+  assert.equal(XLSX.utils.sheet_to_json(book.Sheets["Проверка выгрузок"]).length,14);
+  assert.match(book.Sheets["Статус прохода"].B2.v,/не завершён/);
+  const again=await makeReviewCopy(input);
+  assert.equal(again.folder,out.folder);assert.equal(again.profiles,1);
+  assert.deepEqual(readFileSync(sweep+"/ledger.json"),before);
+  assert.deepEqual(readProgress(dir+"/progress.json"),cp);
+  assert.deepEqual(read(dir+"/result.json"),result);
+  const params={...opts,events:readEvents(dir+"/events.jsonl"),input:read(dir+"/input.json"),result,revision,
+    snapshot:snapshot.snapshot,ledger:snapshot.ledger};
+  assert.deepEqual(stoppedReviewIssues(params),[]);
+  for(const [target,changes,reason] of [
+    ["result",{final_result:{}},"result"],["ledger",{duplicate_receipts:1},"ledger"],
+    ["catalog",{restore_pending:true},"catalog_pending"],["snapshot",{partial_tail:true},"journal"],
+    ["report",{prior_unchanged:false},"exit_report"],["report",{revision:"old"},"exit_report"],
+    ["report",{receipts:[]},"report_receipts"],["orders",{summary:{...orders.summary,pending:1}},"nonterminal_or_missing"],
+    ["cp",{saby_stats:{xlsxBlocked:true}},"receipt_guard"]]){
+    assert(stoppedReviewIssues({...params,[target]:{...params[target],...changes}}).includes(reason),reason);
+  }
+  const bad=structuredClone(params.events);bad[1].row=2;
+  assert(stoppedReviewIssues({...params,events:bad}).includes("save_rows"));
+  const stopped=await inspectStoppedRun({...opts,snapshot:{...snapshot,ledger:{...snapshot.ledger,changed_during_read:true}}});
+  assert.equal(stopped,null);assert.deepEqual(messages.at(-1),["OFFLINE_ONLY",{issues:["ledger"],new_orders:0}]);
+});
+test("attempts need not equal unique companies and a late error is not itself a stop reason",()=>{
+  const plan=["a","b","c","d"],orders={rows:[{row:3,state:"parsed"}]},events=[{event:"failed",row:4,failure:{code:"timeout"}}];
+  const cp={phase:"saby",saby_stats:{browserError:"SABY_BROWSER_UNAVAILABLE"},
+    saby_pass_state:{attempted:["full:a","full:c","retry:c"],phase_index:1}};
+  const {progress}=describeStopped({cp,plan,orders,events});
+  assert.equal(progress.pause,"browser");assert.deepEqual(progress.unvisited,[2,4]);
+  assert.equal(progress.full,2);assert.equal(progress.retry,1);assert.equal(progress.unique,2);
 });

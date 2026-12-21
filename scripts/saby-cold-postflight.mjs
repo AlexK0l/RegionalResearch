@@ -9,6 +9,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {channel} from "node:diagnostics_channel";
 import {runAudit} from "./saby-cold-live-audit.mjs";
 import {reviewedResult} from "./saby-cold-reviewed-result.mjs";
+import {describeStopped,inspectImports,stoppedReviewIssues,readEvents} from "./saby-cold-stopped.mjs";
 import {fault,summarize} from "./saby-cold-diagnostics.mjs";
 import {filterShape} from "./saby-cold-confirm.mjs";
 import * as cold from "./saby-ryazan-cold.mjs";
@@ -89,7 +90,9 @@ async function exactCard(page,row){
     state=await waitDirectCatalog(page,inn,x=>blocked()||x.serviceError||
       transport.hasExactInnEvidence()&&directQueryProof(base,x,transport.dispatch())!=="unconfirmed",15000);
     need(!blocked()&&!state?.serviceError,"SERVICE");
-    if(!state||state.rows.length!==1||state.rows[0].branch)return {skip:"no_unique_exact_result"};
+    if(!state||state.rows.length!==1||state.rows[0].branch)
+      return {skip:!state?"no_stable_exact_result":state.rows.length!==1?"multiple_results":"branch",
+        onList:!!state&&isCatalogRoute(page)};
     proof=directQueryProof(base,state,transport.dispatch());
     need(["http_completed","dispatched_and_changed"].includes(proof),"UNCONFIRMED_QUERY");
     origin=page.url();
@@ -114,7 +117,11 @@ async function probeNames(page,targets,rows,guard,chips){
     await guard();
     const row=rows.get(n),inn=row["ИНН"],start=performance.now();
     const found=await exactCard(page,row);
-    if(!found.card){emit("NAME",{row:n,skip:found.skip});break;}
+    if(!found.card){
+      emit("NAME",{row:n,skip:found.skip});
+      if(found.onList&&same((await readCatalogState(page))?.chips,chips))continue;
+      break;
+    }
     const {route,title,kpp}=found.card;
     const x=await page.evaluate(scanSabyPrivateRegistryOwner,{inn});
     need(x&&x.title===title&&page.url()===route,"CARD_CHANGED");
@@ -150,23 +157,51 @@ async function probeNames(page,targets,rows,guard,chips){
   }
 }
 
+export async function inspectStoppedRun({dir,env,cp,plan,orders,catalog,report,trace,snapshot,announce=emit}){
+  const events=readEvents(dir+"/events.jsonl");
+  const audit=describeStopped({cp,plan,orders,events});
+  announce("PASS",audit.progress);
+  announce("QUEUE",audit.markers);
+  announce("CAUSES",audit.counts);
+  for(const row of audit.focus)announce("FOCUS",row);
+  const issues=stoppedReviewIssues({cp,plan,report,trace,orders,catalog,events,
+    result:json(dir+"/result.json"),input:json(dir+"/input.json"),snapshot:snapshot.snapshot,ledger:snapshot.ledger,revision});
+  if(issues.length){announce("OFFLINE_ONLY",{issues,new_orders:0});return null;}
+  const imports=await inspectImports({env,cp,plan,orders});
+  need(imports.checked===orders.summary.parsed,"PARSED_TOTAL");
+  announce("IMPORTS",imports);
+  return audit.progress;
+}
+
 async function main(){
   const dataRoot=app+"/data",dir=dataRoot+"/saby-cold/ryazan-20261217-continued";
-  need(process.cwd()===app&&process.getuid()!==0&&process.argv.length===3&&fs.realpathSync(dir)===dir,"INVOCATION");
+  const stopped=process.argv.length===4&&process.argv[3]==="--stopped-copy";
+  need(process.cwd()===app&&process.getuid()!==0&&(process.argv.length===3||stopped)&&fs.realpathSync(dir)===dir,"INVOCATION");
+  const sourcePin=()=>[".json","/progress.json","/events.jsonl","/input.json","/result.json","/result.xlsx",
+    "/diagnostics.json","/resume-started.json","/pipeline.json"].map(s=>hash(fs.readFileSync(dir+s)));
+  const initial=sourcePin();
   const snapshot=runAudit(dataRoot),meta=json(dir+".json"),cp=cold.readProgress(dir+"/progress.json");
   const report=json(dir+"/diagnostics.json"),trace=summarize(dir+"/events.jsonl");
   const cfg=cold.coldRuntime.readConfig(process.argv[2]),env=cold.settings(cfg,dir,root);
   const plan=json(dir+"/input.json").saby_deferred_inns,state=cp.saby_pass_state;
   cold.assertCursor(cp,root,plan);
   need(meta.account===sabyRegistryAccount(cfg.SABY_LOGIN)&&state.xlsx_pipeline_id===json(dir+"/resume-started.json").id&&
+    state.xlsx_pipeline_id===json(dir+"/pipeline.json").id&&
     env.SABY_STAGE12_EXPORT_STATE_DIR===dataRoot+"/saby-native-exports","ACCOUNT");
   const account=env.SABY_STAGE12_EXPORT_STATE_DIR+"/"+meta.account,sweep=account+"/sweep-"+state.xlsx_pipeline_id;
+  const pin=()=>[...sourcePin(),hash(fs.readFileSync(sweep+"/ledger.json"))];
+  const before=pin();
+  need(same(initial,before.slice(0,-1)),"SOURCE_CHANGED");
   const catalog=cold.coldRuntime.catalogInfo(env,state),orders=cold.inspectOrders(env,state,plan);
   const targets=sampleNames(trace.cases,orders.rows),ledger=snapshot.ledger;
   emit("STATE",{finished:report.finished,attempts:state.attempted.length,orders:orders.summary,ledger,targets,
     pending:orders.rows.filter(t=>!["parsed","fallback"].includes(t.state)).map(({row,state,acknowledged})=>({row,state,acknowledged}))});
   emit("TIMING",snapshot.excel);
-  if(!postflightSafe({cp,report,trace,orders:orders.summary,catalog,ledger})){
+  let partial;
+  if(stopped){
+    partial=await inspectStoppedRun({dir,env,cp,plan,orders,catalog,report,trace,snapshot});
+    if(!partial)return;
+  }else if(!postflightSafe({cp,report,trace,orders:orders.summary,catalog,ledger})){
     emit("OFFLINE_ONLY",{reason:"incomplete_or_unsafe",last:trace.cases.filter(c=>["exception","guard","stage12_recovery_blocked"].includes(c.kind))
       .slice(-5).map(c=>({row:c.row,reason:c.reason,kind:c.kind})),new_orders:0});return;
   }
@@ -175,10 +210,10 @@ async function main(){
     need(!fs.existsSync(account+"/account.lock")&&!catalogRestorePending(cfg)&&
       !catalogAccountPending(path.resolve(cfg.SABY_CATALOG_AUTO_STATE_DIR||"data/saby-catalog-acquisition"),meta.account),"BUSY");
   };
-  await guard();
-  const pin=()=>[dir+".json",dir+"/progress.json",dir+"/events.jsonl",dir+"/input.json",dir+"/result.json",
-    dir+"/result.xlsx",dir+"/diagnostics.json",sweep+"/ledger.json"].map(p=>hash(fs.readFileSync(p)));
-  const before=pin(),check=async()=>{await guard();need(same(before,pin()),"SOURCE_CHANGED");};
+  const check=async()=>{await guard();need(same(before,pin()),"SOURCE_CHANGED");};
+  await check();
+  const prior=cold.checkAccount(env,state.xlsx_pipeline_id);
+  emit("MODE",{review_only:true,finished:report.finished,new_orders:0,pass_started:false});
   let browser;
   try{
     // Public Saby lookups use an empty non-persistent context. A blocked
@@ -192,7 +227,7 @@ async function main(){
       return readSabyPublicProfile(browser,inn,kpp,name,{timeoutMs:10000});
     };
     let result;
-    try{result=await reviewedResult({dataRoot,sweep,cp,plan,trace,orders,guard:check,report:emit,readProfile});}
+    try{result=await reviewedResult({dataRoot,sweep,cp,plan,trace,orders,guard:check,report:emit,readProfile,partial});}
     finally{if(browser)await browser.close();}
     emit("COPY",result);
     if(result.profiles_stopped||result.unresolved.some(x=>["public_page_challenge","profile_limit","http_status_not_ok"].includes(x.reason))){
@@ -208,11 +243,11 @@ async function main(){
     await withSabyBrowser(async({page})=>{
       await check();
       const chips=await probeFilter(page);
-      await probeNames(page,targets,rows,guard,chips);
+      await probeNames(page,targets,rows,check,chips);
     },{env:ui,acceptDownloads:false});
-    emit("DONE",{new_orders:0,new_downloads:0,pass_started:false});
+    emit("DONE",{review_only:true,finished:report.finished,new_orders:0,new_downloads:0,pass_started:false});
   }finally{
-    need(same(before,pin()),"SOURCE_CHANGED");
+    need(same(before,pin())&&cold.checkAccount(env,state.xlsx_pipeline_id)===prior,"SOURCE_CHANGED");
     emit("PRESERVED",{cursor:true,results:true,ledger:true,new_orders:0});
   }
 }
