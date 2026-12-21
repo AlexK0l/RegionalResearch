@@ -6,11 +6,13 @@ cd /opt/regionalresearch
 trap 'rc=$?; echo "BATCH_LAUNCH_ERROR line=$LINENO status=$rc"; exit "$rc"' ERR
 rev=$1
 [[ "$(id -un)" == regionalresearch && "$rev" =~ ^[0-9a-f]{40}$ && "$#" == 2 && "$2" =~ ^--(one-region|restore-and-list|check-both)$ ]]
-[[ "$(git rev-parse "$rev^")" == f887d5df457d74dd10255797285431978567bb40 ]]
+[[ "$(git rev-parse "$rev^")" == c093aabece5f27ace61eeacb7f91e440ff51289f ]]
 for f in resume-started.json diagnostics.json progress.json events.jsonl result.json result.xlsx pipeline.json; do
   test -s "data/saby-cold/ryazan-20261217-continued/$f"
 done
 test -r .env
+test -x "$PWD/.venv/bin/python"
+export SABY_CATALOG_PYTHON="$PWD/.venv/bin/python"
 test -d node_modules/xlsx
 test -d node_modules/playwright
 # Open the existing locks read-only, in exactly the worker's order.
@@ -48,7 +50,7 @@ run_suite(){
     }' "$group.tap"
 }
 run_suite selection 4 --test-name-pattern='^browser: (operator sequence|two independent mark-all rows)' test/saby-bulk-catalog-browser.test.js
-run_suite checks 527 test/saby-{cold-workbooks,profile-display,acknowledged-owner,stage-acknowledged,performance,catalog-navigation,bulk-catalog-ui,bulk-catalog-acquisition,bulk-catalog-runtime,direct-search-catalog,search,search-transport,financials,export-visible-ui,catalog-link-resolver,search-state,cold-timing,cold-baseline,cold-confirm,ryazan-cold,profile-audit,card-readiness,export-atomic-snapshot,export-dialog-browser,export-owner-recovery,export-pipeline,export-serial-adapter,export-workbook,public-identity-fallback,report-name-check,stage12-owner-window,company-registry,review-navigation,name-sources,public-registered-identity,only-continuation,contact-first,inn-recovery-stage,export-pilot,identity-audit}.test.js tests/wip-saby-restored-notifications.test.mjs
+run_suite checks 531 test/saby-{cold-workbooks,profile-display,acknowledged-owner,stage-acknowledged,performance,catalog-navigation,bulk-catalog-ui,bulk-catalog-acquisition,bulk-catalog-runtime,direct-search-catalog,search,search-transport,financials,export-visible-ui,catalog-link-resolver,search-state,cold-timing,cold-baseline,cold-confirm,ryazan-cold,profile-audit,card-readiness,export-atomic-snapshot,export-dialog-browser,export-owner-recovery,export-pipeline,export-serial-adapter,export-workbook,public-identity-fallback,report-name-check,stage12-owner-window,company-registry,review-navigation,name-sources,public-registered-identity,only-continuation,contact-first,inn-recovery-stage,export-pilot,identity-audit}.test.js tests/wip-saby-restored-notifications.test.mjs
 )
 echo BATCH_TESTS_OK
 pid=$(systemctl show regionalresearch -p MainPID --value)
@@ -57,7 +59,7 @@ launch=()
 if command -v xvfb-run >/dev/null && command -v xauth >/dev/null; then
   launch=(xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp")
 fi
-if ! timeout -k 30s 1500s "${launch[@]}" node --max-old-space-size=600 "$d/scripts/saby-regional-batch.mjs" "$pid" "$2" \
+if ! timeout -k 30s 2400s "${launch[@]}" node --max-old-space-size=600 "$d/scripts/saby-regional-batch.mjs" "$pid" "$2" \
       </dev/null 2>"$d/runtime.err" | grep --line-buffered '^BATCH_'; then
   echo BATCH_RUN_STOPPED
   if grep -q 'ERR_MODULE_NOT_FOUND' "$d/runtime.err"; then echo BATCH_DEPENDENCY_MISSING; fi

@@ -2,6 +2,7 @@
 // subdivisions and records without sufficient requisites. Keep the exact
 // original workbook; index only validated observations. Never manufacture
 // an INN/KPP, merge branch contacts, or discard the whole valid source.
+import {SABY_REGION_LOCAL_MAX_ROWS} from "./sabyRegionalLimits.js";
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
@@ -21,7 +22,7 @@ export async function importRegionalBulkRows({
 }){
  need(!readOnly&&hex(account)&&scope==="all"&&typeof region==="string"&&region.length>0&&region.length<=200&&hex(digest)&&
   typeof observedAt==="string"&&Number.isFinite(Date.parse(observedAt))&&
-  Number.isSafeInteger(rowCount)&&rowCount>0&&rowCount<=100000&&
+  Number.isSafeInteger(rowCount)&&rowCount>0&&rowCount<=SABY_REGION_LOCAL_MAX_ROWS&&
   (typeof rows?.[Symbol.asyncIterator]==="function"||typeof rows?.[Symbol.iterator]==="function"),"SOURCE");
  const at=new Date(observedAt).toISOString(),id=sha(JSON.stringify([account,"bulk",digest,digest]));
  const stats={raw_rows:0,accepted_rows:0,excluded_identity_rows:0,missing_inn_rows:0,

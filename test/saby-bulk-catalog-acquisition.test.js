@@ -90,3 +90,59 @@ test("a completed validated file clears the account reservation for the next bat
   assert.equal((await acquireCatalogBatch({...opts,cycleId:"d".repeat(36)})).status,"imported");
   assert.deepEqual(calls,{exports:2,imports:2});
 });
+
+test("a larger ceiling cannot enable legacy, partial or over-budget orders",async t=>{
+  const {opts,calls}=setup(t);
+  const large={...batch,count:231993,matchedCount:231993,regional:true};
+  assert.throws(()=>catalogBatchKey(large,{maxRows:100000}),/UNVERIFIED_BATCH/);
+  assert.throws(()=>catalogBatchKey(large,{maxRows:300001}),/ROW_LIMIT/);
+  assert.throws(()=>catalogBatchKey({...large,regional:false},{maxRows:300000}),/LEGACY_ROW_LIMIT/);
+  assert.match(catalogBatchKey(large,{maxRows:300000}),/^[a-f0-9]{64}$/);
+  await assert.rejects(acquireCatalogBatch({...opts,maxRows:300000,batch:{...large,matchedCount:231994}}),/PARTIAL_LARGE_REGION/);
+  assert.equal(calls.exports,0);
+});
+
+test("truncated regional shared-string XLSX rolls back SQLite, retains original and blocks a second order",async t=>{
+  const {sabyBulkPython}=await import("../src/sabyBulkWorkbookStream.js");
+  const {openSabyCompanyRegistry}=await import("../src/sabyCompanyRegistry.js");
+  const {listCatalogAcquisitions,catalogAccountPending}=await import("../src/sabyBulkCatalogAcquisition.js");
+  const {opts,calls}=setup(t);
+  const registry=openSabyCompanyRegistry({account:opts.account,filename:path.join(opts.ledgerRoot,"db.sqlite")});
+  t.after(()=>registry.close());
+  const filename=path.join(opts.ledgerRoot,"download.xlsx"),count=231993;
+  XLSX.writeFile(XLSX.read(fixture(),{type:"buffer"}),filename,{bookSST:true});
+  const large={...opts,registry,maxRows:300000,python:sabyBulkPython(process.env),
+    batch:{...batch,count,matchedCount:count,regional:true},
+    adapter:{...opts.adapter,attest:async()=>({...proof,matchedCount:count,selectedCount:count}),
+      exportSelected:async()=>{
+        calls.exports++;
+        assert.ok(catalogAccountPending(opts.ledgerRoot,opts.account));
+        return fs.createReadStream(filename);
+      }}};
+  for(let i=0;i<2;i++){
+    await assert.rejects(acquireCatalogBatch(large),/SABY_BULK_STREAM_ROW_COUNT/);
+    assert.equal(registry.summary().sources,0);
+    assert.equal(registry.summary().observations,0);
+    assert.ok(catalogAccountPending(opts.ledgerRoot,opts.account));
+    const [record]=listCatalogAcquisitions(opts.ledgerRoot,opts.account);
+    assert.equal(record.phase,"downloaded");
+    assert.equal(record.count,count);
+  }
+  const changed=await acquireCatalogBatch({...large,cycleId:"d".repeat(36)});
+  assert.equal(changed.status,"pending_reconciliation");
+  assert.equal(calls.exports,1);
+});
+
+test("the large regional reader rejects formulas and oversize counts",async t=>{
+  const {sabyBulkPython,streamSabyBulkWorkbook}=await import("../src/sabyBulkWorkbookStream.js");
+  const {opts}=setup(t),filename=path.join(opts.ledgerRoot,"formula.xlsx");
+  const wb=XLSX.read(fixture(),{type:"buffer"});
+  wb.Sheets["Таблица"].A2={t:"n",v:2,f:"1+1"};
+  XLSX.writeFile(wb,filename,{bookSST:true});
+  const read=async expectedRows=>{
+    for await(const row of streamSabyBulkWorkbook(filename,{python:sabyBulkPython(process.env),expectedRows}))
+      assert.fail("unexpected row");
+  };
+  await assert.rejects(read(231993),/SABY_BULK_STREAM_CELL/);
+  await assert.rejects(read(300001),/SABY_BULK_STREAM_ROWS/);
+});

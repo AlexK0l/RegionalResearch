@@ -7,9 +7,10 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {parseSabyBulkCompanyWorkbook} from "./sabyBulkCompanyWorkbook.js";
 import {streamSabyBulkWorkbook,requireSabyBulkPython} from "./sabyBulkWorkbookStream.js";
+import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes} from "./sabyRegionalLimits.js";
 
 const MIB=1024*1024, MAX_BYTES=64*MIB;
-export const SABY_REGION_LOCAL_MAX_ROWS=100000;
+export {SABY_REGION_LOCAL_MAX_ROWS};
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const need=(ok,code)=>{if(!ok)throw Error("SABY_BULK_ACQUISITION_"+code);};
@@ -83,11 +84,55 @@ function updateState(file,state){
   exclusiveFile(tmp,JSON.stringify(state)+"\n");
   fs.renameSync(tmp,file);syncDirectory(path.dirname(file));
 }
-function readLocal(file,max){
+function localSize(file,max){
   const stat=fs.lstatSync(file);
   need(stat.isFile()&&stat.nlink===1&&stat.size>0&&stat.size<=max&&
     fs.realpathSync(file)===file,"LOCAL_FILE");
+  return stat.size;
+}
+function readLocal(file,max){
+  localSize(file,max);
   return fs.readFileSync(file);
+}
+// Keep the Playwright download alive only until we have our own durable
+// copy. A failed transfer leaves the reservation in place, never a retry.
+async function saveOriginal(file,downloaded,count){
+  const max=regionalBytes(count);
+  if(Buffer.isBuffer(downloaded)){
+    need(downloaded.length>0&&downloaded.length<=max,"DOWNLOAD");
+    exclusiveFile(file,downloaded);
+    return sha(downloaded);
+  }
+  need(count>10000&&downloaded instanceof fs.ReadStream,"DOWNLOAD");
+  const hash=createHash("sha256");
+  let size=0,fd;
+  try{
+    fd=fs.openSync(file,"wx",0o600);
+    for await(const chunk of downloaded){
+      size+=chunk.length;
+      need(Buffer.isBuffer(chunk)&&size<=max,"DOWNLOAD");
+      fs.writeFileSync(fd,chunk);
+      hash.update(chunk);
+    }
+    need(size>0,"DOWNLOAD");
+    fs.fsyncSync(fd);
+  }finally{
+    downloaded.destroy();
+    if(fd!==undefined)fs.closeSync(fd);
+  }
+  syncDirectory(path.dirname(file));
+  return hash.digest("hex");
+}
+async function fileDigest(file,max){
+  const size=localSize(file,max),hash=createHash("sha256");
+  let read=0;
+  for await(const chunk of fs.createReadStream(file)){
+    read+=chunk.length;
+    need(read<=size,"LOCAL_FILE");
+    hash.update(chunk);
+  }
+  need(read===size,"LOCAL_FILE");
+  return hash.digest("hex");
 }
 function ledgerDir(root,key){
   need(path.isAbsolute(root||"")&&fs.existsSync(root)&&fs.lstatSync(root).isDirectory()&&
@@ -102,7 +147,7 @@ function ledgerDir(root,key){
 // An unknown result after Save is PENDING, not permission to send Save again.
 // A verified local workbook can be imported without any browser interaction.
 export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,registry,adapter,
-  maxRows=10000,allowNewExport=false,now=()=>new Date(),python=null,beforeReserve=null}={}){
+  maxRows=10000,allowNewExport=false,now=()=>new Date(),python=null,beforeReserve=null,emit=()=>{}}={}){
   const key=catalogBatchKey(batch,{maxRows});
   need(hex(account)&&typeof cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(cycleId)&&
     registry&&typeof registry.importSource==="function","CONFIG");
@@ -137,7 +182,10 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
       typeof adapter.exportSelected==="function","ADAPTER");
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
     const stat=fs.statfsSync(dir);
-    need(stat.bavail*stat.bsize>768*MIB+MAX_BYTES,"DISK_RESERVE");
+    // Include the temporary string table and SQLite transaction space.
+    const large=batch.count>SABY_REGION_DEFAULT_ROWS;
+    need(stat.bavail*stat.bsize>(large?3072:768)*MIB+regionalBytes(batch.count),"DISK_RESERVE");
+    if(large)need(batch.count===batch.matchedCount,"PARTIAL_LARGE_REGION");
     if(batch.regional)need(typeof registry.importRegionalBulkRows==="function","REGIONAL_WORKBOOK_RUNTIME");
     if(batch.count>10000){
       need(batch.regional===true&&python,"LARGE_WORKBOOK_RUNTIME");
@@ -160,15 +208,15 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     exclusiveFile(pendingFile,JSON.stringify(reservation)+"\n");
     exclusiveFile(file,JSON.stringify(state)+"\n");
     const downloaded=await adapter.exportSelected(batch);
-    need(Buffer.isBuffer(downloaded)&&downloaded.length>0&&downloaded.length<=MAX_BYTES,"DOWNLOAD");
+    const digest=await saveOriginal(workbook,downloaded,batch.count);
     const observed=now();
     need(observed instanceof Date&&Number.isFinite(observed.getTime()),"TIME");
-    exclusiveFile(workbook,downloaded);
-    state={...base,phase:"downloaded",digest:sha(downloaded),observedAt:observed.toISOString()};
+    state={...base,phase:"downloaded",digest,observedAt:observed.toISOString()};
     updateState(file,state);
   }
-  let bytes=readLocal(workbook,MAX_BYTES);
-  need(hex(state.digest)&&sha(bytes)===state.digest&&
+  const bytes=batch.count>10000?null:readLocal(workbook,MAX_BYTES);
+  const digest=bytes?sha(bytes):await fileDigest(workbook,regionalBytes(batch.count));
+  need(hex(state.digest)&&digest===state.digest&&
     typeof state.observedAt==="string"&&Number.isFinite(Date.parse(state.observedAt)),"WORKBOOK_PROOF");
   // Regional row counts describe the actual downloaded file, not the
   // count of admissible identities. Retain all original bytes and
@@ -186,8 +234,9 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     let rawRows;
     if(batch.count>10000){
       need(python,"LARGE_WORKBOOK_RUNTIME");
-      bytes=null;
-      rawRows=streamSabyBulkWorkbook(workbook,{python,expectedRows:batch.count,rawRows:true});
+      emit({stage:"regional_file_verified",expected:batch.count});
+      rawRows=streamSabyBulkWorkbook(workbook,{python,expectedRows:batch.count,rawRows:true,
+        onProgress:rows=>emit({stage:"regional_import_progress",rows,expected:batch.count})});
     }else{
       const parsed=parseSabyBulkCompanyWorkbook(bytes,{rawRows:true});
       need(parsed.digest===state.digest&&parsed.rows.length===batch.count,"ROW_COUNT_MISMATCH");

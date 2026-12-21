@@ -2,6 +2,7 @@
 // visits. All scheduling hints are separate from accepted evidence.
 import fs from "node:fs";
 import path from "node:path";
+import {SABY_REGION_DEFAULT_ROWS} from "./sabyRegionalLimits.js";
 import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,SABY_REGION_LOCAL_MAX_ROWS,
   readCatalogRestore,reserveCatalogRestore,clearCatalogRestore} from "./sabyBulkCatalogAcquisition.js";
 import {observeRegionalCatalogFilter,captureCatalogBaseline,restoreCatalogBaseline,inspectCatalogSurfaces,
@@ -28,7 +29,7 @@ export function sabyCatalogAutoPolicy(env={}){
     Boolean(env.SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE))return null;
   // Local memory/disk admission, NOT a purported provider limit.
   // One region, one normal export. No inferred partitioning or repeats.
-  const maxRows=integer(env.SABY_CATALOG_AUTO_MAX_ROWS,SABY_REGION_LOCAL_MAX_ROWS,1,SABY_REGION_LOCAL_MAX_ROWS);
+  const maxRows=integer(env.SABY_CATALOG_AUTO_MAX_ROWS,SABY_REGION_DEFAULT_ROWS,1,SABY_REGION_LOCAL_MAX_ROWS);
   const rowBudget=maxRows,maxBatches=1;
   const minTargets=integer(env.SABY_CATALOG_AUTO_MIN_TARGETS,12,1,1000);
   const freshness=integer(env.SABY_COMPANY_REGISTRY_BULK_MAX_AGE_DAYS,30,1,90);
@@ -70,7 +71,7 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     abort();
     try{
       const result=await acquireCatalogBatch({batch:s.batch,cycleId:s.cycleId,account,ledgerRoot:root,registry,
-        maxRows:SABY_REGION_LOCAL_MAX_ROWS,python});
+        maxRows:SABY_REGION_LOCAL_MAX_ROWS,python,emit});
       if(["imported","restored_import"].includes(result.status))summary.restored+=result.rows;
     }catch(e){if(signal?.aborted||isMemoryPause(e))throw e;emit({stage:"recovery_unavailable",code:String(e?.message||"").startsWith("SABY_")?e.message:"RECOVERY_FAILED"});}
   }
@@ -114,7 +115,7 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     throw Error("SABY_CATALOG_AUTO_SELECTION");
   summary.selected=b.count;summary.partial=b.count!==admitted;
   const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,
-    maxRows:policy.maxRows,allowNewExport:true,python,beforeReserve});
+    maxRows:policy.maxRows,allowNewExport:true,python,beforeReserve,emit});
   if(result.status==="pending_reconciliation")return finish(result.status);
   if(result.status==="imported"){summary.ordered=1;summary.rows=result.rows;}
   if(result.importStats)summary.import_stats=result.importStats;

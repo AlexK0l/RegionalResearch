@@ -6,7 +6,7 @@ import {createHash} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {acquireSabyRegionalCatalog,catalogRestorePending,catalogResumePlan,
   runCatalogAcquisitionCycle,sabyCatalogAutoPolicy} from "../src/sabyBulkCatalogRuntime.js";
-import {acquireCatalogBatch,catalogAccountPending,listCatalogAcquisitions} from "../src/sabyBulkCatalogAcquisition.js";
+import {SABY_REGION_LOCAL_MAX_ROWS,acquireCatalogBatch,catalogAccountPending,listCatalogAcquisitions} from "../src/sabyBulkCatalogAcquisition.js";
 import {catalogErrorCode} from "../src/sabyBulkCatalogUi.js";
 import {sabyBulkPython,requireSabyBulkPython} from "../src/sabyBulkWorkbookStream.js";
 import {openSabyCompanyRegistry,sabyRegistryAccount,auditSabyRegistryCoverage} from "../src/sabyCompanyRegistry.js";
@@ -36,7 +36,7 @@ function privateDir(d){
 function ui(e){
   if(!["catalog_ready","baseline_state","baseline_panel_proof","baseline_refusal","catalog_operation",
       "region_panel_check","region_count_check","region_confirmed","count_confirmed_before_mark","selection_state","restore_state",
-      "first_company_marked","regional_selection","excel_requested","excel_processing","excel_downloaded","regional_batch_complete",
+      "first_company_marked","regional_selection","excel_requested","excel_processing","excel_downloaded","regional_file_verified","regional_import_progress","regional_batch_complete",
       "restored_previous_catalog","catalog_restore_pending","recovery_unavailable"].includes(e.stage))return;
   send("UI",Object.fromEntries(Object.entries(e).filter(([k,v])=>typeof v==="boolean"||Number.isFinite(v)||
     ["stage","mode","operation","reason","code","status"].includes(k)&&/^[a-zA-Z0-9_]{1,120}$/.test(v))));
@@ -49,7 +49,7 @@ export function batchBudget(records,{account,cycleId,pending,intent}){
     return "one_region";
   }
   need(x.account===account&&x.cycleId===cycleId&&x.regional===true&&x.region===region&&
-    x.scope==="all"&&x.count===x.matchedCount&&x.count>0&&x.count<=100000,"FOREIGN_OR_PARTIAL_BATCH");
+    x.scope==="all"&&x.count===x.matchedCount&&x.count>0&&x.count<=SABY_REGION_LOCAL_MAX_ROWS,"FOREIGN_OR_PARTIAL_BATCH");
   need(intent?.cycleId===cycleId&&intent.account===account&&intent.count===x.count&&
     intent.filterDigest===x.filterDigest,"INTENT_MISMATCH");
   need(!pending||x.reserved,"RESERVATION_MISMATCH");
@@ -65,7 +65,7 @@ export async function verifyBatch({env,cycleId,input,entries}){
   try{
     // Reopen the original bytes and compare their hash, source ID, row
     // count, region and observation time against the durable SQLite source.
-    const check=await acquireCatalogBatch({batch:s.batch,cycleId,account,ledgerRoot:root,registry,maxRows:100000});
+    const check=await acquireCatalogBatch({batch:s.batch,cycleId,account,ledgerRoot:root,registry,maxRows:SABY_REGION_LOCAL_MAX_ROWS});
     const summary=registry.summary(),stats=check.importStats;
     need(check.status==="already_imported"&&check.newExports===0&&summary.sources===1&&stats?.raw_rows===s.count&&
       stats.accepted_rows>0&&stats.accepted_rows===summary.observations,"IMPORT_MISMATCH");
@@ -109,7 +109,7 @@ export async function processBatch({env,cycleId,input,check,marker,session=withS
   await check();
   await recoverPendingFilter({env,check,session});
   const mode=budget(),local=mode==="local_only";
-  announce("MODE",{mode,targets:entries.length,individual_orders:0});
+  announce("MODE",{mode,targets:entries.length,individual_orders:0,local_limit:sabyCatalogAutoPolicy(env).maxRows});
   if(!local)requireSabyBulkPython(sabyBulkPython(env));
   const run=async({page,context}={})=>{
     await check();
@@ -117,7 +117,7 @@ export async function processBatch({env,cycleId,input,check,marker,session=withS
     return acquireSabyRegionalCatalog({env,page,context,cycleId,region,entries,recoverOnly:local,emit:ui,
       beforeReserve:async b=>{
         need(!local&&b.regional===true&&b.region===region&&b.scope==="all"&&b.count===b.matchedCount&&
-          b.count>0&&b.count<=100000,"PARTIAL_SELECTION");
+          b.count>0&&b.count<=SABY_REGION_LOCAL_MAX_ROWS,"PARTIAL_SELECTION");
         await check();
         need(budget()==="one_region","ALREADY_RESERVED");
         cold.write(marker,{account,cycleId,count:b.count,filterDigest:b.filterDigest},{once:true});
@@ -151,6 +151,9 @@ async function main(){
     ["--one-region","--restore-and-list","--check-both"].includes(option),"INVOCATION");
   const cfg=cold.coldRuntime.readConfig(process.argv[2]),account=sabyRegistryAccount(cfg.SABY_LOGIN);
   const old=cold.settings(cfg,dir,root),env=cold.settings(cfg,out,root);
+  // The opt-in is scoped to the isolated, bound catalog. Never
+  // increase the configured budget of a running research job.
+  env.SABY_CATALOG_AUTO_MAX_ROWS=String(SABY_REGION_LOCAL_MAX_ROWS);
   env.SABY_PROFILE_DIR=fileURLToPath(new URL("../batch-profile",import.meta.url));
   const meta=json(dir+".json"),cycleId=json(dir+"/pipeline.json").id;
   need(meta.root===root&&meta.revision===revision&&meta.account===account&&

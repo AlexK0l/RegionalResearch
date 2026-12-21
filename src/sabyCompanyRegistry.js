@@ -13,6 +13,7 @@ import {validSabyFinancialEvidence} from "./sabyFinancials.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {normalizeEmail,companyEmailCell} from "./emailContact.js";
 import {normalizeSabyBulkRow,bulkContacts} from "./sabyBulkCompanyWorkbook.js";
+import {SABY_REGION_LOCAL_MAX_ROWS} from "./sabyRegionalLimits.js";
 import {importRegionalBulkRows,regionalImportInfo} from "./sabyRegionalBulkImport.js";
 
 const need=(ok,c)=>{if(!ok)throw Error("SABY_REGISTRY_"+c);};
@@ -185,7 +186,7 @@ export function openSabyCompanyRegistry({filename,account,readOnly=false}={}){
     // an invalid identity/count or disk shortage rolls back the source.
     const importBulkStream=async({scope,region,digest,observedAt,rowCount,rows}={})=>{
       need(!readOnly&&scope==="all"&&typeof region==="string"&&region.length>0&&region.length<=200&&hex(digest)&&
-        date(observedAt)&&Number.isSafeInteger(rowCount)&&rowCount>10000&&rowCount<=100000&&
+        date(observedAt)&&Number.isSafeInteger(rowCount)&&rowCount>10000&&rowCount<=SABY_REGION_LOCAL_MAX_ROWS&&
         rows&&typeof rows[Symbol.asyncIterator]==="function","STREAM_SOURCE");
       const at=canonicalDate(observedAt),id=sabyRegistryDigest(JSON.stringify([account,"bulk",digest,digest]));
       const seen=new Set(),mib=1024*1024;

@@ -39,7 +39,19 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
           case "catalog_companies":stats.companies=e.status;stats.refusal=e.reason;stats.same_document=e.same_document;break;
           case "catalog_entry_return":stats.entry=e.status;break;
           case "catalog_reload":stats.forced++;stats.cold_reason=e.reason;break;
-          case "query_proof":stats.query=e.basis;stats.sent=e.exact_dispatch_observed;break;
+          case "query_result":
+            stats.grid_changed=e.grid_unchanged===false&&e.settled===true;
+            break;
+          case "query_proof":
+            // Snapshot before opening the card. Do not treat a changed
+            // grid or a sent WebSocket frame as a completed HTTP request.
+            stats.query=e.basis;
+            stats.transport=e.status;
+            stats.sent=e.exact_dispatch_observed===true;
+            stats.response=e.exact_response_settled===true;
+            stats.dispatch_ms=e.first_dispatch_ms;
+            break;
+          case "result_selected":stats.exact_rows=e.exact_rows;break;
           case "own_card":stats.bound=e.history_origin_remembered;stats.card_same_document=e.card_same_document;break;
         }
       };
@@ -65,7 +77,15 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
   const result={checked:samples.length,verified:samples.filter(x=>x.verified).length,
     returns:follow.length,verified_reuse:warm.length,document_requests:sum("documents"),forced_reloads:sum("forced"),
     catalog_mean_ms:follow.every(x=>Number.isFinite(x.ms))?Math.round(sum("ms")/follow.length):null,
-    requests_observed:samples.filter(x=>x.sent).length,new_orders:0};
+    requests_observed:samples.filter(x=>x.sent).length,
+    http_completed:samples.filter(x=>x.response).length,
+    changed_grids:samples.filter(x=>x.grid_changed).length,
+    exact_results:samples.filter(x=>x.exact_rows>0).length,
+    transport:samples.reduce((counts,x)=>{
+      const state=x.transport??"no_selection_proof";
+      counts[state]=(counts[state]||0)+1;
+      return counts;
+    },{}),new_orders:0};
   announce("LIST_RESULT",result);
   need(follow.length===7&&warm.length===7,"REUSE_NOT_CONFIRMED");
   return result;

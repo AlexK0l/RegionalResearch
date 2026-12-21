@@ -476,3 +476,26 @@ test("a stale preselection count is rechecked in the same scope before the first
   assert.equal(updates,1);assert.equal(batch.count,77212);assert.equal(batch.matchedCount,77212);
   assert.deepEqual(log,["mark","counter","all"]);
 });
+
+test("Ryazan 231993: the live all-status selection fits only the isolated large budget",async()=>{
+  const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  const {page,log,region}=regionalList({count:231993});
+  for(const maxRows of [100000,300000]){
+    const baseline=await captureCatalogBaseline(page);
+    const observed=await observeRegionalCatalogFilter(page,{region,baseline});
+    const events=[];
+    const prepared=prepareDirectRegionalBatch(page,{observed,maxRows,emit:e=>events.push(e)});
+    if(maxRows===100000)await assert.rejects(prepared,/LOCAL_ROW_LIMIT/);
+    else{
+      const {adapter,batch}=await prepared;
+      assert.equal((await adapter.attest(batch)).selectedCount,231993);
+      assert.equal(batch.matchedCount,231993);
+    }
+    assert.deepEqual(events.find(e=>e.stage==="regional_selection"),{
+      stage:"regional_selection",matched:231993,selected:231993,local_limit:maxRows,partial:false});
+    assert.equal(await restoreCatalogBaseline(page,baseline,{expectedRegion:region}),true);
+    assert.deepEqual(await captureCatalogBaseline(page),baseline);
+  }
+  assert.equal(log.includes("export"),false);
+});

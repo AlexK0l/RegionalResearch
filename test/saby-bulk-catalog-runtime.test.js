@@ -40,7 +40,9 @@ test("automatic policy is opt-in and does not change owner acceptance",()=>{
  assert.ok(sabyCatalogAutoPolicy(env));assert.equal(sabyCatalogAutoPolicy({...env,SABY_INTERNAL_OWNER_ACCEPTANCE_PHASE:"registry_retry"}),null);
  assert.equal(sabyCatalogAutoPolicy({}),null);
  assert.equal(sabyCatalogAutoPolicy(env).maxRows,100000);
- assert.throws(()=>sabyCatalogAutoPolicy({...env,SABY_CATALOG_AUTO_MAX_ROWS:"100001"}));
+ for(const max of [10000,100000,231993,300000])
+   assert.equal(sabyCatalogAutoPolicy({...env,SABY_CATALOG_AUTO_MAX_ROWS:String(max)}).maxRows,max);
+ assert.throws(()=>sabyCatalogAutoPolicy({...env,SABY_CATALOG_AUTO_MAX_ROWS:"300001"}));
 });
 test("regional target plan does not classify companies by activity",()=>{
  const p=catalogTargetPlan(entries,null,{minTargets:1});
@@ -222,6 +224,9 @@ test("paused pass is admitted only with all terminal company receipts and the pr
  const batch={...intent,regional:true,scope:"all",region,matchedCount:77212,phase:"downloaded",reserved:true};
  assert.equal(batchBudget([],{...binding,pending:false}),"one_region");
  assert.equal(batchBudget([batch],{...binding,intent,pending:true}),"local_only");
+ const large=count=>batchBudget([{...batch,count,matchedCount:count}],{...binding,intent:{...intent,count},pending:true});
+ assert.equal(large(231993),"local_only");
+ assert.throws(()=>large(300001),/FOREIGN_OR_PARTIAL_BATCH/);
  for(const bad of [{phase:"pending"},{reserved:false},{count:10000},{cycleId:"foreign"},{region:"Тульская область"},{filterDigest:"b".repeat(64)}]){
    assert.throws(()=>batchBudget([{...batch,...bad}],{...binding,intent,pending:true}),/SABY_BATCH/);
  }

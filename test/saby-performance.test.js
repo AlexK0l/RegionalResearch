@@ -505,6 +505,17 @@ test("eight production searches on one page bind each new INN and KPP without an
   const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
     fill:async value=>{typed=value;},press:async key=>{
       assert.equal(key,"Enter");target=typed;searches.push(target);
+      // Six complete responses, one request still in flight, one
+      // changed grid with no observable transport event.
+      if(searches.length<8){
+        const request={isNavigationRequest:()=>false,resourceType:()=>"xhr",
+          url:()=>"https://profile.saby.ru/fixture",postData:()=>JSON.stringify({inn:target})};
+        page.emit("request",request);
+        if(searches.length<=6){
+          page.emit("response",{request:()=>request,status:()=>200});
+          page.emit("requestfinished",request);
+        }
+      }
     },nth(){return this;},boundingBox:async()=>({width:200,height:28}),
     click:async()=>{url=detail.replace("11111111-",target.slice(2)+"-");}};
   const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>loc,waitForURL:async()=>{},waitForTimeout:async()=>{},
@@ -527,5 +538,12 @@ test("eight production searches on one page bind each new INN and KPP without an
   assert.deepEqual(searches,plan);assert.equal(result.forced_reloads,0);
   assert.equal(page.listenerCount("request"),0);
   assert(!JSON.stringify(visits).includes("77000000"));
+  assert.equal(result.requests_observed,7);
+  assert.equal(result.http_completed,6);
+  assert.equal(result.changed_grids,8);
+  assert.equal(result.exact_results,8);
+  assert.deepEqual(result.transport,{http_complete:6,http_in_flight:1,unobserved:1});
+  assert.equal(visits[6][1].query,"dispatched_and_changed");
+  assert.equal(visits[7][1].query,"changed_grid_only");
   assert.equal(visits.at(-1)[0],"LIST_RESULT");
 });

@@ -2,6 +2,8 @@ import {regionChips} from "./sabyCatalogScope.js";
 // Direct regional workflow supplied by the account operator, 11 Dec.
 // No OKVED, taxonomy selection, header checkbox fallback or private RPC.
 import fs from "node:fs/promises";
+import {createReadStream} from "node:fs";
+import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes} from "./sabyRegionalLimits.js";
 import {setTimeout as sleep} from "node:timers/promises";
 import {catalogFilterDigest,waitCatalogState,isCatalogRoute,catalogErrorCode,
   uniqueCatalogControl,inspectCatalogSurfaces} from "./sabyBulkCatalogUi.js";
@@ -117,10 +119,10 @@ async function excelAction(p){
  if(standard)return standard;
  return null;
 }
-export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit=null,confirmCount=null}={}){
+export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION_DEFAULT_ROWS,emit=null,confirmCount=null}={}){
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
    regionChips(observed,observed.statusChip??"")?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
- need(Number.isSafeInteger(maxRows)&&maxRows>0&&maxRows<=100000,"LOCAL_LIMIT");
+ need(Number.isSafeInteger(maxRows)&&maxRows>0&&maxRows<=SABY_REGION_LOCAL_MAX_ROWS,"LOCAL_LIMIT");
  let previous="";
  // The national count may outlive the region chip. Require an unmarked
  // grid in this document. Only the pre-mark phase may rebind a count.
@@ -147,10 +149,10 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit
    observed=next;
  }
  const marked=await chooseAll(p,observed,emit),count=directSelectedCount(marked);
+ emit?.({stage:"regional_selection",matched:observed.count,selected:count,local_limit:maxRows,partial:count!==observed.count});
  need(Number.isSafeInteger(count)&&count<=maxRows,"LOCAL_ROW_LIMIT");
  const batch={region:observed.region,scope:"all",filterDigest:observed.filterDigest,count,
    regional:true,matchedCount:observed.count};
- emit?.({stage:"regional_selection",matched:observed.count,selected:count,partial:count!==observed.count});
  const proof=async()=>sameSnapshot(p,observed,s=>directSelectedCount(s)===count);
  const exportButton=async()=>{
    const control=await operation(p,q.export);
@@ -196,15 +198,15 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=100000,emit
            if(await header.count()===1){processingSeen=true;emit?.({stage:"excel_processing"});}
          }
          return null;
-       },360000);
+       },count>SABY_REGION_DEFAULT_ROWS?720000:360000);
        await inspectCatalogSurfaces(p,file?"direct_download_observed":"direct_download_unconfirmed",emit);
        need(file&&extra===0&&await file.failure()===null,"DOWNLOAD");
        const filename=await file.path();
        need(typeof filename==="string"&&/\.xlsx?$/i.test(file.suggestedFilename()),"DOWNLOAD_FORMAT");
-       const stat=await fs.stat(filename);
-       need(stat.isFile()&&stat.size>0&&stat.size<=64*1024*1024&&extra===0,"DOWNLOAD_SIZE");
+       const stat=await fs.lstat(filename);
+       need(stat.isFile()&&stat.size>0&&stat.size<=regionalBytes(count)&&extra===0,"DOWNLOAD_SIZE");
        emit?.({stage:"excel_downloaded",bytes:stat.size});
-       return fs.readFile(filename);
+       return count>10000?createReadStream(filename):fs.readFile(filename);
      }finally{p.off("download",listener);}
    }
  }};
