@@ -48,14 +48,25 @@ export function catalogTargetPlan(entries,_registry,{minTargets=12}={}){
   }
   return {pendingInns:[...pending],groups:[],admitted:pending.size>=minTargets};
 }
-export async function runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit=()=>{},now=Date.now(),python=null}){
+export async function runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit=()=>{},now=Date.now(),python=null,beforeReserve=null,recoverOnly=false}){
   const started=performance.now();
   const summary={observed:0,ordered:0,rows:0,restored:0,matchedTargets:0,freshSkipped:0};
   const finish=status=>({...summary,status,elapsed_ms:Math.round(performance.now()-started)});
   const abort=()=>{if(signal?.aborted)throw Error("JOB_CANCELLED");};
   const records=listCatalogAcquisitions(root,account);
+  // A local commit can be interrupted between the final state rename and
+  // releasing pending-ACCOUNT. Re-validate that exact workbook as well.
+  const reserved=catalogAccountPending(root,account);
+  const local=records.filter(x=>x.phase==="downloaded"||
+    (x.phase==="imported"&&registry.sourceInfo&&!registry.sourceInfo(x.sourceId)));
+  if(reserved){
+    const owner=records.find(x=>x.reserved);
+    if(!owner||owner.phase==="pending")return finish("pending_reconciliation");
+    if(!local.includes(owner))local.unshift(owner);
+  }
+  if(records.some(x=>x.phase==="pending"))return finish("pending_reconciliation");
   // Recover the exact original bytes, before considering another order.
-  for(const s of records.filter(x=>x.phase==="downloaded"||(x.phase==="imported"&&registry.sourceInfo&&!registry.sourceInfo(x.sourceId))).slice(0,5)){
+  for(const s of local.sort((a,b)=>Number(b.reserved)-Number(a.reserved)).slice(0,5)){
     abort();
     try{
       const result=await acquireCatalogBatch({batch:s.batch,cycleId:s.cycleId,account,ledgerRoot:root,registry,
@@ -64,6 +75,8 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     }catch(e){if(signal?.aborted||isMemoryPause(e))throw e;emit({stage:"recovery_unavailable",code:String(e?.message||"").startsWith("SABY_")?e.message:"RECOVERY_FAILED"});}
   }
   if(catalogAccountPending(root,account))return finish("pending_reconciliation");
+  if(listCatalogAcquisitions(root,account).some(x=>x.phase!=="imported"))return finish("pending_reconciliation");
+  if(recoverOnly)return finish("local_recovery");
   const targets=catalogTargetPlan(entries,registry,policy);
   if(!targets.admitted)return finish("not_needed");
   const current=listCatalogAcquisitions(root,account);
@@ -91,7 +104,7 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     throw Error("SABY_CATALOG_AUTO_SELECTION");
   summary.selected=b.count;summary.partial=b.count!==observed.count;
   const result=await acquireCatalogBatch({...prepared,cycleId,account,ledgerRoot:root,registry,
-    maxRows:policy.maxRows,allowNewExport:true,python});
+    maxRows:policy.maxRows,allowNewExport:true,python,beforeReserve});
   if(result.status==="pending_reconciliation")return finish(result.status);
   if(result.status==="imported"){summary.ordered=1;summary.rows=result.rows;}
   if(result.importStats)summary.import_stats=result.importStats;
@@ -106,10 +119,31 @@ export function catalogRestorePending(env={}){
   const account=accountOf(env),root=stateDir(env);
   return Boolean(account&&fs.existsSync(path.join(root,"restore-"+account+".json")));
 }
-export async function acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries=[],signal,emit=()=>{},restoreOnly=false}={}){
+// A finished *attempt* is not necessarily a finished acquisition. Only
+// retry a known pre-selection refusal once, on a later resume, using the
+// existing account and cycle. Never delete the old cursor or infer safety
+// from an empty ticket count in a checkpoint alone.
+export function catalogResumePlan(env,pass,region){
+  const c=pass?.xlsx_catalog_acquisition;
+  if(!c||c.version!==1||c.finished!==true||!region||!pass.xlsx_pipeline_id)return null;
+  const root=stateDir(env),account=accountOf(env);
+  if(!account||!fs.existsSync(root))return null;
+  const records=listCatalogAcquisitions(root,account);
+  const current=records.filter(x=>x.cycleId===pass.xlsx_pipeline_id);
+  if(current.length===1&&current[0].region===region&&current[0].regional&&
+     (current[0].phase==="downloaded"||current[0].phase==="imported"&&current[0].reserved))return "recover_only";
+  if(current.length||records.some(x=>x.phase!=="imported")||catalogAccountPending(root,account)||
+     catalogRestorePending(env)||c.status!=="unavailable"||c.operation!=="BASELINE"||
+     !["SABY_CATALOG_UI_BASELINE_UNSUPPORTED","SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH"].includes(c.code)||
+     c.baseline_retry!==undefined||c.tickets||c.ordered||c.selected||c.rows||c.pending||c.restore_pending||c.imported_fields_rows||
+     pass.xlsx_registry_bulk_imports)return null;
+  return "baseline_retry";
+}
+export async function acquireSabyRegionalCatalog({context,page,env,region,cycleId,entries=[],signal,emit=()=>{},restoreOnly=false,
+  beforeReserve=null,recoverOnly=false}={}){
   const account=accountOf(env),root=stateDir(env);
   const policy=restoreOnly?null:sabyCatalogAutoPolicy(env),cfg=sabyRegistryRuntimeConfig(env);
-  const wants=Boolean(policy&&cfg&&sabyRegistryBulkPolicy(env)&&region&&entries.length>=policy.minTargets);
+  const wants=Boolean(policy&&cfg&&sabyRegistryBulkPolicy(env)&&region&&(recoverOnly||entries.length>=policy.minTargets));
   if(!catalogRestorePending(env)&&!wants)return {status:"not_needed"};
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   let p,baseline,result,registry,nativeStore,modified=false,borrowed=false,operation="ADMISSION";
@@ -192,7 +226,7 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
       },
       reset:()=>step("RESET_FILTER",()=>restoreCatalogBaseline(p,baseline))
     };
-    result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit,python:sabyBulkPython(env)});
+    result=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,provider,signal,emit,python:sabyBulkPython(env),beforeReserve,recoverOnly});
   }catch(e){
     await diagnostic("catalog_cycle_not_admitted");
     if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;

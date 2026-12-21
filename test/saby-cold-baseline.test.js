@@ -7,11 +7,11 @@ function fixture(blocks,{region="",category="",lateReads=0}={}){
   const element=props=>({getBoundingClientRect:()=>({width:100,height:20}),
     getAttribute:()=>null,closest:()=>null,querySelector:()=>null,querySelectorAll:()=>[],...props});
   const list=element({parentElement:element()});
-  const bar=blocks.map(({text="Все",name,title,cloud,nested,frequent=false,remove=false,wrappers=1,enabled=true})=>{
+  const bar=blocks.map(({text="Все",name,dataName,title,cloud,nested,arrow=false,frequent=false,remove=false,wrappers=1,enabled=true})=>{
     const w=element({querySelectorAll:s=>frequent&&s===".controls-FilterView__text"?[element({innerText:text})]:[],
-      getAttribute:key=>({name,title})[key],classList:{contains:c=>
+      getAttribute:key=>({name,title,"data-name":dataName})[key],classList:{contains:c=>
       c==="controls-FilterView__text_state_enabled"?enabled:!!cloud}});
-    return element({innerText:text,classList:{contains:c=>frequent&&c==="controls-FilterView__frequentFilter"},
+    return element({innerText:text,classList:{contains:c=>c==="controls-FilterView__block-withArrow"?arrow:frequent&&c==="controls-FilterView__frequentFilter"},
       querySelector:()=>remove?{}:null,
       querySelectorAll:s=>s==="[name]"&&nested?[element({getAttribute:k=>k==="name"?nested:null})]:Array(wrappers).fill(w),closest:()=>cloud?{}:null});
   });
@@ -121,8 +121,9 @@ test("a nested named filter is not an anonymous default",async()=>{
 // Model two independent surfaces: applying the panel changes the list,
 // while merely closing the panel does not. Reload preserves the account
 // filter and clears selection. No export or network method is supplied.
-function regionalList(){
-  const region="Рязанская область",status="В любом статусе",log=[];
+function regionalList({count=77212,download,status="В любом статусе"}={}){
+  let listener;
+  const region="Рязанская область",log=[];
   let stamp=10,open=false,draft="",applied="",query="",marked=0,allMenu=false;
   const control=key=>({
     filter(){return this;},first(){return this;},nth(i){assert.equal(i,0);return this;},
@@ -148,7 +149,8 @@ function regionalList(){
         case "find":applied=draft;open=false;break;
         case "mark":marked=1;break;
         case "counter":allMenu=true;break;
-        case "all":marked=77212;allMenu=false;break;
+        case "all":marked=count;allMenu=false;break;
+        case "export":listener(download());break;
         default:throw Error("unexpected control "+key);
       }
     }
@@ -166,9 +168,12 @@ function regionalList(){
   const page={url:()=>CATALOG,frames:()=>[page],bringToFront:async()=>{},locator:resolve,
     goto:async url=>{assert.equal(url,CATALOG);stamp++;marked=0;open=false;},
     evaluate:async(fn,args)=>args?.selectors?{documentStamp:stamp,settled:true,searchEmpty:true,
-      chips:[status,...(applied?["Рязанская обл."]:[])],statusCandidates:[status],
-      body:applied?"Найдено 77 212":"Найдено 34 674 492",
+      chips:[...(status?[status]:[]),...(applied?["Рязанская обл."]:[])],statusCandidates:status?[status]:[],
+      body:applied?"Найдено "+count:"Найдено 34 674 492",
       counterText:marked?"Отмечено "+marked:"Отметить"}:stamp};
+  page.on=(event,fn)=>{assert.equal(event,"download");listener=fn;};
+  page.off=(event,fn)=>{assert.equal(listener,fn);listener=null;};
+  page.isClosed=()=>false;
   return {page,log,region,status};
 }
 
@@ -274,6 +279,16 @@ test("Chromium: preserve a nested Status and restore the account's original filt
   await restoreCatalogBaseline(p,baseline);
   assert.deepEqual(await captureCatalogBaseline(p),baseline);
   assert.equal(documents,3);
+  const {readDirectSabyCatalog}=await import("../src/sabyDirectSearchCatalog.js");
+  await p.evaluate(()=>{
+    document.body.insertAdjacentHTML("beforeend",'<div data-name="sabyPage-MainLayout__searchTemplate"><div class="contractor-Main-SearchString__Input"><input type="text"></div></div>');
+    document.querySelector(".controls-FilterView__text-wrapper").setAttribute("data-name","CompanyStatus");
+  });
+  assert.equal((await readCatalogState(p)).statusChip,"В любом статусе");
+  assert.equal((await readDirectSabyCatalog(p)).chips,0);
+  await p.evaluate(()=>document.querySelector(".controls-FilterView__text-wrapper").setAttribute("data-name","Activity"));
+  assert.equal((await readCatalogState(p)).statusChip,undefined);
+  assert.equal((await readDirectSabyCatalog(p)).chips,1);
 });
 
 test("neutral tooltip needs a proven frequent filter, never a named/cloud/foreign scope",async()=>{
@@ -313,4 +328,86 @@ test("only the applied cloud's own explicit any-status caption can stand in for 
     const s=await readCatalogState(fixture([{...chip,...delta}]).p);
     assert.equal(s.statusChip,undefined,JSON.stringify(delta));
   }
+});
+
+test("Saby status field variants keep the exact original filter in the baseline",async()=>{
+  for(const chip of [
+    {dataName:"CompanyStatus",text:"Все",cloud:true},
+    {title:"Статус компании: В любом статусе",text:"В любом статусе",cloud:true},
+    {text:"В любом статусе",frequent:true,arrow:true}
+  ]){
+    const {p,calls}=fixture([chip]);
+    assert.deepEqual(await captureCatalogBaseline(p),{region:"",statusChip:chip.text,chips:[chip.text]});
+    assert.deepEqual(calls,["close"]);
+  }
+});
+test("conflicting and unbound fields stay visible and fail before any change, with safe diagnostics",async()=>{
+  for(const chip of [
+    {name:"Status",dataName:"Category",text:"Все"},
+    {dataName:"Region",text:"В любом статусе",frequent:true,arrow:true},
+    {dataName:"Status",text:"Действующие"},
+    {text:"В любом статусе",title:"Статус компании: Действующие"},
+    {text:"Все",cloud:true,frequent:true,arrow:true},
+    {text:"Secret business",dataName:"Private"}
+  ]){
+    const {p,calls}=fixture([chip]),events=[];
+    p.mainFrame=()=>p;
+    await assert.rejects(captureCatalogBaseline(p,{emit:e=>events.push(e)}),/FILTER_MISMATCH/);
+    assert.deepEqual(calls,["close"]);
+    assert.ok(events.some(e=>e.stage==="baseline_refusal"));
+    assert.doesNotMatch(JSON.stringify(events),/Secret business|Private/);
+  }
+});
+
+test("isolated batch: select once, validate workbook, import, restore original filters, replay entirely offline",async t=>{
+  const {processBatch}=await import("../scripts/saby-regional-batch.mjs");
+  const {settings}=await import("../scripts/saby-ryazan-cold.mjs");
+  const {SABY_BULK_COLUMNS}=await import("../src/sabyBulkCompanyWorkbook.js");
+  const {default:X}=await import("xlsx");
+  const fs=await import("node:fs"),os=await import("node:os"),path=await import("node:path");
+  const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"rr-one-region-")));
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+  const marker=base+".intent.json",cycleId="12345678-1234-4234-8234-123456789abc";
+  t.after(()=>fs.rmSync(marker,{force:true}));
+  const env=settings({SABY_LOGIN:"fixture",SABY_STAGE12_EXPORT_STATE_DIR:base+"/receipts"},base,cycleId);
+  env.SABY_CATALOG_AUTO_DIAGNOSTICS="false";env.SABY_CATALOG_AUTO_MIN_TARGETS="1";
+  fs.mkdirSync(env.SABY_CATALOG_AUTO_STATE_DIR);
+  const rows=[{"Организация":"ООО Тест","ИНН":"0275009544","КПП":"027501001",__evidence:{}},
+    {"Организация":"ООО Лес","ИНН":"1000002634","КПП":"100001001",__evidence:{}}];
+  const input={final_result:{direct_buyers:rows,intermediaries:[],leasing:[]},saby_deferred_inns:rows.map(r=>r["ИНН"])};
+  const source=structuredClone(input);
+  const book=X.utils.book_new();
+  const data=rows.map((r,i)=>({...r,"Название":r["Организация"],"Количество сотрудников":20+i,"Телефоны":"7491253050"+i,email:"ok"+i+"@example.org"}));
+  const ws=X.utils.aoa_to_sheet([SABY_BULK_COLUMNS,...data.map(r=>SABY_BULK_COLUMNS.map(k=>r[k]??null))]);
+  X.utils.book_append_sheet(book,ws,"Таблица");X.writeFile(book,base+"/companies.xlsx");
+  const {page,log}=regionalList({count:2,download:()=>{
+    assert.ok(fs.existsSync(marker));
+    assert.ok(fs.readdirSync(env.SABY_CATALOG_AUTO_STATE_DIR).some(x=>x.startsWith("pending-")));
+    return {path:async()=>base+"/companies.xlsx",failure:async()=>null,suggestedFilename:()=>"Компании.xlsx"};
+  }});
+  const context={};page.context=()=>context;
+  const opts={env,cycleId,input,marker,check:async()=>{},session:async(fn,options)=>{
+    assert.equal(options.acceptDownloads,true);return fn({page,context});
+  }};
+  const one=await processBatch(opts);
+  assert.equal(one.orders,1);assert.equal(one.report.fields.applied,2);assert.equal(one.report.delta.fleet_sections_avoided,0);
+  assert.equal(one.report.reuse,"fresh_region");assert.deepEqual(input,source);
+  assert.equal(log.filter(v=>v==="export").length,1);assert.deepEqual(log.slice(-3),["filter","remove","find"]);
+  fs.unlinkSync(base+"/companies.xlsx");
+  const offline={...opts,session:async()=>assert.fail("must not reopen Saby")};
+  const two=await processBatch(offline);
+  assert.equal(two.orders,0);assert.deepEqual(one.report,two.report);
+  fs.rmSync(env.SABY_CATALOG_AUTO_STATE_DIR,{recursive:true});fs.mkdirSync(env.SABY_CATALOG_AUTO_STATE_DIR);
+  await assert.rejects(processBatch(offline),/UNRESOLVED_INTENT/);
+});
+
+test("an empty list filter can set and remove one region without a global Reset button",async()=>{
+  const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const {page,log,region}=regionalList({status:""});
+  const baseline=await captureCatalogBaseline(page);
+  assert.deepEqual(baseline,{region:"",chips:[]});
+  const real=await observeRegionalCatalogFilter(page,{region,baseline});
+  assert.equal(real.count,77212);
+  await restoreCatalogBaseline(page,baseline);
+  assert.deepEqual(log,["filter","close","filter","option","find","filter","remove","find"]);
 });

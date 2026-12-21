@@ -34,22 +34,30 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
    const wrappers=[...b.querySelectorAll(".controls-FilterView__text-wrapper")].filter(show);
    const w=wrappers.length===1?wrappers[0]:null;
    const label=clean(b.innerText);
-   const fields=[b,...b.querySelectorAll("[name]")].filter(n=>show(n)&&n.getAttribute("name"));
-   const named=fields.length===1?fields[0].getAttribute("name"):"";
+   const binding=n=>[n.getAttribute("name"),n.getAttribute("data-name")].filter(t=>t&&
+     !(t===n.getAttribute("data-qa")&&/^FilterView__/u.test(t)));
+   const fields=[...new Set([b,...b.querySelectorAll("[name]"),...b.querySelectorAll("[data-name]")])].filter(n=>show(n)&&binding(n).length);
+   const named=fields.length===1?binding(fields[0])[0]:"";
    const titles=[b,w,...fields,...b.querySelectorAll(".controls-FilterView__text[title]")].filter(Boolean).filter(show).map(n=>clean(n.getAttribute("title"))).filter(Boolean);
    const cloud=b.closest(".controls-FilterView__cloud")||w?.classList.contains("controls-FilterView__text_state_cloud");
    const captions=w?[...w.querySelectorAll(".controls-FilterView__text")].filter(show):[];
    const frequent=b.classList?.contains("controls-FilterView__frequentFilter")===true&&
      captions.length===1&&clean(captions[0].innerText)===label;
+   const removable=b.querySelector('[data-qa="FilterView__iconReset"],[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
    const standard=w&&w.classList.contains("controls-FilterView__text_state_enabled")&&
      !fields.length&&(!titles.length||frequent&&titles.every(t=>t===label))&&!cloud&&/^(?:все|всё)$/iu.test(label)&&
-     !b.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
+     !removable;
    const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
-   const statusField=fields.length>=1&&fields.length<=2&&fields.every(n=>/^status$/iu.test(n.getAttribute("name")))&&
-     (fields.length===1||fields[0].contains?.(fields[1])===true);
+   const statusField=fields.length>=1&&fields.length<=2&&fields.every(n=>binding(n).every(t=>/^(?:status|companyStatus)$/iu.test(t)))&&
+     (fields.length===1||fields[0].contains?.(fields[1])===true||fields[1].contains?.(fields[0])===true);
    const statusCloud=cloud&&!fields.length&&!!w&&/^(?:в любом статусе|любой статус)$/iu.test(label)&&
      captions.length===1&&clean(captions[0].innerText)===label;
-   const anyStatus=wrappers.length<=1&&(statusField||!fields.length&&w&&titles.some(isStatus)||statusCloud)&&
+   const nativeAny=frequent&&b.classList?.contains("controls-FilterView__block-withArrow")===true&&
+     w.classList.contains("controls-FilterView__text_state_enabled")&&!cloud&&!removable&&!fields.length&&
+     /^(?:в любом статусе|любой статус)$/iu.test(label);
+   const labelled=!fields.length&&w&&titles.some(t=>isStatus(t)||
+     (/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label));
+   const anyStatus=wrappers.length<=1&&(statusField||labelled||statusCloud||nativeAny)&&
      titles.every(t=>t===label||isStatus(t)||(/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label))&&/^(?:все|всё|любой|в любом статусе|любой статус)$/iu.test(label);
    if(standard||anyStatus)defaults.push(label);
    else restrictions.push({field:named.slice(0,40),label:label.slice(0,80)});

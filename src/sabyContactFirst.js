@@ -18,7 +18,7 @@ import {restoreSabyRetryScheduling,recordSabyRetryScheduling,summarizeSabyRetryS
   from "./sabyRetrySchedulingStats.js";
 import {createSabyRegistryReceiptReplay,sabyRegistryReceiptMaxAgeDays} from "./sabyCompanyRegistryReplay.js";
 import {createSabyRegistryBulkReader,applySabyRegistryBulkPlan} from "./sabyCompanyRegistryBulk.js";
-import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending} from "./sabyBulkCatalogRuntime.js";
+import {acquireSabyRegionalCatalog,sabyCatalogAutoPolicy,catalogRestorePending,catalogResumePlan} from "./sabyBulkCatalogRuntime.js";
 import {sabyBulkOwnerConflict} from "./sabyCompanyRegistryBulkEvidence.js";
 import {parsePhoneEntries} from "./phoneExport.js";
 import {contactResearchPriority} from "./researchCostPolicy.js";
@@ -626,6 +626,10 @@ export async function runSabyContactFirst({
   }
   const circuit=Error("SABY_SECTION_CIRCUIT");
   const log=(event,payload)=>console.info("["+event+"] "+JSON.stringify(payload));
+  // Only a new invocation may revisit the previous baseline failure.
+  // Browser recycling inside this invocation cannot trigger a new attempt.
+  let resumeCatalog=registryEnabled&&nativeEnabled&&sabyCatalogAutoPolicy(env)&&
+    catalogResumePlan(env,state,navigationRegion);
   const runSession=async ctx=>{
     const {page,settings:browserSettings}=ctx;
     let visits=0;
@@ -633,14 +637,22 @@ export async function runSabyContactFirst({
     // the individual receipt engine acquires any card/owner lane.
     // No additional account login, company attempt or paid request.
     const restorePending=catalogRestorePending(env);
-    const shouldAcquire=registryEnabled&&nativeEnabled&&!state.xlsx_catalog_acquisition&&Boolean(sabyCatalogAutoPolicy(env));
+    const resume=resumeCatalog;
+    resumeCatalog=null;
+    const shouldAcquire=registryEnabled&&nativeEnabled&&(!state.xlsx_catalog_acquisition||resume)&&Boolean(sabyCatalogAutoPolicy(env));
     if(restorePending||shouldAcquire){
       if(!ctx.context)throw Error("SABY_CATALOG_RESTORE_REQUIRED");
       abort();
       const phase=PHASES[state.phase_index];
       const targets=planned.filter(e=>!attempted.has(phase+":"+sabyInn(e.row["ИНН"]))&&!ceased.has(e)&&(needs(e,phase).contacts||needs(e,phase).financials));
       const began=performance.now();
+      if(resume==="baseline_retry"){
+        state.xlsx_catalog_acquisition.baseline_retry=true;
+        await save();
+      }
+      if(resume)log("SABY_CATALOG_RESUME",{mode:resume,targets:targets.length});
       const catalog=await acquireRegionalCatalog({context:ctx.context,page,env,region:navigationRegion,
+        recoverOnly:resume==="recover_only",
         cycleId:state.xlsx_pipeline_id,entries:targets,signal,restoreOnly:!shouldAcquire,
         emit:x=>log("SABY_CATALOG_AUTO_BATCH",x)});
       abort();
@@ -649,7 +661,7 @@ export async function runSabyContactFirst({
       await replayRegistryBulk();
       refreshFleetRetryClear();
       if(shouldAcquire){
-        state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,elapsed_ms:Math.round(performance.now()-began)};
+        state.xlsx_catalog_acquisition={version:1,finished:true,...catalog,...(resume==="baseline_retry"?{baseline_retry:true}:{}),elapsed_ms:Math.round(performance.now()-began)};
         log("SABY_CATALOG_AUTO_COMPLETE",state.xlsx_catalog_acquisition);
       }else log("SABY_CATALOG_AUTO_RESTORED",catalog);
       await save();

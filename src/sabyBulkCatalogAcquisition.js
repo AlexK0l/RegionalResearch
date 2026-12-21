@@ -102,7 +102,7 @@ function ledgerDir(root,key){
 // An unknown result after Save is PENDING, not permission to send Save again.
 // A verified local workbook can be imported without any browser interaction.
 export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,registry,adapter,
-  maxRows=10000,allowNewExport=false,now=()=>new Date(),python=null}={}){
+  maxRows=10000,allowNewExport=false,now=()=>new Date(),python=null,beforeReserve=null}={}){
   const key=catalogBatchKey(batch,{maxRows});
   need(hex(account)&&typeof cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(cycleId)&&
     registry&&typeof registry.importSource==="function","CONFIG");
@@ -146,6 +146,13 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     await adapter.select(batch);
     const first=await adapter.attest(batch),second=await adapter.attest(batch);
     need(selectionProof(batch,first)&&selectionProof(batch,second),"SELECTION_UNVERIFIED");
+    // The result count or filter spelling can change after a restart.
+    // The budget belongs to the whole regional cycle, not its batch hash.
+    if(batch.regional){
+      const recorded=listCatalogAcquisitions(ledgerRoot,account);
+      need(!recorded.some(x=>x.phase!=="imported"||x.regional&&x.cycleId===cycleId),"REGIONAL_ALREADY_RESERVED");
+    }
+    if(beforeReserve)await beforeReserve({...batch});
     // Reserve BEFORE the one potentially irreversible export action.
     state={...base,phase:"pending"};
     // Acquire the global reservation before the local pending state.
@@ -251,11 +258,23 @@ export function listCatalogAcquisitions(root,account){
   const names=fs.readdirSync(root);
   need(names.length<=20000,"LEDGER_LIMIT");
   const records=[];
+  const file=path.join(root,"pending-"+account+".json");
+  let reservation=null;
+  if(fs.existsSync(file)){
+    const p=JSON.parse(readLocal(file,4096).toString("utf8"));
+    need(p?.version===1&&p.account===account&&hex(p.ledgerKey),"PENDING_RECORD");
+    reservation=p.ledgerKey;
+  }
   for(const name of names){
     if(!hex(name))continue;
     const dir=path.join(root,name),file=path.join(dir,"state.json");
     need(fs.lstatSync(dir).isDirectory()&&fs.realpathSync(dir)===dir,"LEDGER_DIRECTORY");
-    if(!fs.existsSync(file))continue;
+    if(!fs.existsSync(file)){
+      // An empty directory can be left by a failed UI attestation. Once
+      // bytes or a transaction exist we cannot infer an unused budget.
+      need(!fs.readdirSync(dir).length,"UNOWNED_ARTIFACT");
+      continue;
+    }
     const s=JSON.parse(readLocal(file,16384).toString("utf8"));
     if(s.account!==account)continue;
     const batch={region:s.region,scope:s.scope,filterDigest:s.filterDigest,count:s.count,
@@ -263,7 +282,7 @@ export function listCatalogAcquisitions(root,account){
     const key=catalogBatchKey(batch,{maxRows:SABY_REGION_LOCAL_MAX_ROWS});
     need(s.version===1&&s.key===key&&typeof s.cycleId==="string"&&/^[a-f0-9-]{36,64}$/.test(s.cycleId)&&
       name===sha(JSON.stringify([account,s.cycleId,key]))&&["pending","downloaded","imported"].includes(s.phase),"LEDGER_MISMATCH");
-    records.push({...s,batch});
+    records.push({...s,batch,...(name===reservation?{reserved:true}:{})});
   }
   return records;
 }

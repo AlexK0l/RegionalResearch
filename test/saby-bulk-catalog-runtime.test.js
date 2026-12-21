@@ -9,7 +9,7 @@ import {openSabyCompanyRegistry} from "../src/sabyCompanyRegistry.js";
 import {runCatalogAcquisitionCycle,sabyCatalogAutoPolicy,catalogTargetPlan,catalogRestorePending,acquireSabyRegionalCatalog} from "../src/sabyBulkCatalogRuntime.js";
 import {reserveCatalogRestore,readCatalogRestore,clearCatalogRestore} from "../src/sabyBulkCatalogAcquisition.js";
 import {sabyRegistryAccount} from "../src/sabyCompanyRegistry.js";
-const region="Рязанская область",account="b".repeat(64),cycleId="12345678-1234-1234-1234-123456789abc";
+const region="Рязанская область",account=sabyRegistryAccount("fixture"),cycleId="12345678-1234-1234-1234-123456789abc";
 const rows=[
  {"Организация":"ООО Тест","ИНН":"0275009544","КПП":"027501001","Основание":"Грузоперевозки"},
  {"Организация":"ООО Лес","ИНН":"1000002634","КПП":"100001001","Основание":"Лесозаготовки"}
@@ -135,4 +135,94 @@ test("provider's partial selection remains partial and is never automatically or
  assert.equal(calls.export,1);assert.equal(calls.observe,1);
  const again=await runCatalogAcquisitionCycle({...opts,cycleId:"32345678-1234-1234-1234-123456789abc"});
  assert.equal(again.status,"fresh_partial_region");assert.equal(calls.export,1);
+});
+
+import {catalogResumePlan} from "../src/sabyBulkCatalogRuntime.js";
+import {catalogAccountPending,listCatalogAcquisitions} from "../src/sabyBulkCatalogAcquisition.js";
+function resumeFixture(root){
+ const env={SABY_LOGIN:"fixture",SABY_CATALOG_AUTO_STATE_DIR:root};
+ const refused={version:1,finished:true,status:"unavailable",operation:"BASELINE",code:"SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH"};
+ const plan=(extra={})=>catalogResumePlan(env,{xlsx_pipeline_id:cycleId,xlsx_catalog_acquisition:{...refused,...extra}},region);
+ return {env,plan};
+}
+test("a stopped pre-selection refusal has one retry, with both checkpoint and disk guards",async t=>{
+ const {opts,calls}=fixture(t),{env,plan}=resumeFixture(opts.root);
+ assert.equal(plan(),"baseline_retry");
+ assert.equal(plan({code:"SABY_CATALOG_UI_BASELINE_UNSUPPORTED"}),"baseline_retry");
+ for(const data of [{baseline_retry:true},{code:"unknown"},{operation:"PREPARE_SELECTION"},{tickets:1},{pending:true},
+     {ordered:1},{rows:1},{status:"completed"},{finished:false},{version:2}])assert.equal(plan(data),null);
+ const base={chips:[],region:""};
+ reserveCatalogRestore(opts.root,account,base);
+ assert.equal(plan(),null);clearCatalogRestore(opts.root,account,base);
+ assert.equal(catalogRestorePending(env),false);
+ await runCatalogAcquisitionCycle(opts);
+ assert.equal(plan(),null);
+ const stale=await runCatalogAcquisitionCycle({...opts,now:Date.now()+90*86400000});
+ assert.equal(stale.status,"cycle_budget_used");assert.equal(calls.observe,1);assert.equal(calls.export,1);
+});
+test("reject a partial selection at final admission, before reserving or ordering",async t=>{
+ const {opts,calls}=fixture(t);
+ let checked=0;
+ const prepare=opts.provider.prepare;
+ opts.provider.prepare=async args=>{
+   const p=await prepare(args);p.batch.count=1;
+   p.adapter.attest=async()=>({...p.batch,settled:true,exactFilters:true,allSelected:true,matchedCount:2,selectedCount:1});
+   return p;
+ };
+ await assert.rejects(runCatalogAcquisitionCycle({...opts,beforeReserve:b=>{
+   checked++;assert.equal(b.count,1);throw Error("partial");
+ }}),/partial/);
+ assert.equal(checked,1);assert.equal(calls.export,0);assert.equal(catalogAccountPending(opts.root,account),false);
+ assert.deepEqual(listCatalogAcquisitions(opts.root,account),[]);
+});
+test("crash after download: re-import exact bytes with zero browser operations even without targets",async t=>{
+ const {opts,calls}=fixture(t),{plan}=resumeFixture(opts.root);
+ const registry={...opts.registry,importRegionalBulkRows:async()=>{throw Error("disk");}};
+ await assert.rejects(runCatalogAcquisitionCycle({...opts,registry}),/disk/);
+ assert.equal(plan(),"recover_only");
+ const r=await runCatalogAcquisitionCycle({...opts,entries:[],recoverOnly:true,provider:{}});
+ assert.equal(r.status,"local_recovery");assert.equal(r.restored,2);assert.equal(calls.export,1);
+ assert.equal(opts.registry.summary().companies,2);
+ assert.equal(catalogAccountPending(opts.root,account),false);assert.equal(plan(),null);
+});
+test("orphaned reservation never permits a new order and a committed reservation is released only after verification",async t=>{
+ const {opts,calls}=fixture(t),{plan}=resumeFixture(opts.root);
+ await runCatalogAcquisitionCycle(opts);
+ const id=fs.readdirSync(opts.root).find(x=>/^[a-f0-9]{64}$/.test(x));
+ const marker=path.join(opts.root,"pending-"+account+".json");
+ const reserve=key=>fs.writeFileSync(marker,JSON.stringify({version:1,account,ledgerKey:key}));
+ reserve("0".repeat(64));assert.equal(plan(),null);
+ assert.equal((await runCatalogAcquisitionCycle(opts)).status,"pending_reconciliation");
+ reserve(id);assert.equal(plan(),"recover_only");
+ const original=path.join(opts.root,id,"original.xlsx"),buf=fs.readFileSync(original);
+ fs.appendFileSync(original,"!");
+ assert.equal((await runCatalogAcquisitionCycle(opts)).status,"pending_reconciliation");
+ assert.ok(fs.existsSync(marker));fs.writeFileSync(original,buf);
+ assert.equal((await runCatalogAcquisitionCycle(opts)).status,"fresh_region");
+ assert.equal(calls.export,1);assert.equal(fs.existsSync(marker),false);
+});
+
+test("paused pass is admitted only with all terminal company receipts and the pre-selection failure",async()=>{
+ const {requireStoppedRun,batchBudget}=await import("../scripts/saby-regional-batch.mjs");
+ const pin={
+   state:{attempted:Array(411),planned_inns:Array(413)},
+   orders:{tickets:310,acknowledged:310,parsed:296,rejected:14,pending:0,retained_name_files:14,missing_name_files:0,duplicate_inns:0},
+   ledger:{tickets:310,acknowledged:310,duplicate_receipts:0,duplicate_owners:0,changed_during_read:false},
+   snapshot:{save_starts_all:310,repeated_rows_all:0,partial_tail:false},
+   baseline:{commercial:495,eligible:413,invalid:82,duplicates:0,prior_saby_evidence:0,unresolved:413,phones_missing:413,
+     emails_missing:413,employees_missing:413,revenue_missing:413,fleet_missing:413},
+   catalog:{status:"unavailable",reason:"SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH",tickets:0,imported_fields_rows:0,pending:false,restore_pending:false}
+ };
+ requireStoppedRun(pin);
+ for(const [key,field] of [["orders","pending"],["orders","missing_name_files"],["ledger","duplicate_receipts"],
+   ["snapshot","repeated_rows_all"],["catalog","tickets"],["catalog","restore_pending"],["baseline","prior_saby_evidence"]]){
+   assert.throws(()=>requireStoppedRun({...pin,[key]:{...pin[key],[field]:1}}),/SABY_BATCH/);
+ }
+ const binding={account,cycleId},intent={...binding,count:77212,filterDigest:"a".repeat(64)};
+ const batch={...intent,regional:true,scope:"all",region,matchedCount:77212,phase:"downloaded",reserved:true};
+ assert.equal(batchBudget([],{...binding,pending:false}),"one_region");
+ assert.equal(batchBudget([batch],{...binding,intent,pending:true}),"local_only");
+ for(const bad of [{phase:"pending"},{reserved:false},{count:10000},{cycleId:"foreign"},{region:"Тульская область"},{filterDigest:"b".repeat(64)}]){
+   assert.throws(()=>batchBudget([{...batch,...bad}],{...binding,intent,pending:true}),/SABY_BATCH/);
+ }
 });

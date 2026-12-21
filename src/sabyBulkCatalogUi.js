@@ -186,21 +186,27 @@ async function state(p){
         const label=clean(block.innerText);
         const wrappers=[...block.querySelectorAll(".controls-FilterView__text-wrapper")].filter(visible);
         const w=wrappers.length===1?wrappers[0]:null;
-        const named=[block,...block.querySelectorAll('[name]')].filter(node=>node.getAttribute("name")&&visible(node));
+        // Wasaby exposes the field on the caption, its wrapper or the block.
+        // Never infer an unrestricted list from the visible word "Все" alone.
+        const fields=[...new Set([block,...block.querySelectorAll('[name]'),...block.querySelectorAll('[data-name]')])].filter(visible);
+        const binding=n=>[n.getAttribute("name"),n.getAttribute("data-name")].filter(t=>t&&
+          !(t===n.getAttribute("data-qa")&&/^FilterView__/u.test(t)));
+        const named=fields.filter(n=>binding(n).length);
+        const fieldIs=(n,re)=>binding(n).length>0&&binding(n).every(t=>re.test(t));
         const titles=[...new Set([block,w,...named,...block.querySelectorAll(".controls-FilterView__text[title]")].filter(Boolean)
           .filter(visible).map(node=>clean(node.getAttribute("title"))).filter(Boolean))];
         const enabled=!!w&&w.classList.contains("controls-FilterView__text_state_enabled");
         const cloud=!!(w?.classList.contains("controls-FilterView__text_state_cloud")||block.closest(".controls-FilterView__cloud"));
-        const removable=!!block.querySelector('[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
+        const removable=!!block.querySelector('[data-qa="FilterView__iconReset"],[data-qa*="cross" i],[aria-label="Удалить"],[title="Удалить"]');
         const all=/^(?:Все|Всё)$/iu.test(label);
         const captions=w?[...w.querySelectorAll(".controls-FilterView__text")].filter(visible):[];
         const frequent=block.classList?.contains("controls-FilterView__frequentFilter")===true&&
           captions.length===1&&clean(captions[0].innerText)===label;
-        const statusName=n=>/^status$/iu.test(n.getAttribute("name"));
+        const statusName=n=>fieldIs(n,/^(?:status|companyStatus)$/iu);
         // The same Status can be annotated on a wrapper and its child.
         // Sibling fields or a second different field are never one status.
         const statusField=named.length>=1&&named.length<=2&&named.every(statusName)&&
-          (named.length===1||named[0].contains?.(named[1])===true);
+          (named.length===1||named[0].contains?.(named[1])===true||named[1].contains?.(named[0])===true);
         const isStatus=t=>/^статус(?: компании)?$/iu.test(t);
         const statusTitle=t=>isStatus(t)||t===label||
           (/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label);
@@ -211,14 +217,18 @@ async function state(p){
         const explicitAny=/^(?:в любом статусе|любой статус)$/iu.test(label);
         const statusCloud=cloud&&!named.length&&!!w&&explicitAny&&captions.length===1&&
           clean(captions[0].innerText)===label;
-        const status=statusField||!named.length&&!!w&&titles.some(isStatus)||statusCloud;
+        const arrow=block.classList?.contains("controls-FilterView__block-withArrow")===true;
+        const nativeAny=explicitAny&&frequent&&enabled&&arrow&&!cloud&&!removable&&!named.length;
+        const labelled=!named.length&&!!w&&titles.some(t=>isStatus(t)||
+          (/^статус(?: компании)?\s*:/iu.test(t)&&clean(t.slice(t.indexOf(":")+1))===label));
+        const status=statusField||labelled||statusCloud||nativeAny;
         if(blocks.length===1)Object.assign(shape,{all_label:all,enabled,frequent,cloud,removable,explicit_any:explicitAny,
-          caption_count:captions.length,status_cloud:statusCloud,
+          caption_count:captions.length,status_cloud:statusCloud,arrow,native_any:nativeAny,labelled_status:labelled,
           active_label:/^(?:действующие|только действующие|действующие компании)$/iu.test(label),
           all_partners_label:/^все контрагенты$/iu.test(label),
           wrapper_count:wrappers.length,named_count:named.length,status_field:statusField,
           title_count:titles.length,same_title:titles.length===1&&titles[0]===label,
-          other_title:titles.some(t=>!statusTitle(t)),region_field:named.length===1&&/^region$/iu.test(named[0].getAttribute("name"))});
+          other_title:titles.some(t=>!statusTitle(t)),region_field:named.length===1&&fieldIs(named[0],/^region$/iu)});
         // Only the native frequent filter can repeat its own neutral
         // caption as a tooltip. Never suppress a cloud, field or cross.
         if(all&&enabled&&!named.length&&!cloud&&!removable&&
@@ -597,6 +607,24 @@ async function configureRegionPanel(p,initial,labels,status=""){
   const targetRegion=region!==null&&(region?labels.includes(region):labels.length===0);
   const known=category!==null&&targetRegion&&JSON.stringify(initial.chips.map(norm).sort())===JSON.stringify(expected);
   if(known&&category==="")return f;
+  // With a proven empty toolbar and panel, enter only the region.
+  // Some Saby layouts omit the global Reset until a filter exists.
+  if(region===""&&category===""&&!initial.chips.length&&labels.length){
+    try{await action("SELECT_REGION",()=>selectRegion(f,labels));return f;}
+    catch(error){await closePanel(f);throw error;}
+  }
+  if(!labels.length&&category===""&&region&&initial.chips.length===1&&sameRegionCaption(region,initial.chips[0])){
+    // Inverse of selecting a single region on an empty toolbar. Prefer
+    // the field's own cross to clearing every filter on the account.
+    try{
+      const remove=await regionRemovalControl(f.region);
+      if(remove){
+        await action("CLEAR_REGION",()=>remove.click({timeout:5000}));
+        need(await poll(async()=>await selectedLabel(f.region)==="",7000),"REGION_CLEAR_UNCONFIRMED");
+        return f;
+      }
+    }catch(error){await closePanel(f);throw error;}
+  }
   if(known&&category){
     const remove=await unique(vis(container.locator('[data-qa="SelectedCollection__item"] [data-qa="SelectedCollection__item__cross"]')));
     if(remove){
@@ -652,6 +680,14 @@ export async function captureCatalogBaseline(p,{emit=null}={}){
     filter_count:s.chips.length,neutral_count:s.neutral});
   need(category==="","BASELINE_CATEGORY_ACTIVE");
   need(region!==null,"BASELINE_REGION_AMBIGUOUS");
+  if(!region&&present?.length){
+    const a=s.shape||{};
+    const reason=a.active_label?"active_only":a.region_field?"region_not_mounted":
+      a.status_field||a.labelled_status?"unverified_status":a.named_count?"other_field":
+      a.cloud?"unknown_cloud":a.removable?"removable":a.other_title?"unrecognized_title":
+      a.all_label?"unverified_all":a.explicit_any?"unverified_any":"unknown";
+    emit?.({stage:"baseline_refusal",reason});
+  }
   need(present&&(region?present.length===1&&sameRegionCaption(region,present[0]):present.length===0),
     "BASELINE_FILTER_MISMATCH");
   // Keep the exact toolbar spelling. The panel may use the full suffix.

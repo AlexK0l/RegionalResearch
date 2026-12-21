@@ -17,7 +17,12 @@ import {sabyBulkTargetKpp} from "./sabyCompanyRegistryBulkEvidence.js";
 import {validSabyBulkOgrn} from "./sabyBulkCompanyWorkbook.js";
 import {sameRegisteredName} from "./sabyRegisteredName.js";
 const any=sabyHasWork;
-export function auditSabyRegistryOptimization(registry,original,cursor,{policy,now=Date.now()}={}){
+export function auditSabyRegistryOptimization(registry,original,cursor,options){
+  return projectSabyRegistryOptimization(registry,original,cursor,options).audit;
+}
+// The caller may retain the projection separately. It is not a resumable
+// checkpoint, and a projected visit is never counted as a real attempt.
+export function projectSabyRegistryOptimization(registry,original,cursor,{policy,now=Date.now()}={}){
   if(!validSabyPassCursor(cursor)||cursor.strategy!==SABY_FULL_CARD_STRATEGY||
     !Number.isInteger(cursor.phase_index)||cursor.phase_index<0||cursor.phase_index>2)
     throw Error("SABY_REGISTRY_AUDIT_REQUIRES_FULL_CARD_CURSOR");
@@ -77,13 +82,14 @@ export function auditSabyRegistryOptimization(registry,original,cursor,{policy,n
     }
   }
   const after=summarize();
-  return {phase,planned:planned.length,attempted:attempted.size,before,after,navigation,fields,
+  const audit={phase,planned:planned.length,attempted:attempted.size,before,after,navigation,fields,
     delta:{visits_avoided:before.visits-after.visits,searches_avoided:before.search_required-after.search_required,
       contacts_sections_avoided:before.contacts-after.contacts,financial_sections_avoided:before.financials-after.financials,
       fleet_sections_avoided:before.trucks-after.trucks},
     // No speculative future data, cross-research report imports or
     // timing multipliers: those depend on the actual next research.
     read_only:true,crm_writes:0,receipt_writes:0,new_saves:0,browser_visits:0};
+  return {result,audit};
 }
 
 

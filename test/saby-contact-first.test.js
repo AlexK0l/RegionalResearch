@@ -838,3 +838,33 @@ test("incomplete IP and an IP with a company INN stay unresolved without repeate
   assert.equal(legacy.stats.retrySkippedInputReview,0);
   assert.equal(legacy.passState.attempted.length,4);
 });
+
+test("resume a refused regional baseline once before the card lane, preserving the original pipeline after interruption",async t=>{
+  const fs=await import("node:fs"),os=await import("node:os"),path=await import("node:path");
+  const {settings}=await import("../scripts/saby-ryazan-cold.mjs");
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"rr-retry-")));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const config=settings({SABY_LOGIN:"fixture",SABY_STAGE12_EXPORT_STATE_DIR:dir+"/native"},dir,"12345678-1234-4234-8234-123456789abc");
+  config.SABY_CATALOG_AUTO_MIN_TARGETS="1";
+  fs.mkdirSync(config.SABY_CATALOG_AUTO_STATE_DIR);
+  const db=result(),saved=[],calls=[];
+  const opts={env:config,result:db,navigationRegion:"Рязанская область",
+    sessionRunner:async task=>task({page:{},context:{},settings:{}}),
+    persistCheckpoint:async(_phase,p)=>saved.push(structuredClone(p.saby_pass_state)),
+    acquireRegionalCatalog:async x=>{
+      calls.push(x.cycleId);
+      if(calls.length===2){
+        assert.equal(saved.at(-1).xlsx_catalog_acquisition.baseline_retry,true);
+        throw new MemoryPauseError();
+      }
+      return {status:"unavailable",code:"SABY_CATALOG_UI_BASELINE_FILTER_MISMATCH",operation:"BASELINE"};
+    },createExcelSession:async()=>{throw new MemoryPauseError();}};
+  await assert.rejects(runSabyContactFirst(opts),isMemoryPause);
+  const passState=saved.at(-1);
+  assert.equal(passState.xlsx_catalog_acquisition.finished,true);
+  await assert.rejects(runSabyContactFirst({...opts,passState}),isMemoryPause);
+  await assert.rejects(runSabyContactFirst({...opts,passState:saved.at(-1)}),isMemoryPause);
+  assert.deepEqual(calls,[passState.xlsx_pipeline_id,passState.xlsx_pipeline_id]);
+  assert.deepEqual(saved.at(-1).attempted,[]);
+  assert.deepEqual(saved.at(-1).planned_inns,passState.planned_inns);
+});
