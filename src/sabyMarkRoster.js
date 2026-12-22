@@ -61,9 +61,35 @@ export function verifyVisible(marked,known,extra){
   }
 }
 
+// Recover a missing search result once, before we even consider a click.
+// The reset touches the search input only. Never retry a checkbox, ignore
+// a missing mark on an identified owner, or suppress a changed total.
+export async function locateMark(ui,t,known,pending,phase,emit){
+  const expected=known.size,ctx={phase,position:t.position};
+  const read=()=>ui.find(t,known,pending,phase);
+  let reason;
+  try{
+    const r=await read();
+    if(r.count!==expected||r.position!==t.position||pending||
+      !["stale_grid","no_exact_inn","empty_result"].includes(r.reason))return r;
+    reason=r.reason;
+  }catch(e){
+    if(pending||!["SABY_MARK_SEARCH_UNSTABLE","SABY_MARK_SEARCH_INPUT"].includes(e.message))throw e;
+    reason=safeReason(e);
+  }
+  emit("RECOVERY",{...ctx,reason,step:"reset_search",count:expected});
+  const reset=await ui.clear(known);
+  need(reset.empty&&reset.count===expected,"COUNT_ON_RESET");
+  const retry=await read();
+  need(retry.count===expected,"COUNT_AFTER_RESET");
+  emit("RECOVERY",{...ctx,step:"read_again",reason:retry.reason||"exact",
+    matches:retry.matches,transport:retry.transport,count:retry.count});
+  return retry;
+}
+
 // The driver owns the only record of attempted clicks. Put a row in
 // pending before dispatch, including when a timeout might follow it.
-export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
+export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false,pilot=false}={}){
   const known=new Map(),entries=[],skipped={},transport={};
   let phase="start",current=0,scanned=0,verified=0,removed=0,started=false,pending,failed,cleanup=false;
   let peak=0,clearProof=false,warm=false,unconfirmed=0;
@@ -83,9 +109,12 @@ export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
   };
   const lookup=async(t,verify=false)=>{
     current=t.position;
-    const r=await ui.find(t,known,pending,phase);
+    const r=await locateMark(ui,t,known,pending,phase,emit);
     need(r.position===t.position&&r.count===known.size,"TOTAL_CHANGED");
-    if(verify)need(!r.reason&&r.checked===true&&r.key&&known.get(t.inn)===r.key,"LOST_MARK");
+    if(verify){
+      need(!r.reason&&r.key&&known.get(t.inn)===r.key,"VERIFY_UNCONFIRMED");
+      need(r.checked===true,"LOST_MARK");
+    }
     return r;
   };
   try{
@@ -126,9 +155,11 @@ export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
       if(!warm&&known.size===2){
         await lookup(entries[0],true);
         warm=true;emit("PAIR",{retained:2,first:entries[0].position,second:entries[1].position});
+        if(pilot)break;
       }
       progress(scanned,targets.length);
     }
+    if(pilot)need(warm,"PILOT_TOO_FEW");
     emit("PEAK",{planned:targets.length,scanned,peak,skipped,transport});
     abortIfNeeded();
     begin("verify");
@@ -148,18 +179,44 @@ export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
       begin("cleanup");
       const queue=[...(pending?[pending]:[]),...entries.slice().reverse()];
       let problems=0,consecutive=0;
+      // In v3 a direct A -> B query failed after removing A, even though
+      // both checked cells had already been visible in the unfiltered grid.
+      // Prefer those cells. Every undo still needs a fresh identity proof.
+      if(!pending&&clearProof&&verified===peak&&peak>1){
+        try{
+          const base=await ui.clear(known);
+          need(base.empty&&base.count===known.size,"CLEANUP_COUNT");
+          if(base.visible)queue.sort((a,b)=>Number(base.visible.has(b.inn))-Number(base.visible.has(a.inn)));
+          emit("UNDO_START",{count:base.count,visible:base.visible?.size||0});
+        }catch(e){remember(e,phase);}
+      }
       for(const [i,t] of queue.entries()){
         current=t.position;
         try{
-          const r=await ui.find(t,known,pending,phase);
+          const r=await locateMark(ui,t,known,pending,phase,emit);
           const isPending=pending?.inn===t.inn;
           const key=isPending?pending.key:known.get(t.inn);
-          need(r.position===current&&key&&r.key===key&&typeof r.checked==="boolean","CLEANUP_AMBIGUOUS");
+          need(!r.reason&&r.position===current&&key&&r.key===key&&typeof r.checked==="boolean","CLEANUP_AMBIGUOUS");
           need(r.count>=0&&r.count<=known.size+(pending?1:0),"CLEANUP_COUNT");
+          if(!pending&&r.count!==known.size)remember(Error("SABY_MARK_CLEANUP_DRIFT"),phase);
           if(r.checked){
             need(r.count>0,"CLEANUP_COUNT");
             let dispatched=false;
-            const after=await ui.change(t,r,false,known,()=>{need(!dispatched,"UNDO_REPLAY");dispatched=true;});
+            const undo=row=>ui.change(t,row,false,known,()=>{need(!dispatched,"UNDO_REPLAY");dispatched=true;});
+            let after;
+            try{after=await undo(r);}
+            catch(e){
+              // A suggestion over the neutral grid cannot be dismissed by
+              // pressing Escape in an empty input. Only a failed trial may
+              // switch to a scoped search, never an attempted click.
+              if(dispatched||!r.visibleUndo||pending||!["SABY_MARK_CELL_NOT_ACTIONABLE",
+                "SABY_MARK_SUGGESTIONS_PERSIST"].includes(e.message))throw e;
+              emit("RECOVERY",{position:current,phase,step:"covered_visible_row"});
+              const next=await ui.find(t,known,null,phase,{forceQuery:true});
+              need(!next.reason&&!next.visibleUndo&&next.position===current&&next.key===key&&
+                next.checked===true&&next.count===r.count,"CLEANUP_AMBIGUOUS");
+              after=await undo(next);
+            }
             need(dispatched&&after.position===current&&after.checked===false&&after.key===key&&
               after.count===r.count-1,"CLEANUP_UNCONFIRMED");
             removed++;
@@ -169,7 +226,7 @@ export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
           consecutive=0;
         }catch(e){
           problems++;remember(e,phase);
-          if(++consecutive>=3||/BUSY|HTTP_|BLOCKED|DOCUMENT_CHANGED|ROUTE|UNEXPECTED_MARK|FILTER_CHANGED|CLEANUP_COUNT/.test(safeReason(e)))break;
+          if(++consecutive>=3||/BUSY|HTTP_|BLOCKED|DOCUMENT_CHANGED|ROUTE|UNEXPECTED_MARK|FILTER_CHANGED|FOREIGN|COUNT|SOURCE_CHANGED/.test(safeReason(e)))break;
         }
         progress(i+1,queue.length);
       }
@@ -184,11 +241,21 @@ export async function auditMarks(targets,ui,{emit=()=>{},stop=()=>false}={}){
     }
   }
   const summary={planned:targets.length,scanned,peak,verified,removed,after_clear:clearProof,cleanup,
-    skipped,transport,all_retained:!failed&&cleanup&&peak===targets.length&&verified===peak&&removed===peak};
+    skipped,transport,all_retained:!pilot&&!failed&&cleanup&&peak===targets.length&&verified===peak&&removed===peak};
   emit("SUMMARY",summary);
   if(failed)throw failed;
   need(cleanup,"CLEANUP_FAILED");
   return summary;
+}
+
+// Use only roster rows. The rehearsal must first demonstrate independent
+// verification and removal of two real selections in this same document.
+export async function gatedAudit(targets,ui,{emit=()=>{},stop=()=>false}={}){
+  const pair=await auditMarks(targets,ui,{pilot:true,stop,emit:(k,v)=>emit("PILOT_"+k,v)});
+  need(pair.cleanup&&pair.after_clear&&pair.peak===2&&pair.verified===2&&pair.removed===2,"PILOT");
+  need(!stop(),"INTERRUPTED");
+  emit("PILOT_OK",{marked:2,verified:2,removed:2,cleanup:true});
+  return auditMarks(targets,ui,{emit,stop});
 }
 export function safeReason(e){
   return /^(?:SABY_MARK|COLD)_[A-Z0-9_]{1,90}$/.test(e?.message||"")?e.message:

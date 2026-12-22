@@ -8,7 +8,7 @@ import {sabyRegistryAccount} from "../src/sabyCompanyRegistry.js";
 import {catalogRestorePending} from "../src/sabyBulkCatalogRuntime.js";
 import {catalogAccountPending,listCatalogAcquisitions} from "../src/sabyBulkCatalogAcquisition.js";
 import {openCatalogDocument,catalogErrorCode} from "../src/sabyBulkCatalogUi.js";
-import {auditMarks,roster} from "../src/sabyMarkRoster.js";
+import {gatedAudit,roster} from "../src/sabyMarkRoster.js";
 import {createRosterUI} from "../src/sabyMarkRosterUI.js";
 import {coldRuntime,readProgress,assertCursor,inspectOrders} from "./saby-ryazan-cold.mjs";
 
@@ -81,7 +81,8 @@ async function main(){
     isolated:true,attempts:411,receipts:310,pending:true,new_orders:0});
   let stop=false,alert=false,last=Date.now(),current={phase:"login"};
   const note=(k,v)=>{
-    if(k==="PROGRESS"||k==="ROW"||k==="INTENT"||k==="PEAK"||k==="RETAINED")
+    if(k.startsWith("PILOT_"))current={phase:"pilot",position:v.position};
+    else if(k==="PROGRESS"||k==="ROW"||k==="INTENT"||k==="PEAK"||k==="RETAINED")
       current={phase:k==="PEAK"?"verify":k==="RETAINED"?"cleanup":v.phase||"collect",position:v.position,done:v.done};
     last=Date.now();send(k,v);
   };
@@ -98,7 +99,7 @@ async function main(){
       const ui=createRosterUI(page,plan,{check:async()=>{
         need(!alert,"UNEXPECTED_BROWSER_ACTION");await check();
       },emit:note});
-      return auditMarks(plan,ui,{emit:note,stop:()=>stop});
+      return gatedAudit(plan,ui,{emit:note,stop:()=>stop});
     },{env,acceptDownloads:false});
   }finally{
     clearInterval(timer);

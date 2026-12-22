@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {verifiedInnChecksum} from "../src/sabyMissingInnRecovery.js";
-import {roster,validatePlan,verifyVisible,candidate,identity,auditMarks} from "../src/sabyMarkRoster.js";
+import {roster,validatePlan,verifyVisible,candidate,identity,auditMarks,gatedAudit,locateMark} from "../src/sabyMarkRoster.js";
 import {createRosterUI} from "../src/sabyMarkRosterUI.js";
 import {readMarkCount,tapMarkOnce} from "../src/sabyMarkControls.js";
 import {CATALOG} from "../src/sabyBulkCatalogUi.js";
@@ -101,8 +101,102 @@ function mock(fault="",n=413){
     async clear(){cleared=true;if(fault==="reset")held.clear();return {empty:true,count:held.size};},
     async close(){assert.equal(held.size,0);closed=true;}
   };
-  return {events,held,writes,seen,verified,closed:()=>closed,
+  return {ui,events,held,writes,seen,verified,closed:()=>closed,
     run:()=>auditMarks(targets.slice(0,n),ui,{emit:(k,v)=>events.push([k,v]),stop:()=>fault==="cancel"&&held.size===4})};
+}
+test("first two selectable roster rows are proved and fully undone before collecting all 413",async()=>{
+  const x=mock(),gates=[];
+  const r=await gatedAudit(targets,x.ui,{emit:(k,v)=>{
+    if(k==="PILOT_OK")gates.push([v.removed,x.held.size,x.closed(),x.writes.length]);
+  }});
+  assert.deepEqual(gates,[[2,0,true,4]]);
+  assert.equal(x.writes.length,830);
+  assert.equal(r.all_retained,true);assert.equal(r.verified,413);
+  assert.equal(x.held.size,0);
+});
+test("pilot cleanup error prevents every subsequent selection",async()=>{
+  const x=mock(),change=x.ui.change;
+  x.ui.change=async(t,r,w,...rest)=>{
+    if(!w&&t.position===1)throw Error("SABY_MARK_CELL_NOT_ACTIONABLE");
+    return change(t,r,w,...rest);
+  };
+  await assert.rejects(gatedAudit(targets,x.ui),/CELL_NOT_ACTIONABLE/);
+  assert.deepEqual(x.seen,[1,2]);
+  assert.deepEqual(x.writes,[[1,true],[2,true],[2,false]]);
+});
+test("pilot cannot consume pre-existing marks left by a previous session",async()=>{
+  const x=mock("occupied");
+  await assert.rejects(gatedAudit(targets,x.ui),/EXISTING_SELECTION/);
+  assert.deepEqual(x.writes,[]);
+});
+test("a missing B result after A removal is re-read once via the empty query",async()=>{
+  const x=mock("",3),find=x.ui.find,clear=x.ui.clear;
+  let reset=false,misses=0;
+  x.ui.clear=async(...args)=>{
+    if(x.held.size===1&&misses)reset=true;
+    return {...await clear(...args),visible:new Set([ids[0],ids[2]])};
+  };
+  x.ui.find=async(t,m,p,phase)=>{
+    const r=await find(t,m,p,phase);
+    if(t.position===2&&phase==="cleanup"&&!reset){
+      assert.deepEqual([...x.held],[2]);
+      misses++;
+      return {...r,reason:"no_exact_inn",key:undefined,checked:undefined};
+    }
+    return r;
+  };
+  const r=await x.run();
+  assert.equal(misses,1);assert.equal(r.cleanup,true);
+  assert.deepEqual(x.writes.slice(-3),[[3,false],[1,false],[2,false]]);
+  assert.equal(x.events.filter(([k])=>k==="RECOVERY").length,2);
+});
+test("unstable search retry is bounded and cannot itself perform a click",async()=>{
+  let reads=0,clears=0;
+  const ui={find:async()=>{reads++;throw Error("SABY_MARK_SEARCH_UNSTABLE");},
+    clear:async()=>{clears++;return {empty:true,count:1};}};
+  await assert.rejects(locateMark(ui,t,new Map([[t.inn,"x"]]),null,"cleanup",()=>{}),/UNSTABLE/);
+  assert.deepEqual([reads,clears],[2,1]);
+});
+test("unknown mark, network block, route drift and a lost checkbox cannot trigger a new search",async()=>{
+  let resets=0;
+  const ui={clear:async()=>{resets++;}};
+  for(const reason of ["UNEXPECTED_MARK","HTTP_BLOCKED","ROUTE","DOCUMENT_CHANGED"]){
+    ui.find=async()=>{throw Error("SABY_MARK_"+reason);};
+    await assert.rejects(locateMark(ui,t,new Map(),null,"verify",()=>{}),new RegExp(reason));
+  }
+  ui.find=async()=>({position:t.position,count:1,key:"x",checked:false});
+  assert.equal((await locateMark(ui,t,new Map([[t.inn,"x"]]),null,"verify",()=>{})).checked,false);
+  assert.equal(resets,0);
+});
+test("a changed count during the neutral reset blocks the second read",async()=>{
+  let reads=0;
+  const ui={find:async()=>{reads++;return {position:t.position,count:1,reason:"empty_result"};},
+    clear:async()=>({empty:true,count:2})};
+  await assert.rejects(locateMark(ui,t,new Map([[t.inn,"x"]]),null,"cleanup",()=>{}),/COUNT_ON_RESET/);
+  assert.equal(reads,1);
+});
+for(const issued of [false,true]){
+  test("covered unfiltered cell may switch to a scoped query only before dispatch: dispatched="+issued,async()=>{
+    const x=mock("",2),{find,change}=x.ui;
+    let queries=0;
+    x.ui.find=async(t,m,p,phase,options)=>{
+      const r=await find(t,m,p,phase);
+      if(options?.forceQuery)queries++;
+      else if(phase==="cleanup"&&t.position===1)r.visibleUndo=true;
+      return r;
+    };
+    x.ui.change=async(t,r,w,...rest)=>{
+      if(r.visibleUndo){
+        if(issued)await change(t,r,w,...rest);
+        throw Error("SABY_MARK_CELL_NOT_ACTIONABLE");
+      }
+      return change(t,r,w,...rest);
+    };
+    if(issued)await assert.rejects(x.run(),/CELL_NOT_ACTIONABLE/);
+    else assert.equal((await x.run()).cleanup,true);
+    assert.equal(queries,issued?0:1);
+    assert.deepEqual(x.writes,[[1,true],[2,true],[2,false],[1,false]]);
+  });
 }
 test("all 413 checked with peak held, then exactly 413 individual removals",async()=>{
   const x=mock(),r=await x.run();
@@ -180,6 +274,7 @@ test("browser: suggestions covering A and B, delayed search, redraw, selection, 
     assert.equal(result.verified,2);
     assert.ok(log.some(([k,v])=>k==="SUGGEST"&&v.position===1&&v.outcome==="blur"));
     assert.ok(log.some(([k,v])=>k==="SUGGEST"&&v.position===2&&v.outcome==="escape"));
+    assert.deepEqual(log.filter(([k])=>k==="VISIBLE_UNDO").map(([,v])=>v.position),[2,1]);
     assert.deepEqual(out.filter(v=>v!=="other"),[]);
     assert.deepEqual(await page.evaluate(()=>window.actions),["open","A+","B+","B-","A-","close"]);
     assert.equal(await page.locator("input").inputValue(),"");
@@ -238,6 +333,9 @@ input.onkeydown=async e=>{
  }
  if(e.key!=="Enter")return;
  const query=input.value;
+ if(query&&marked.size===1&&actions.some(x=>x.endsWith("-"))){
+   actions.push("UNNECESSARY_CLEANUP_SEARCH");return;
+ }
  await fetch("/fixture",{method:"POST",body:query});
  setTimeout(()=>{q=query;popup.hidden=!q;draw()},query&&q===""?850:90);
 };

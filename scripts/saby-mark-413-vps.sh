@@ -34,7 +34,7 @@ echo "MARK413_TESTS_START $rev"
   fi
   awk '/^# (tests|pass|fail|skipped|cancelled|todo) / {n[$2]=$3}
     END {
-      if(n["tests"]+0!=45 || n["pass"]!=n["tests"] || n["skipped"]+n["fail"]+n["cancelled"]+n["todo"])exit 1
+      if(n["tests"]+0!=54 || n["pass"]!=n["tests"] || n["skipped"]+n["fail"]+n["cancelled"]+n["todo"])exit 1
       print "MARK413_TESTS_PASS",n["pass"]
     }' checks.tap
 )
