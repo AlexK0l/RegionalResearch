@@ -3,7 +3,7 @@ import {regionChips} from "./sabyCatalogScope.js";
 // No OKVED, taxonomy selection, header checkbox fallback or private RPC.
 import fs from "node:fs/promises";
 import {createReadStream} from "node:fs";
-import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes} from "./sabyRegionalLimits.js";
+import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes,checkSabyListExportSize} from "./sabyRegionalLimits.js";
 import {setTimeout as sleep} from "node:timers/promises";
 import {catalogFilterDigest,waitCatalogState,isCatalogRoute,catalogErrorCode,
   uniqueCatalogControl,inspectCatalogSurfaces} from "./sabyBulkCatalogUi.js";
@@ -137,6 +137,7 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
    regionChips(observed,observed.statusChip??"")?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
  need(Number.isSafeInteger(maxRows)&&maxRows>0&&maxRows<=SABY_REGION_LOCAL_MAX_ROWS,"LOCAL_LIMIT");
+ checkSabyListExportSize(observed.count,emit);
  let previous="";
  // The national count may outlive the region chip. Require an unmarked
  // grid in this document. Only the pre-mark phase may rebind a count.
@@ -154,6 +155,7 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
  });
  need(ready,"REGION_NOT_READY");
  if(ready.matchedCount!==observed.count){
+   checkSabyListExportSize(ready.matchedCount,emit);
    need(typeof confirmCount==="function"&&Number.isFinite(observed.documentStamp)&&
      ready.matchedCount<=maxRows,"UNCONFIRMED_COUNT_CHANGE");
    const next={...observed,count:ready.matchedCount};
@@ -165,6 +167,7 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
  const marked=await chooseAll(p,observed,emit),count=directSelectedCount(marked);
  emit?.({stage:"regional_selection",matched:observed.count,selected:count,local_limit:maxRows,partial:count!==observed.count});
  need(Number.isSafeInteger(count)&&count<=maxRows,"LOCAL_ROW_LIMIT");
+ checkSabyListExportSize(count,emit);
  const batch={region:observed.region,scope:"all",filterDigest:observed.filterDigest,count,
    regional:true,matchedCount:observed.count};
  const proof=async()=>sameSnapshot(p,observed,s=>directSelectedCount(s)===count);
@@ -220,7 +223,7 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
            if(await header.count()===1){processingSeen=true;emit?.({stage:"excel_processing"});}
          }
          return null;
-       },count>SABY_REGION_DEFAULT_ROWS?720000:360000);
+       },360000);
        await inspectCatalogSurfaces(p,file?"direct_download_observed":"direct_download_unconfirmed",emit);
        await checkRegionalTransfer(file,()=>extra);
        const filename=await file.path();

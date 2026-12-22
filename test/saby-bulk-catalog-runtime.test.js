@@ -49,6 +49,38 @@ test("regional target plan does not classify companies by activity",()=>{
  assert.deepEqual(p.groups,[]);
  assert.deepEqual(p.pendingInns,rows.map(r=>r["ИНН"]));
 });
+test("regional cycle checks the published list ceiling before selection, including count drift",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"rr-list-limit-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const events=[];
+  let count=231992,prepares=0;
+  const opts={region,cycleId,account,entries,root:fs.realpathSync(dir),registry:{},
+    policy:{maxRows:300000,minTargets:1,freshness:30},emit:e=>events.push(e),
+    beforeReserve:()=>assert.fail("no reservation"),
+    provider:{
+      observe:async()=>({region,count,scope:"all",category:null,observed:true,documentStamp:42,nationalCount:34686203}),
+      prepare:async({confirmCount})=>{
+        prepares++;
+        assert.equal(confirmCount(100001),false);
+        assert.equal(confirmCount(100000),true);
+        throw Error("test stopped before selection");
+      }
+    }};
+  await assert.rejects(runCatalogAcquisitionCycle(opts),/SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT/);
+  assert.equal(prepares,0);
+  assert.deepEqual(events,[{stage:"catalog_export_refused",code:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT",
+    requested:231992,provider_limit:100000}]);
+  count=100000;
+  await assert.rejects(runCatalogAcquisitionCycle(opts),/test stopped before selection/);
+  assert.equal(prepares,1);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+test("direct mark-all refuses a large region before touching the grid",async()=>{
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  const page={url:()=>"https://profile.saby.ru/page/company-list-prof",locator:()=>assert.fail("grid accessed")};
+  const observed={observed:true,scope:"all",chips:[region],category:null,count:231992};
+  await assert.rejects(prepareDirectRegionalBatch(page,{observed,maxRows:300000}),/SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT/);
+});
 test("one region-only export imports into SQLite; next regional cycle reuses it without a browser request",async t=>{
  const {opts,calls}=fixture(t);
  const result=await runCatalogAcquisitionCycle(opts);

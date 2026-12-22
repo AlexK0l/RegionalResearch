@@ -2,7 +2,7 @@
 // visits. All scheduling hints are separate from accepted evidence.
 import fs from "node:fs";
 import path from "node:path";
-import {SABY_REGION_DEFAULT_ROWS} from "./sabyRegionalLimits.js";
+import {SABY_REGION_DEFAULT_ROWS,SABY_LIST_EXPORT_MAX_ROWS,checkSabyListExportSize} from "./sabyRegionalLimits.js";
 import {acquireCatalogBatch,listCatalogAcquisitions,catalogAccountPending,SABY_REGION_LOCAL_MAX_ROWS,
   readCatalogRestore,reserveCatalogRestore,clearCatalogRestore} from "./sabyBulkCatalogAcquisition.js";
 import {observeRegionalCatalogFilter,captureCatalogBaseline,restoreCatalogBaseline,inspectCatalogSurfaces,
@@ -96,12 +96,15 @@ export async function runCatalogAcquisitionCycle({region,cycleId,account,root,re
     !Number.isSafeInteger(observed.count)||observed.count<0)throw Error("SABY_CATALOG_AUTO_OBSERVATION");
   if(observed.count===0)return finish("region_empty");
   abort();
+  // This workflow marks the entire region. Reject it before choosing any
+  // rows, even if a local importer could handle a much larger workbook.
+  checkSabyListExportSize(observed.count,emit);
   // Only the unmarked UI can propose a new, independently confirmed
   // count. Never change the scope or the admission count after prepare.
   let admitted=observed.count,open=true;
   const confirmCount=count=>{
     if(!open||!Number.isFinite(observed.documentStamp)||!Number.isSafeInteger(count)||count<=0||
-      count>policy.maxRows||observed.nationalCount&&count>=observed.nationalCount)return false;
+      count>SABY_LIST_EXPORT_MAX_ROWS||count>policy.maxRows||observed.nationalCount&&count>=observed.nationalCount)return false;
     open=false;admitted=count;
     return true;
   };
@@ -244,7 +247,8 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
     await diagnostic("catalog_cycle_not_admitted");
     if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;
     const code=catalogErrorCode(e,operation);
-    if(/^SABY_DIRECT_CATALOG_DOWNLOAD_/u.test(code))operation="DOWNLOAD";
+    if(code==="SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT")operation="EXPORT_LIMIT";
+    else if(/^SABY_DIRECT_CATALOG_DOWNLOAD_/u.test(code))operation="DOWNLOAD";
     else if(/^SABY_(?:BULK_STREAM|REGIONAL_BULK)_/u.test(code))operation="IMPORT";
     result={status:"unavailable",code,operation};
   }finally{

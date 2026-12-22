@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {createHash} from "node:crypto";
 import XLSX from "xlsx";
 import {SABY_BULK_COLUMNS} from "../src/sabyBulkCompanyWorkbook.js";
 import {acquireCatalogBatch,catalogBatchKey,planCatalogBatches} from "../src/sabyBulkCatalogAcquisition.js";
@@ -102,14 +103,54 @@ test("a larger ceiling cannot enable legacy, partial or over-budget orders",asyn
   assert.equal(calls.exports,0);
 });
 
-test("truncated regional shared-string XLSX rolls back SQLite, retains original and blocks a second order",async t=>{
+test("the 231992-company request cannot reach the adapter or reserve another export",async t=>{
+  const {opts,calls}=setup(t);
+  for(const count of [100001,231992,300000]){
+    const events=[];
+    await assert.rejects(acquireCatalogBatch({...opts,maxRows:300000,
+      batch:{...batch,count,matchedCount:count,regional:true},
+      adapter:{...opts.adapter,select:()=>assert.fail("selection attempted")},
+      beforeReserve:()=>assert.fail("intent attempted"),emit:e=>events.push(e)
+    }),/^Error: SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT$/);
+    assert.deepEqual(events,[{stage:"catalog_export_refused",code:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT",
+      requested:count,provider_limit:100000}]);
+  }
+  assert.equal(calls.exports,0);
+  assert.equal(fs.readdirSync(opts.ledgerRoot,{recursive:true}).some(x=>x.endsWith(".json")),false);
+});
+
+// Model an old request on disk without going through today's admission path.
+function historicalReservation({account,cycleId,ledgerRoot,batch,maxRows},bytes){
+  const sha=x=>createHash("sha256").update(x).digest("hex");
+  const key=catalogBatchKey(batch,{maxRows}),ledgerKey=sha(JSON.stringify([account,cycleId,key]));
+  const dir=path.join(ledgerRoot,ledgerKey);
+  fs.mkdirSync(dir);
+  const state={version:1,account,cycleId,key,...batch,phase:"pending"};
+  if(bytes){
+    fs.writeFileSync(path.join(dir,"original.xlsx"),bytes);
+    Object.assign(state,{phase:"downloaded",digest:sha(bytes),observedAt:"2026-12-21T12:00:00Z"});
+  }
+  fs.writeFileSync(path.join(dir,"state.json"),JSON.stringify(state));
+  fs.writeFileSync(path.join(ledgerRoot,"pending-"+account+".json"),JSON.stringify({version:1,account,ledgerKey}));
+}
+test("a legacy 231992 reservation stays pending and blocks a smaller replacement",async t=>{
+  const {opts,calls}=setup(t);
+  const old={...opts,maxRows:300000,batch:{...batch,regional:true,count:231992,matchedCount:231992}};
+  historicalReservation(old);
+  for(const request of [old,{...opts,cycleId:"d".repeat(36)},old]){
+    assert.deepEqual(await acquireCatalogBatch(request),{status:"pending_reconciliation",newExports:0});
+  }
+  assert.equal(calls.exports,0);
+});
+
+for(const count of [100000,231992])test(`truncated regional shared-string XLSX (${count}) rolls back SQLite, retains original and blocks a second order`,async t=>{
   const {sabyBulkPython}=await import("../src/sabyBulkWorkbookStream.js");
   const {openSabyCompanyRegistry}=await import("../src/sabyCompanyRegistry.js");
   const {listCatalogAcquisitions,catalogAccountPending}=await import("../src/sabyBulkCatalogAcquisition.js");
   const {opts,calls}=setup(t);
   const registry=openSabyCompanyRegistry({account:opts.account,filename:path.join(opts.ledgerRoot,"db.sqlite")});
   t.after(()=>registry.close());
-  const filename=path.join(opts.ledgerRoot,"download.xlsx"),count=231993;
+  const filename=path.join(opts.ledgerRoot,"download.xlsx");
   XLSX.writeFile(XLSX.read(fixture(),{type:"buffer"}),filename,{bookSST:true});
   const large={...opts,registry,maxRows:300000,python:sabyBulkPython(process.env),
     batch:{...batch,count,matchedCount:count,regional:true},
@@ -119,6 +160,7 @@ test("truncated regional shared-string XLSX rolls back SQLite, retains original 
         assert.ok(catalogAccountPending(opts.ledgerRoot,opts.account));
         return fs.createReadStream(filename);
       }}};
+  if(count>100000)historicalReservation(large,fs.readFileSync(filename));
   for(let i=0;i<2;i++){
     await assert.rejects(acquireCatalogBatch(large),/SABY_BULK_STREAM_ROW_COUNT/);
     assert.equal(registry.summary().sources,0);
@@ -130,7 +172,7 @@ test("truncated regional shared-string XLSX rolls back SQLite, retains original 
   }
   const changed=await acquireCatalogBatch({...large,cycleId:"d".repeat(36)});
   assert.equal(changed.status,"pending_reconciliation");
-  assert.equal(calls.exports,1);
+  assert.equal(calls.exports,count>100000?0:1);
 });
 
 test("the large regional reader rejects formulas and oversize counts",async t=>{

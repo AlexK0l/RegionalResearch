@@ -7,7 +7,7 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {parseSabyBulkCompanyWorkbook} from "./sabyBulkCompanyWorkbook.js";
 import {streamSabyBulkWorkbook,requireSabyBulkPython} from "./sabyBulkWorkbookStream.js";
-import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes} from "./sabyRegionalLimits.js";
+import {SABY_REGION_DEFAULT_ROWS,SABY_REGION_LOCAL_MAX_ROWS,regionalBytes,checkSabyListExportSize} from "./sabyRegionalLimits.js";
 
 const MIB=1024*1024, MAX_BYTES=64*MIB;
 export {SABY_REGION_LOCAL_MAX_ROWS};
@@ -178,14 +178,16 @@ export async function acquireCatalogBatch({batch,cycleId,account,ledgerRoot,regi
     // Account-wide guard: a changed batch count, filter, job or cycle ID
     // must not circumvent an earlier unresolved request.
     if(pendingOwner()!==null)return {status:"pending_reconciliation",newExports:0};
+    // Apply the provider ceiling only to new orders. An existing pending
+    // or downloaded ledger above this size still owns its reservation.
+    if(batch.count>SABY_REGION_DEFAULT_ROWS)need(batch.count===batch.matchedCount,"PARTIAL_LARGE_REGION");
+    checkSabyListExportSize(batch.count,emit);
     need(adapter&&typeof adapter.select==="function"&&typeof adapter.attest==="function"&&
       typeof adapter.exportSelected==="function","ADAPTER");
     need(!fs.existsSync(workbook)&&!fs.existsSync(file+".next"),"UNOWNED_ARTIFACT");
     const stat=fs.statfsSync(dir);
     // Include the temporary string table and SQLite transaction space.
-    const large=batch.count>SABY_REGION_DEFAULT_ROWS;
-    need(stat.bavail*stat.bsize>(large?3072:768)*MIB+regionalBytes(batch.count),"DISK_RESERVE");
-    if(large)need(batch.count===batch.matchedCount,"PARTIAL_LARGE_REGION");
+    need(stat.bavail*stat.bsize>768*MIB+regionalBytes(batch.count),"DISK_RESERVE");
     if(batch.regional)need(typeof registry.importRegionalBulkRows==="function","REGIONAL_WORKBOOK_RUNTIME");
     if(batch.count>10000){
       need(batch.regional===true&&python,"LARGE_WORKBOOK_RUNTIME");
