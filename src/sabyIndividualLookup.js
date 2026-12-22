@@ -14,7 +14,7 @@ import {sabyInn} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair,
  verifySabyPublicNameFallback,safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
-import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,returnedCatalogReady,pinDirectInput,liveDirectInput,
+import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,returnedCatalogReady,pinDirectInput,activateDirectInput,
  expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
 import {submitSabyCompanySearch} from "./sabySearch.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
@@ -282,11 +282,19 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    const submit=async(recover=false)=>{
      stage="submit";
      const fields={};
+     const activate=(field,expected,dispatchSeen,afterFill)=>activateDirectInput(field,{
+       stamp:baseline.documentStamp,expected,previousInn:priorInput,afterFill,dispatchSeen,emit});
      const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
        ...(returning?{
          pinInput:field=>pinDirectInput(field,baseline.documentStamp),
-         checkInput:(field,expected)=>field.evaluate(liveDirectInput,{
-           selector:DIRECT_CATALOG_INPUT,stamp:baseline.documentStamp,expected})
+         prepareInput:(field,expected,sent)=>activate(field,expected,sent,false),
+         checkInput:async(field,expected,sent)=>await activate(field,expected,sent,true)==="exact",
+         canRefill:async()=>{
+           const s=await readList();
+           return returnedCatalogReady(s)&&s.documentStamp===baseline.documentStamp&&
+             s.listEntry===baseline.listEntry&&s.gridStamp===baseline.gridStamp&&scopeKey(s)===scopeKey(baseline)&&
+             (s.inputExact||s.inputEmpty||s.inputRestored)&&transport.canRetryInput();
+         }
        }:{}),
        beforeFirstFill:async()=>{
          // A late send during reacquisition supersedes the recovery.
@@ -294,7 +302,7 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
          if(recover)return silent(await readList(),true);
          transport.arm();
        },dispatchSeen:()=>transport.hasExactInnEvidence()||blocked(),
-       onRetry:e=>emit({stage:"field_reacquire",operation:e.stage}),
+       onRetry:e=>emit({stage:"field_reacquire",operation:e.stage,reason:e.reason}),
        onTiming:(key,ms)=>{fields[key]=(fields[key]??0)+ms;},
        timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:recover?1:2});
      if(!r.ok){

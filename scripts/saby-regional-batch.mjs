@@ -157,7 +157,7 @@ export function requireStoppedRun({orders,ledger,snapshot,state,catalog,baseline
 async function main(){
   const option=process.argv[3];
   need(process.cwd()===app&&process.getuid()!==0&&process.argv.length===4&&
-    ["--one-region","--restore-and-list","--check-both","--locate-and-list"].includes(option),"INVOCATION");
+    ["--one-region","--restore-and-list","--check-both","--locate-and-list","--list-only"].includes(option),"INVOCATION");
   const cfg=cold.coldRuntime.readConfig(process.argv[2]),account=sabyRegistryAccount(cfg.SABY_LOGIN);
   const old=cold.settings(cfg,dir,root),env=cold.settings(cfg,out,root);
   env.SABY_PROFILE_DIR=fileURLToPath(new URL("../batch-profile",import.meta.url));
@@ -201,7 +201,7 @@ async function main(){
   // No export path in this mode, even if the previous state goes
   // missing. Only read an existing receipt and exercise lookup in a
   // different, download-disabled browser with filter edits disabled.
-  const lookupOnly=option==="--locate-and-list";
+  const listOnly=option==="--list-only",lookupOnly=listOnly||option==="--locate-and-list";
   let verifyPending;
   try{
     if(lookupOnly){
@@ -219,13 +219,16 @@ async function main(){
       send("PREVIOUS",{selected:pin.count,requested_utc:new Date(pin.to).toISOString(),
         wait_ms:pin.wait_ms,timeout_window_reached:pin.timeout_window_reached,
         processing_seen:pin.processing_seen,downloaded_seen:pin.downloaded_seen,provider_key_saved:false});
-      const folder=out+"/receipt-review";
-      privateDir(folder);
-      const observation=await inspectExistingRegion({env,account,pin,binding:bound,folder,
-        session:withSabyBrowser,check:verifyPending,announce:send,project:registry=>{
-          const {result,audit,coverage}=projectCatalog(registry,input,env);
-          return {result,coverage,delta:audit.delta,fields:audit.fields};
-        }});
+      let observation={status:"skipped"};
+      if(!listOnly){
+        const folder=out+"/receipt-review";
+        privateDir(folder);
+        observation=await inspectExistingRegion({env,account,pin,binding:bound,folder,
+          session:withSabyBrowser,check:verifyPending,announce:send,project:registry=>{
+            const {result,audit,coverage}=projectCatalog(registry,input,env);
+            return {result,coverage,delta:audit.delta,fields:audit.fields};
+          }});
+      }
       await verifyPending();
       summary={catalog:observation.status,pending_unchanged:true,new_catalog_orders:0,new_individual_orders:0,pass_started:false};
       need(!["running","access","limit","no_unique_download"].includes(observation.status),"LIST_DEFERRED");

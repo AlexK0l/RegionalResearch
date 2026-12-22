@@ -501,14 +501,23 @@ test("eight production searches on one page bind each new INN and KPP without an
   assert.throws(()=>sampleOwners(tickets.slice(0,7),plan),/SAMPLE/);
   assert.throws(()=>sampleOwners([...tickets,tickets[0]],plan),/ROSTER/);
   let url=list,typed="",target="",clicks=0,checks=0,shell=0;
+  let activated=false,restored=false,refocused=false;
   const visits=[],searches=[];
   const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
-    elementHandle:async()=>({...loc,dispose:async()=>{},evaluate:async(fn,o)=>{
+    elementHandle:async()=>({...loc,dispose:async()=>{},
+      click:async()=>{activated=true;},focus:async()=>{refocused=true;},
+      evaluate:async(fn,o)=>{
       assert.equal(fn.name,"liveDirectInput");
       assert.equal(o.stamp,88);
+      if(o.inspect)return {focused:clicks!==1||(typed===o.expected?refocused:activated),
+        value:typed===o.expected?"exact":"previous"};
       return !shell&&(!o.expected||typed===o.expected);
     }}),
-    fill:async value=>{typed=value;},press:async key=>{
+    fill:async value=>{
+      if(clicks===1&&!restored){restored=true;return;}
+      typed=value;
+    },press:async key=>{
+      if(clicks===1)assert(activated&&refocused);
       assert.equal(key,"Enter");target=typed;searches.push(target);
       // Six complete responses, one request still in flight, one
       // changed grid with no observable transport event.
@@ -530,6 +539,7 @@ test("eight production searches on one page bind each new INN and KPP without an
         return {documentStamp:88,busy:false,panelOpen:false,visibleRows:0,innCells:0,rows:[]};
       }
       if(fn.name==="inspectDirectSabyCatalogDOM")return {documentStamp:88,busy:false,panelOpen:false,
+        inputRestored:!!opts.previousInn&&opts.previousInn===typed,
         serviceError:false,inputExact:opts.inn===target,visibleRows:1,innCells:1,chips:0,capped:false,
         explicitEmpty:false,restrictions:[],gridStamp:target,rows:opts.inn===target?[{display:title,branch:false}]:[]};
       if(fn.name==="scanSabyPrivateRegistryOwner"){
@@ -548,6 +558,10 @@ test("eight production searches on one page bind each new INN and KPP without an
   assert.equal(page.listenerCount("request"),0);
   assert(!JSON.stringify(visits).includes("77000000"));
   assert.equal(result.requests_observed,7);
+  assert.equal(result.all_dispatches_observed,false);
+  assert.equal(visits[1][1].retry_step,"verify_input");
+  assert.equal(visits[1][1].retry_reason,"previous_restored");
+  assert.ok(visits[1][1].input_checks.some(e=>e.action==="refocus"&&e.focused&&e.value==="exact"));
   assert.equal(result.http_completed,6);
   assert.equal(visits.filter(([,v])=>v.hydrated).length,4);
   assert.equal(result.changed_grids,8);
@@ -583,6 +597,74 @@ test("return input is pinned across fill/Enter and a send during fill prevents a
     assert.equal(disposed,acquired);assert.equal(filled,acquired);
     assert.equal(pressed,["success","remount"].includes(mode)?1:0);
     o.stop();
+  }
+});
+
+test("return input: activation, lost focus, remount, restored value and uncertain Enter are separate outcomes",async t=>{
+  const {activateDirectInput,DIRECT_CATALOG_INPUT,pinDirectInput}=await import("../src/sabyDirectSearchCatalog.js");
+  const grid={isConnected:true,getBoundingClientRect:()=>({width:200,height:28})};
+  let active,field,popup;
+  const doc={get activeElement(){return active;},querySelectorAll:s=>
+    s===DIRECT_CATALOG_INPUT?[field]:s.includes("listBrowser__list")?[grid]:popup?[grid]:[]};
+  for(const [k,v] of Object.entries({document:doc,location:new URL(list),
+    getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1"})})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,k);
+    Object.defineProperty(globalThis,k,{configurable:true,value:v});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,k,old);else delete globalThis[k];});
+  }
+  for(const mode of ["blur","remount","reset","other","popup","late","changed","uncertain","no_focus","during_activation"]){
+    const actions=[],checks=[],retries=[];
+    let sent=false,fills=0;
+    const make=value=>({...grid,value,closest:()=>null,
+      async evaluate(fn,opts){return fn(this,opts);},async dispose(){},
+      async click(){
+        if(mode!=="no_focus"||!fills)active=this;
+        actions.push("click");if(mode==="during_activation")sent=true;
+      },
+      async focus(){actions.push("focus");if(mode!=="no_focus")active=this;},
+      async fill(value){
+        assert.equal(active,this);
+        assert.equal(sent,false);
+        actions.push("fill");this.value=value;
+        if(++fills===1){
+          if(mode==="remount"){this.isConnected=false;field=make(value);}
+          if(["reset","late","changed"].includes(mode))this.value=next;
+          if(mode==="other")this.value="foreign text";
+          if(mode==="popup")popup=true;
+        }
+        if(mode==="blur"||mode==="no_focus")active=grid;
+      },
+      async press(key){
+        assert.equal(key,"Enter");assert.equal(this.value,inn);
+        assert.equal(active,this);assert.equal(sent,false);
+        actions.push("enter");
+        if(mode==="uncertain")throw Error("sensitive content "+inn);
+      }
+    });
+    active=grid;field=make(next);popup=false;
+    const stamp=performance.timeOrigin;
+    const use=(f,expected,dispatchSeen,afterFill)=>activateDirectInput(f,{stamp,expected,
+      previousInn:next,afterFill,dispatchSeen,emit:e=>checks.push(e)});
+    const run=await submitSabyCompanySearch({},inn,{isListRoute:()=>true,
+      findSearch:async()=>({field:{elementHandle:async()=>field}}),
+      pinInput:f=>pinDirectInput(f,stamp),
+      prepareInput:(...args)=>use(...args,false),checkInput:async(...args)=>await use(...args,true)==="exact",
+      dispatchSeen:()=>sent,wait:async()=>{},onRetry:e=>retries.push(e),
+      canRefill:async()=>{if(mode==="late")sent=true;return mode!=="changed";}
+    });
+    assert(!JSON.stringify({checks,retries,run}).includes(inn));
+    assert(!JSON.stringify({checks,retries,run}).includes(next));
+    assert(!JSON.stringify({checks,retries,run}).includes("foreign text"));
+    assert.equal(actions.filter(x=>x==="enter").length,+["blur","reset","remount","uncertain"].includes(mode),mode);
+    assert.equal(fills,mode==="during_activation"?0:mode==="reset"?2:1,mode);
+    assert.equal(run.ok,["blur","remount","reset","late","during_activation"].includes(mode),mode);
+    if(mode==="blur")assert.deepEqual(actions,["click","fill","focus","enter"]);
+    if(mode==="remount")assert.deepEqual(actions,["click","fill","click","enter"]);
+    if(mode==="reset")assert.equal(retries[0].reason,"previous_restored");
+    if(mode==="no_focus")assert.deepEqual([retries[0].stage,run.stage,run.reason],["verify_input","activate","focus_lost"]);
+    if(mode==="changed")assert.equal(run.reason,"retry_scope_changed");
+    if(mode==="uncertain")assert.deepEqual([run.stage,run.reason],["press","press_uncertain"]);
+    if(mode==="other")assert.equal(run.reason,"other_value");
   }
 });
 
@@ -667,7 +749,7 @@ test("returning Companies input cleared after Enter retries only the unchanged, 
     let url=detail,cleared=false,presses=0,exact=false,issued=false;
     const steps=[];
     const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
-      elementHandle:async()=>({dispose:async()=>{},evaluate:async()=>true,
+      elementHandle:async()=>({dispose:async()=>{},evaluate:async(fn,o)=>o.inspect?{focused:true,value:"exact"}:true,
         fill:async value=>{assert.equal(value,next);},press:async()=>{
           ++presses;cleared=true;
           if(mode==="sent"||mode==="service"||presses===2){

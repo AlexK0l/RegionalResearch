@@ -153,7 +153,7 @@ test("multiple exact-INN list results open the first card and still require own 
  assert.deepEqual(await p.evaluate(()=>trace),["search","card"]);
 });
 
-test("two verified owners on a parked result grid use one Companies click and two fresh searches",
+for(const interrupted of [false,true])test("two verified owners on a parked result grid use one Companies click and two fresh searches"+(interrupted?" after a restored query and lost focus":""),
  {skip:!enabled,timeout:35000},async t=>{
   const p=await fixture(t,"active");
   const events=[],options={emit:e=>events.push(e),readOnlyScope:true};
@@ -161,7 +161,7 @@ test("two verified owners on a parked result grid use one Companies click and tw
   assert.equal(first.identity.inn,inn);
   let documents=0;
   p.on("request",r=>{if(r.isNavigationRequest())documents++;});
-  await p.evaluate(({foreign})=>{
+  await p.evaluate(({foreign,interrupted})=>{
     const a=document.createElement("a");
     a.dataset.qa="Компании";a.dataset.name="company-list-prof";a.href="/page/company-list-prof";
     a.className="NavigationPanels-Accordion__item NavigationPanels-Accordion__item_level-1 NavigationPanels-Accordion__prevent-default";
@@ -172,20 +172,36 @@ test("two verified owners on a parked result grid use one Companies click and tw
       history.replaceState({},"","/page/company-list-prof");
       setTimeout(()=>{document.querySelector("#card").hidden=true;document.querySelector("#catalog").hidden=false;},450);
     };
-    document.querySelector("#query").onkeydown=e=>{
+    const query=document.querySelector("#query");
+    if(interrupted){
+      const previous=query.value;
+      let restored=false,activated=false;
+      query.addEventListener("click",()=>{activated=true;});
+      query.addEventListener("input",()=>{
+        if(!activated)window.trace.push("not_activated");
+        if(!restored){restored=true;query.value=previous;}
+        query.blur();
+      });
+    }
+    query.onkeydown=e=>{
       if(e.key!=="Enter"||e.target.value!==foreign)return;
       window.trace.push("search");
       document.querySelector("#result mark").textContent=foreign;
       document.querySelector("#other").hidden=true;
       document.querySelector("#card .contractor-Dialog_INNKPP-pointer").textContent=foreign;
     };
-  },{foreign});
+  },{foreign,interrupted});
   const second=await openSabyIndividualCard(p,{"ИНН":foreign,"Организация":name},settings,options);
   assert.equal(second.identity.inn,foreign);
   assert.equal(documents,0);
   assert.deepEqual(await p.evaluate(()=>trace),["search","card","companies","search","card"]);
   const ready=events.filter(e=>e.stage==="catalog_ready").at(-1);
   assert.ok(ready.companies_link&&ready.document_reused&&!ready.forced_reload);
+  if(interrupted){
+    const retry=events.filter(e=>e.stage==="field_reacquire");
+    assert.deepEqual(retry.map(e=>[e.operation,e.reason]),[["verify_input","previous_restored"]]);
+    assert.ok(events.some(e=>e.stage==="input_check"&&e.action==="refocus"&&e.focused&&e.value==="exact"));
+  }
 });
 
 test("the read-only list probe never widens the account scope or opens an active-only empty result",

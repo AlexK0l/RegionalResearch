@@ -50,10 +50,18 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
           case "catalog_entry_return":stats.entry=e.status;break;
           case "catalog_reload":stats.forced++;stats.cold_reason=e.reason;break;
           case "return_grid":stats.hydrated=e.ready;stats.ms+=e.elapsed_ms;break;
-          case "field_reacquire":stats.reacquired++;break;
+          case "input_check":
+            (stats.input_checks??=[]).push({phase:e.phase,action:e.action,value:e.value,focused:e.focused,reason:e.reason});
+            break;
+          case "field_reacquire":stats.reacquired++;stats.retry_step=e.operation;stats.retry_reason=e.reason;break;
           case "query_dispatched":stats.sent=true;stats.dispatch_ms??=e.first_dispatch_ms;break;
-          case "submit_failed":stats.action_failed=e.operation;wire(e);break;
-          case "inn_submitted":stats.attempts=(stats.attempts||0)+e.attempts;wire(e);break;
+          case "submit_failed":
+          case "inn_submitted":
+            if(e.stage==="submit_failed"){stats.action_failed=e.operation;stats.failure=e.reason;}
+            else stats.attempts=(stats.attempts||0)+e.attempts;
+            for(const k of ["field_find_ms","field_activate_ms","field_fill_ms","field_press_ms","field_retry_wait_ms"])
+              if(Number.isFinite(e[k]))stats[k]=(stats[k]||0)+e[k];
+            wire(e);break;
           case "silent_query_recovery":stats.recovery=e.mode;break;
           case "query_result":
             wire(e);
@@ -84,8 +92,13 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
         need(identity?.verified===true&&identity.inn===source["ИНН"]&&identity.kpp===source["КПП"],"OWNER_CHANGED");
         stats.verified=true;
       }catch(e){
-        if(!(e instanceof SabyIndividualReview)||e.scope!=="company")throw e;
+        if(!(e instanceof SabyIndividualReview))throw e;
         stats.review=e.code;
+        if(e.scope!=="company"){
+          if(e.code==="search_input_failed")throw Error("SABY_LIST_SEARCH_INPUT_FAILED");
+          if(e.code==="search_service_unavailable")throw Error("SABY_LIST_SEARCH_SERVICE_UNAVAILABLE");
+          throw e;
+        }
       }finally{
         stats.visit_ms=Math.round(performance.now()-start);
         stats.documents=requests-before;
@@ -101,6 +114,7 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
     returns:follow.length,verified_reuse:warm.length,document_requests:sum("documents"),forced_reloads:sum("forced"),
     catalog_mean_ms:follow.every(x=>Number.isFinite(x.ms))?Math.round(sum("ms")/follow.length):null,
     requests_observed:samples.filter(x=>x.sent).length,
+    all_dispatches_observed:samples.every(x=>x.sent),
     http_completed:samples.filter(x=>x.response).length,
     unverified_sent:samples.filter(x=>!x.verified&&x.sent).length,
     unverified_unsent_unknown:samples.filter(x=>!x.verified&&!x.sent).length,

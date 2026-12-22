@@ -126,22 +126,54 @@ export function returnedCatalogReady(s){
 }
 // All checks run against the same physical input, not a locator that
 // could resolve to the next control between fill and Enter.
-export function liveDirectInput(el,{selector,stamp,expected}){
+export function liveDirectInput(el,{selector,stamp,expected,previousInn,inspect=false}){
  const show=e=>{
    const r=e.getBoundingClientRect(),css=getComputedStyle(e);
    return e.isConnected&&r.width>0&&r.height>0&&css.display!=="none"&&
      css.visibility==="visible"&&css.opacity!=="0";
  };
  const only=s=>[...document.querySelectorAll(s)].filter(show);
- if(!el.isConnected||performance.timeOrigin!==stamp||location.origin!=="https://profile.saby.ru"||
-    location.pathname!=="/page/company-list-prof"||el.disabled||el.readOnly||
-    el.closest('[inert],[aria-disabled="true"]'))return false;
+ const refused=reason=>inspect?{reason}:false;
+ if(!el.isConnected)return refused("detached");
+ if(performance.timeOrigin!==stamp||location.origin!=="https://profile.saby.ru"||
+    location.pathname!=="/page/company-list-prof"||location.username||location.password)return refused("document_changed");
+ if(el.disabled||el.readOnly||el.closest('[inert],[aria-disabled="true"]'))return refused("not_editable");
  const fields=only(selector);
- return fields.length===1&&fields[0]===el&&only('[data-qa="contractorMain-listBrowser__list"]').length===1&&
-   !only('[data-qa="contractorCard-dialog-Stack"],[data-qa="longOperations_history__popup"],'+
+ if(fields.length!==1||fields[0]!==el)return refused("field_changed");
+ if(only('[data-qa="contractorMain-listBrowser__list"]').length!==1)return refused("grid_changed");
+ if(only('[data-qa="contractorCard-dialog-Stack"],[data-qa="longOperations_history__popup"],'+
      '[data-name="controls-FilterPanelPopup"],[templateforlog="ContractorCard/Cards/ToolBar/SaveToFile"],'+
-     'input[type="password"],input[autocomplete="one-time-code"]').length&&
-   (expected===undefined||document.activeElement===el&&el.value===expected);
+     'input[type="password"],input[autocomplete="one-time-code"]').length)return refused("popup");
+ const focused=document.activeElement===el;
+ if(!inspect)return expected===undefined||focused&&el.value===expected;
+ return {focused,value:el.value===expected?"exact":el.value===""?"empty":
+   previousInn&&el.value===previousInn?"previous":"other"};
+}
+// A returning Wasaby list may move focus back to its grid or restore
+// the previous value. Only re-focus the same, live search input. Never
+// type through the page keyboard or infer dispatch from these samples.
+export async function activateDirectInput(field,{stamp,expected,previousInn,afterFill,dispatchSeen,emit=()=>{}}){
+ const read=()=>field.evaluate(liveDirectInput,{selector:DIRECT_CATALOG_INPUT,stamp,expected,previousInn,inspect:true});
+ const phase=afterFill?"after_fill":"before_fill";
+ const inspect=async action=>{
+   const state=await read().catch(()=>({reason:"detached"}));
+   emit({stage:"input_check",phase,action,focused:state.focused,value:state.value,reason:state.reason});
+   if(state.reason)throw Error("SABY_INPUT_"+state.reason);
+   if(state.value==="other")throw Error("SABY_INPUT_other_value");
+   if(afterFill&&state.value!=="exact")
+     throw Error(state.value==="previous"?"SABY_INPUT_previous_restored":"SABY_INPUT_value_cleared");
+   return state;
+ };
+ let state=await inspect("read");
+ if(!state.focused&&!dispatchSeen()){
+   // A real click activates the mounted search control before editing.
+   // After fill, restore focus without a click that could clear the text.
+   if(afterFill)await field.focus();
+   else await field.click({timeout:1500});
+   state=await inspect(afterFill?"refocus":"activate");
+ }
+ if(!state.focused)throw Error("SABY_INPUT_focus_lost");
+ return state.value;
 }
 export async function pinDirectInput(field,stamp){
  const handle=await field.elementHandle({timeout:1500});

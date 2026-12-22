@@ -195,7 +195,7 @@ export async function submitSabyCompanySearch(page, inn, {
   maxAttempts=2,registeredNameQuery=false,
   wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
   onRetry=()=>{},beforeFirstFill=()=>{},dispatchSeen=()=>false,
-  pinInput=null,checkInput=null
+  pinInput=null,prepareInput=null,checkInput=null,canRefill=null
 }={}) {
   const identifier=registeredNameQuery?safeSabyRegisteredNameQuery(inn):String(inn||"");
   if((registeredNameQuery?!identifier:!/^(?:\d{10}|\d{12})$/.test(identifier)) ||
@@ -227,6 +227,7 @@ export async function submitSabyCompanySearch(page, inn, {
         diagnostic:found?.diagnostic,stage:"find",attempts:attempt};
     let handle=null;
     try{
+      stage="pin";
       let field=found.field;
       if(pinInput){
         handle=await pinInput(field);
@@ -247,30 +248,58 @@ export async function submitSabyCompanySearch(page, inn, {
       }
       if(!isListRoute())return {ok:false,reason:"route_changed",stage,attempts:attempt-1};
       if(dispatchSeen())return dispatched(attempt-1);
-      stage="fill";
-      await measure("field_fill_ms",()=>field.fill(identifier,{timeout:actionTimeoutMs}));
+      if(attempt>1&&canRefill){
+        stage="recheck";
+        const safe=await canRefill();
+        if(dispatchSeen())return dispatched(attempt-1);
+        if(!safe||!isListRoute())return {ok:false,reason:"retry_scope_changed",stage,attempts:attempt-1};
+      }
+      let retained=false;
+      if(prepareInput){
+        stage="activate";
+        const current=await measure("field_activate_ms",()=>prepareInput(field,identifier,dispatchSeen));
+        if(dispatchSeen())return dispatched(attempt);
+        if(!isListRoute())return {ok:false,reason:"route_changed",stage,attempts:attempt};
+        // A re-mounted control can retain the complete value. Don't
+        // generate a second input event when only focus was lost.
+        retained=attempt>1&&current==="exact";
+      }
+      if(!retained){
+        stage="fill";
+        await measure("field_fill_ms",()=>field.fill(identifier,{timeout:actionTimeoutMs}));
+      }
       if(!isListRoute())
         return {ok:false,reason:"route_changed",stage,attempts:attempt};
-      stage="press";
       if(checkInput){
         // A live search can already be on the wire after fill. Never
         // press Enter into a replacement input (or after that send).
         if(dispatchSeen())return dispatched(attempt);
-        if(!await checkInput(field,identifier)||!isListRoute())throw Error("SABY_SEARCH_FIELD_CHANGED");
+        stage="verify_input";
+        if(!await checkInput(field,identifier,dispatchSeen)||!isListRoute())throw Error("SABY_SEARCH_FIELD_CHANGED");
         if(dispatchSeen())return dispatched(attempt);
       }
       if(found.atomic&&!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
+      stage="press";
       await measure("field_press_ms",()=>field.press("Enter",{timeout:actionTimeoutMs}));
       return {ok:true,method:found.method,attempts:attempt};
-    }catch{
+    }catch(error){
       // Do not log Playwright exceptions, dynamic selectors, DOM or values.
       if(!isListRoute())
         return {ok:false,reason:"route_changed",stage,attempts:attempt};
       if(armed&&dispatchSeen())return dispatched(attempt);
-      if(attempt===limit)
-        return {ok:false,reason:"search_action_timeout",
-          stage,attempts:attempt};
-      onRetry({stage,attempt});
+      const code=String(error?.message||"");
+      const reason=/^SABY_INPUT_(detached|document_changed|not_editable|field_changed|grid_changed|popup|other_value|previous_restored|value_cleared|focus_lost)$/.test(code)?
+        code.slice(11):code==="SABY_SEARCH_FIELD_CHANGED"?"field_changed":
+        error?.name==="TimeoutError"?"action_timeout":"search_action_timeout";
+      if(prepareInput&&stage==="press"){
+        // The key may have reached Saby. Observe once without retyping.
+        await measure("field_retry_wait_ms",()=>wait(600));
+        if(isListRoute()&&dispatchSeen())return dispatched(attempt);
+        return {ok:false,reason:"press_uncertain",stage,attempts:attempt};
+      }
+      if(attempt===limit||["document_changed","not_editable","popup","other_value"].includes(reason))
+        return {ok:false,reason,stage,attempts:attempt};
+      onRetry({stage,attempt,reason});
       await measure("field_retry_wait_ms",()=>wait(600));
     }finally{if(handle)await handle.dispose().catch(()=>{});}
   }
