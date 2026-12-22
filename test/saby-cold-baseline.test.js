@@ -477,25 +477,64 @@ test("a stale preselection count is rechecked in the same scope before the first
   assert.deepEqual(log,["mark","counter","all"]);
 });
 
-test("Ryazan 231993: the live all-status selection fits only the isolated large budget",async()=>{
+test("Ryazan 231993 and 231992 are refused before marking even with the large local reader",async()=>{
   const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
   const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
-  const {page,log,region}=regionalList({count:231993});
-  for(const maxRows of [100000,300000]){
+  for(const count of [231993,231992]){
+    const {page,log,region}=regionalList({count});
     const baseline=await captureCatalogBaseline(page);
     const observed=await observeRegionalCatalogFilter(page,{region,baseline});
-    const events=[];
-    const prepared=prepareDirectRegionalBatch(page,{observed,maxRows,emit:e=>events.push(e)});
-    if(maxRows===100000)await assert.rejects(prepared,/LOCAL_ROW_LIMIT/);
-    else{
-      const {adapter,batch}=await prepared;
-      assert.equal((await adapter.attest(batch)).selectedCount,231993);
-      assert.equal(batch.matchedCount,231993);
+    assert.equal(observed.count,count);
+    log.length=0;
+    for(const maxRows of [100000,300000]){
+      const events=[];
+      await assert.rejects(prepareDirectRegionalBatch(page,{observed,maxRows,emit:e=>events.push(e)}),
+        {message:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT"});
+      assert.deepEqual(events,[{stage:"catalog_export_refused",code:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT",
+        requested:count,provider_limit:100000}]);
+      assert.deepEqual(log,[]);
     }
-    assert.deepEqual(events.find(e=>e.stage==="regional_selection"),{
-      stage:"regional_selection",matched:231993,selected:231993,local_limit:maxRows,partial:false});
     assert.equal(await restoreCatalogBaseline(page,baseline,{expectedRegion:region}),true);
+    assert.deepEqual(log,["filter","remove","find","filter","close"]);
     assert.deepEqual(await captureCatalogBaseline(page),baseline);
   }
-  assert.equal(log.includes("export"),false);
+});
+
+test("100000 can be attested on a simulated list without exporting and a lower local cap still applies",async()=>{
+  const {observeRegionalCatalogFilter,restoreCatalogBaseline}=await import("../src/sabyBulkCatalogUi.js");
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  for(const maxRows of [100000,99999]){
+    const {page,log,region}=regionalList({count:100000});
+    const baseline=await captureCatalogBaseline(page);
+    const observed=await observeRegionalCatalogFilter(page,{region,baseline});
+    log.length=0;
+    const prepared=prepareDirectRegionalBatch(page,{observed,maxRows});
+    if(maxRows===100000){
+      const {adapter,batch}=await prepared;
+      assert.equal((await adapter.attest(batch)).selectedCount,100000);
+      assert.equal(batch.matchedCount,100000);
+      assert.deepEqual(log,["mark","counter","all"]);
+    }else{
+      await assert.rejects(prepared,{message:"SABY_DIRECT_CATALOG_LOCAL_ROW_LIMIT"});
+    }
+    assert.equal(await restoreCatalogBaseline(page,baseline,{expectedRegion:region}),true);
+    assert.equal(log.includes("export"),false);
+  }
+});
+
+test("a region growing from 100000 to 100001 cannot be re-admitted during selection",async()=>{
+  const {observeRegionalCatalogFilter}=await import("../src/sabyBulkCatalogUi.js");
+  const {prepareDirectRegionalBatch}=await import("../src/sabyRegionalCatalogUi.js");
+  const {page,log,region}=regionalList({count:100001});
+  const baseline=await captureCatalogBaseline(page);
+  const actual=await observeRegionalCatalogFilter(page,{region,baseline});
+  assert.equal(actual.count,100001);
+  log.length=0;
+  const events=[];
+  await assert.rejects(prepareDirectRegionalBatch(page,{observed:{...actual,count:100000},maxRows:300000,
+    emit:e=>events.push(e),confirmCount:()=>assert.fail("oversized count reached confirmation")}),
+    {message:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT"});
+  assert.deepEqual(events.at(-1),{stage:"catalog_export_refused",code:"SABY_DIRECT_CATALOG_PROVIDER_ROW_LIMIT",
+    requested:100001,provider_limit:100000});
+  assert.deepEqual(log,[]);
 });
