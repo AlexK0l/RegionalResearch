@@ -119,6 +119,20 @@ async function excelAction(p){
  if(standard)return standard;
  return null;
 }
+// Keep timeout, multiple browser downloads and a failed transfer
+// distinguishable. Never print a URL, a filename or the raw error.
+export async function checkRegionalTransfer(file,extra){
+ need(file,"DOWNLOAD_TIMEOUT");
+ need(extra()===0,"DOWNLOAD_MULTIPLE");
+ let error;
+ try{error=await file.failure();}catch{need(false,"DOWNLOAD_STATE_UNKNOWN");}
+ need(extra()===0,"DOWNLOAD_MULTIPLE");
+ if(error!==null){
+   if(/cancel(?:led|ed)/iu.test(String(error)))need(false,"DOWNLOAD_CANCELLED");
+   if(/disk full|no space|insufficient space/iu.test(String(error)))need(false,"DOWNLOAD_DISK");
+   need(false,"DOWNLOAD_TRANSFER_FAILED");
+ }
+}
 export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION_DEFAULT_ROWS,emit=null,confirmCount=null}={}){
  need(isCatalogRoute(p)&&observed?.observed===true&&observed.scope==="all"&&observed.category===null&&
    regionChips(observed,observed.statusChip??"")?.length===1&&Number.isSafeInteger(observed.count)&&observed.count>0,"REGION_FILTER");
@@ -168,7 +182,11 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
      need(b===batch&&await proof(),"SELECTION_CHANGED");
      const button=await exportButton();need(button,"EXPORT_CONTROL");
      let downloaded=null,extra=0;
-     const listener=d=>{if(downloaded)extra++;else downloaded=d;};
+     const started=Date.now();
+     const listener=d=>{
+       if(downloaded)extra++;else downloaded=d;
+       emit?.({stage:"excel_browser_event",downloads:1+extra,elapsed_ms:Date.now()-started});
+     };
      p.on("download",listener);
      try{
        // A durable account reservation has already been written by the
@@ -189,9 +207,13 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
        // LongOperations notification, then downloads automatically.
        // There is no separate download button in the observed path.
        // A disappearing notification alone does not certify success.
-       let processingSeen=false;
+       let processingSeen=false,nextLog=Date.now()+30000;
        const file=await until(async()=>{
          if(downloaded)return downloaded;
+         if(Date.now()>=nextLog){
+           emit?.({stage:"excel_wait",processing_seen:processingSeen,elapsed_ms:Date.now()-started});
+           nextLog=Date.now()+30000;
+         }
          if(!processingSeen){
            // Use exact text rather than constructing CSS with embedded quotes.
            const header=vis(p.locator(".LongOperations-Notifier__header__title").filter({hasText:/^Выгрузка в Excel - "Компании"$/u}));
@@ -200,11 +222,12 @@ export async function prepareDirectRegionalBatch(p,{observed,maxRows=SABY_REGION
          return null;
        },count>SABY_REGION_DEFAULT_ROWS?720000:360000);
        await inspectCatalogSurfaces(p,file?"direct_download_observed":"direct_download_unconfirmed",emit);
-       need(file&&extra===0&&await file.failure()===null,"DOWNLOAD");
+       await checkRegionalTransfer(file,()=>extra);
        const filename=await file.path();
        need(typeof filename==="string"&&/\.xlsx?$/i.test(file.suggestedFilename()),"DOWNLOAD_FORMAT");
        const stat=await fs.lstat(filename);
-       need(stat.isFile()&&stat.size>0&&stat.size<=regionalBytes(count)&&extra===0,"DOWNLOAD_SIZE");
+       need(extra===0,"DOWNLOAD_MULTIPLE");
+       need(stat.isFile()&&stat.size>0&&stat.size<=regionalBytes(count),"DOWNLOAD_SIZE");
        emit?.({stage:"excel_downloaded",bytes:stat.size});
        return count>10000?createReadStream(filename):fs.readFile(filename);
      }finally{p.off("download",listener);}

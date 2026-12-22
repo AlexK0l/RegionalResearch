@@ -243,7 +243,10 @@ export async function acquireSabyRegionalCatalog({context,page,env,region,cycleI
   }catch(e){
     await diagnostic("catalog_cycle_not_admitted");
     if(signal?.aborted||isMemoryPause(e)||e?.message==="SABY_CATALOG_RESTORE_REQUIRED")throw e;
-    result={status:"unavailable",code:catalogErrorCode(e,operation),operation};
+    const code=catalogErrorCode(e,operation);
+    if(/^SABY_DIRECT_CATALOG_DOWNLOAD_/u.test(code))operation="DOWNLOAD";
+    else if(/^SABY_(?:BULK_STREAM|REGIONAL_BULK)_/u.test(code))operation="IMPORT";
+    result={status:"unavailable",code,operation};
   }finally{
     try{
       if(p&&baseline&&modified){

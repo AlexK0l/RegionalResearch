@@ -15,6 +15,7 @@ import {projectSabyRegistryOptimization} from "../src/sabyCompanyRegistryOptimiz
 import {sabyWholeRegionBaseline} from "../src/sabyWholeRegionOwner.js";
 import {sabyEligibleRows,sabyInn} from "../src/sabyEnrichment.js";
 import {withSabyBrowser} from "../src/sabyBrowser.js";
+import {readPreviousBatch,pinRegionalOrder,inspectExistingRegion} from "./saby-regional-receipt.mjs";
 import {sampleOwners,testCompaniesList} from "./saby-warm-companies.mjs";
 import * as cold from "./saby-ryazan-cold.mjs";
 import {runAudit} from "./saby-cold-live-audit.mjs";
@@ -36,7 +37,7 @@ function privateDir(d){
 function ui(e){
   if(!["catalog_ready","baseline_state","baseline_panel_proof","baseline_refusal","catalog_operation",
       "region_panel_check","region_count_check","region_confirmed","count_confirmed_before_mark","selection_state","restore_state",
-      "first_company_marked","regional_selection","excel_requested","excel_processing","excel_downloaded","regional_file_verified","regional_import_progress","regional_batch_complete",
+      "first_company_marked","regional_selection","excel_requested","excel_processing","excel_browser_event","excel_wait","excel_downloaded","regional_file_verified","regional_import_progress","regional_batch_complete",
       "restored_previous_catalog","catalog_restore_pending","recovery_unavailable"].includes(e.stage))return;
   send("UI",Object.fromEntries(Object.entries(e).filter(([k,v])=>typeof v==="boolean"||Number.isFinite(v)||
     ["stage","mode","operation","reason","code","status"].includes(k)&&/^[a-zA-Z0-9_]{1,120}$/.test(v))));
@@ -56,6 +57,18 @@ export function batchBudget(records,{account,cycleId,pending,intent}){
   need(["downloaded","imported"].includes(x.phase),"UNRESOLVED_ORDER");
   return "local_only";
 }
+function projectCatalog(registry,input,env){
+    const plan=input.saby_deferred_inns;
+    const cursor={version:1,strategy:"full_card_v3",fleet_scope:"all_commercial_v1",
+      fleet_categories:"all_vehicle_categories_v1",planned_inns:plan,phase_index:0,
+      attempted:[],combined_detail_attempts:{},full_card_attempts:{}};
+    const coverage=auditSabyRegistryCoverage(registry,input.final_result,{plannedInns:plan});
+    const {audit,result}=projectSabyRegistryOptimization(registry,input.final_result,cursor,{policy:sabyRegistryBulkPolicy(env)});
+    need(coverage.rows===plan.length&&audit.planned===plan.length&&!audit.attempted&&
+      !audit.delta.fleet_sections_avoided,"PLAN_CHANGED");
+    return {result,audit,coverage};
+}
+
 export async function verifyBatch({env,cycleId,input,entries}){
   const root=env.SABY_CATALOG_AUTO_STATE_DIR,account=sabyRegistryAccount(env.SABY_LOGIN);
   const items=listCatalogAcquisitions(root,account),s=items[0];
@@ -73,14 +86,7 @@ export async function verifyBatch({env,cycleId,input,entries}){
     const replay=await runCatalogAcquisitionCycle({region,cycleId,account,root,registry,entries,policy,
       provider:{observe(){throw Error("SABY_BATCH_UNEXPECTED_UI");}}});
     need(replay.status==="fresh_region"&&!replay.ordered&&!replay.observed,"REUSE_FAILED");
-    const plan=input.saby_deferred_inns;
-    const cursor={version:1,strategy:"full_card_v3",fleet_scope:"all_commercial_v1",
-      fleet_categories:"all_vehicle_categories_v1",planned_inns:plan,phase_index:0,
-      attempted:[],combined_detail_attempts:{},full_card_attempts:{}};
-    const coverage=auditSabyRegistryCoverage(registry,input.final_result,{plannedInns:plan});
-    const {audit,result}=projectSabyRegistryOptimization(registry,input.final_result,cursor,{policy:sabyRegistryBulkPolicy(env)});
-    need(coverage.rows===plan.length&&audit.planned===plan.length&&!audit.attempted&&
-      !audit.delta.fleet_sections_avoided,"PLAN_CHANGED");
+    const {result,audit,coverage}=projectCatalog(registry,input,env);
     return {result,report:{summary,stats,coverage,reuse:replay.status,fields:audit.fields,before:audit.before,
       after:audit.after,delta:audit.delta,sha256:s.digest,selected:s.count}};
   }finally{registry.close();}
@@ -148,7 +154,7 @@ export function requireStoppedRun({orders,ledger,snapshot,state,catalog,baseline
 async function main(){
   const option=process.argv[3];
   need(process.cwd()===app&&process.getuid()!==0&&process.argv.length===4&&
-    ["--one-region","--restore-and-list","--check-both"].includes(option),"INVOCATION");
+    ["--one-region","--restore-and-list","--check-both","--locate-and-list"].includes(option),"INVOCATION");
   const cfg=cold.coldRuntime.readConfig(process.argv[2]),account=sabyRegistryAccount(cfg.SABY_LOGIN);
   const old=cold.settings(cfg,dir,root),env=cold.settings(cfg,out,root);
   // The opt-in is scoped to the isolated, bound catalog. Never
@@ -192,8 +198,37 @@ async function main(){
   need(same(binding,json(file)),"BINDING");
   send("PIN",{attempts:state.attempted.length,orders,baseline:catalog.reason,scope:region});
   let summary;
+  // No export path in this mode, even if the previous state goes
+  // missing. Only read an existing receipt and exercise lookup in a
+  // different, download-disabled browser with filter edits disabled.
+  const lookupOnly=option==="--locate-and-list";
+  let verifyPending;
   try{
-    if(option==="--restore-and-list"){
+    if(lookupOnly){
+      const pin=readPreviousBatch(fs.readFileSync(new URL("../previous.jsonl",import.meta.url),"utf8"));
+      const ledger=env.SABY_CATALOG_AUTO_STATE_DIR;
+      const snapshot=()=>{
+        need(!catalogRestorePending(env)&&catalogAccountPending(ledger,account),"NOT_PENDING");
+        return pinRegionalOrder({ledger,records:listCatalogAcquisitions(ledger,account),account,cycleId,marker,pin});
+      };
+      const bound=snapshot();
+      verifyPending=async()=>{
+        await check();
+        need(snapshot()===bound&&cold.checkAccount(old,cycleId)===prior,"PENDING_CHANGED");
+      };
+      send("PREVIOUS",{selected:pin.count,wait_ms:pin.wait_ms,timeout_window_reached:pin.timeout_window_reached,
+        processing_seen:pin.processing_seen,downloaded_seen:pin.downloaded_seen,provider_key_saved:false});
+      const folder=out+"/receipt-review";
+      privateDir(folder);
+      const observation=await inspectExistingRegion({env,account,pin,binding:bound,folder,
+        session:withSabyBrowser,check:verifyPending,announce:send,project:registry=>{
+          const {result,audit,coverage}=projectCatalog(registry,input,env);
+          return {result,coverage,delta:audit.delta,fields:audit.fields};
+        }});
+      await verifyPending();
+      summary={catalog:observation.status,pending_unchanged:true,new_catalog_orders:0,new_individual_orders:0,pass_started:false};
+      need(!["running","access","limit","no_unique_download"].includes(observation.status),"LIST_DEFERRED");
+    }else if(option==="--restore-and-list"){
       await recoverPendingFilter({env,check});
       summary={new_catalog_orders:0,new_individual_orders:0,pass_started:false};
     }else{
@@ -208,7 +243,7 @@ async function main(){
       send("REGIONAL_VERIFIED",summary);
     }
     if(option!=="--one-region"){
-      const safeList=async()=>{
+      const safeList=lookupOnly?verifyPending:async()=>{
         await check();
         const ledgerRoot=env.SABY_CATALOG_AUTO_STATE_DIR;
         const mode=batchBudget(listCatalogAcquisitions(ledgerRoot,account),{account,cycleId,
@@ -226,13 +261,15 @@ async function main(){
       await safeList();
     }
   }finally{
+    if(verifyPending)await verifyPending();
     need(same(before,pin())&&cold.checkAccount(old,cycleId)===prior&&
       same(orders,cold.inspectOrders(old,state,plan).summary),"SOURCE_CHANGED");
     send("PRESERVED",{cursor:true,result:true,receipts:310,retained_files:14,
       intent:fs.existsSync(marker),pending:catalogAccountPending(env.SABY_CATALOG_AUTO_STATE_DIR,account),
       restore_pending:catalogRestorePending(env)});
   }
-  send("DONE",summary);
+  if(lookupOnly)send("RECEIPT_RESULT",summary);
+  else send("DONE",summary);
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   process.umask(0o077);
