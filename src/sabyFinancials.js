@@ -156,7 +156,7 @@ function annualGridMounted(){
   return !!report.querySelector(".analytics-FinAnalysis__stickerHeader_right")&&
     !!report.querySelector('[data-qa="row"]');
 }
-export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees=null,now=()=>performance.now()}){
+export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees=null,now=()=>performance.now(),onStable}){
   const deadline=now()+ms;
   let handle;
   try{
@@ -175,7 +175,10 @@ export async function awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEm
         await wait(100);
         if(!sameCard())throw Error("SABY_FINANCE_CARD_CHANGED");
         const b=await inspect();
-        if(sameCard()&&JSON.stringify(a)===JSON.stringify(b))return b;
+        if(sameCard()&&JSON.stringify(a)===JSON.stringify(b)){
+          onStable?.(b);
+          return b;
+        }
       }
     }
   }catch(e){
@@ -517,11 +520,14 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   };
 
   const wait=ms=>typeof page.waitForTimeout==="function"?page.waitForTimeout(ms):new Promise(resolve=>setTimeout(resolve,ms));
+  let stableGrid=null;
   const afterWait=async ms=>{
+    stableGrid=null;
     const start=performance.now();
     let snapshot;
     if(afterWorkbook&&typeof page.waitForFunction==="function"){
-      snapshot=await awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees:initialEmployees});
+      snapshot=await awaitSabyAnnualGrid({page,ms,inspect,sameCard,wait,priorEmployees:initialEmployees,
+        onStable:s=>{stableGrid=s;}});
     }else{
       await wait(ms);snapshot=await inspect();
     }
@@ -543,16 +549,18 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
   // the existing bounded in-card scroll first chance instead of waiting
   // twice for an offscreen widget. Keep the two passive reads and normal
   // recovery if the active read is incomplete.
+  const dialogOnly=snapshot.profileScrollNodes===0&&snapshot.dialogScrollNodes===1;
   if(afterWorkbook&&needsRevenue&&initialEmployees!==null&&result.revenue_rub===null&&
     snapshot.dialogRoots===1&&snapshot.financeItemMounted===true&&snapshot.financeNodes===0&&
-    !snapshot.reportFound&&!snapshot.banner&&snapshot.profileScrollNodes===1&&
+    !snapshot.reportFound&&!snapshot.banner&&(snapshot.profileScrollNodes===1||dialogOnly)&&
     typeof page.locator==="function"&&sameCard()){
     const item=page.locator('[data-qa="contractorCard-dialog-Stack"] [data-qa="item"][item-key="finance"]');
-    const scroll=page.locator('[data-qa="contractorCard-dialog-Stack"] .controls-SlidingPanel__scrollWrapper > [data-qa="controls-Scroll__content"]');
+    const profile=page.locator('[data-qa="contractorCard-dialog-Stack"] .controls-SlidingPanel__scrollWrapper > [data-qa="controls-Scroll__content"]');
+    const scroll=dialogOnly?page.locator('[data-qa="contractorCard-dialog-Stack"] [data-qa="controls-Scroll__content"]'):profile;
     let position,confirmed=null,restored=false;
     try{
       const [items,scrollers]=await Promise.all([item.count(),scroll.count()]);
-      if(items===1&&scrollers===1&&sameCard()){
+      if(items===1&&scrollers===1&&(!dialogOnly||await profile.count()===0)&&sameCard()){
         position=await scroll.evaluate(el=>{
           const nodes=el.querySelectorAll('[data-qa="item"][item-key="finance"]');
           if(nodes.length!==1||!nodes[0].getClientRects().length)return null;
@@ -567,8 +575,12 @@ export async function readSabyFinancials(page,{visibleOnly=false,needsRevenue=tr
           if(a.dialogRoots===1&&a.financeHeadings===1&&a.reportFound&&v.revenue_rub!==null&&
             v.revenue_year===new Date().getUTCFullYear()-1&&
             (v.employees===initialEmployees||Array.isArray(a.employeeTexts)&&a.employeeTexts.length===0)){
-            await wait(100);
-            if(JSON.stringify(a)===JSON.stringify(await inspect()))confirmed={...v,employees:initialEmployees};
+            // The early annual-grid path already read two identical
+            // full snapshots 100 ms apart. Only its exact return object
+            // carries that proof. A timeout still needs another read.
+            if(stableGrid!==a)await wait(100);
+            if(sameCard()&&(stableGrid===a||JSON.stringify(a)===JSON.stringify(await inspect())))
+              confirmed={...v,employees:initialEmployees};
           }
         }
       }

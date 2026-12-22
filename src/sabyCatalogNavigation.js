@@ -53,6 +53,14 @@ export function rememberSabyEmptyCatalog(page){
 // NOT evidence that the previous company does not exist. Reuse only
 // the same document, exact old query, stable flags and idle transport.
 const validInn=inn=>/^(?:\d{10}|\d{12})$/.test(inn||"");
+// Consume this hint only in the lookup which returns from the actual
+// detail. It can identify a restored previous input, never a new result.
+export function previousSabyListInput(page){
+  const prior=origins.get(page);
+  if(!prior?.detail||prior.standalone||!validInn(prior.previousInn)||
+     prior.stamp!==prior.detailStamp||!sameHistoryCard(prior.detail,page.url()))return "";
+  return prior.previousInn;
+}
 async function documentStamp(page){
   try{
     const stamp=await page.evaluate(()=>performance.timeOrigin);

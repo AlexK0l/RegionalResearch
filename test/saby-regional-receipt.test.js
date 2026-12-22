@@ -118,7 +118,8 @@ test("a virtualized history row that changes during the guard cannot be clicked"
   await assert.rejects(locateRegionalReceipt({page,ui:{},pin,check:async()=>{},announce(){},onFile:async()=>assert.fail()}),/ROW_CHANGED/);
   assert.equal(clicks(),0);
 });
-test("browser: open the existing catalog notice, then only its scoped Download, never Excel or Abort",
+for(const variant of ["notice","caption","history","competing","export"]){
+test("browser: existing regional history access "+variant+", never Excel or Abort",
  {skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1",timeout:35000},async t=>{
   const {chromium}=await import("playwright");
   const {SABY_EXPORT_UI:ui}=await import("../src/sabyExportVisibleUi.js");
@@ -136,7 +137,27 @@ test("browser: open the existing catalog notice, then only its scoped Download, 
     <a data-qa="LongOperations-history__actionButton" download="Компании.xlsx" href="data:application/octet-stream;base64,QQ==" onclick="trace.push('download')">Скачать</a>
     </div></div></div></div><script>window.trace=[]</script>`}));
   await page.goto(CATALOG);
+  await page.evaluate(variant=>{
+    const header=document.querySelector(".LongOperations-Notifier__header__title");
+    if(variant==="notice")return;
+    if(variant==="caption"){header.className="controls-Header__caption";return;}
+    const open=header.onclick;
+    header.closest('[data-qa="longOperations_notifier__popup"]').remove();
+    const wrapper=document.querySelector('[templateforlog="LongOperations/notifier:View"]');
+    for(let i=0;i<(variant==="competing"?2:1);i++){
+      const b=document.createElement("button");
+      b.innerText="История операций";b.onclick=open;wrapper.append(b);
+      if(variant==="export"){b.dataset.qa="export";b.onclick=()=>trace.push("order");}
+    }
+  },variant);
+  if(variant==="competing"||variant==="export"){
+    await assert.rejects(locateRegionalReceipt({page,ui,pin,check:async()=>{},announce(){},onFile:async()=>assert.fail()}),
+      variant==="export"?/HISTORY_CONTROL/:/AMBIGUOUS_CONTROL/);
+    assert.deepEqual(await page.evaluate(()=>window.trace),[]);
+    return;
+  }
   const r=await locateRegionalReceipt({page,ui,pin,check:async()=>{},announce(){},onFile:async()=>{}});
   assert.equal(r.status,"staged");
   assert.deepEqual(await page.evaluate(()=>window.trace),["history","download"]);
 });
+}

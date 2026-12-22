@@ -5,7 +5,7 @@ cd /opt/regionalresearch
 trap 'rc=$?; echo "BATCH_LAUNCH_ERROR line=$LINENO status=$rc"; exit "$rc"' ERR
 rev=$1
 [[ "$(id -un)" == regionalresearch && "$rev" =~ ^[0-9a-f]{40}$ && "$#" == 2 && "$2" == --locate-and-list ]]
-[[ "$(git rev-parse "$rev^")" == 73bdfa75a8533c46c1ec45de791ad877f8f51b71 ]]
+[[ "$(git rev-parse "$rev^")" == fcf9b224c501452846cdca2c96eabac8013ea555 ]]
 for f in resume-started.json diagnostics.json progress.json events.jsonl result.json result.xlsx pipeline.json; do
   test -s "data/saby-cold/ryazan-20261217-continued/$f"
 done
@@ -53,7 +53,7 @@ run_suite(){
     }' "$group.tap"
 }
 run_suite selection 4 --test-name-pattern='^browser: (operator sequence|two independent mark-all rows)' test/saby-bulk-catalog-browser.test.js
-run_suite checks 539 test/saby-{regional-receipt,cold-workbooks,profile-display,acknowledged-owner,stage-acknowledged,performance,catalog-navigation,bulk-catalog-ui,bulk-catalog-acquisition,bulk-catalog-runtime,direct-search-catalog,search,search-transport,financials,export-visible-ui,catalog-link-resolver,search-state,cold-timing,cold-baseline,cold-confirm,ryazan-cold,profile-audit,card-readiness,export-atomic-snapshot,export-dialog-browser,export-owner-recovery,export-pipeline,export-serial-adapter,export-workbook,public-identity-fallback,report-name-check,stage12-owner-window,company-registry,review-navigation,name-sources,public-registered-identity,only-continuation,contact-first,inn-recovery-stage,export-pilot,identity-audit}.test.js tests/wip-saby-restored-notifications.test.mjs
+run_suite checks 550 test/saby-{regional-receipt,cold-workbooks,profile-display,acknowledged-owner,stage-acknowledged,performance,catalog-navigation,bulk-catalog-ui,bulk-catalog-acquisition,bulk-catalog-runtime,direct-search-catalog,search,search-transport,financials,export-visible-ui,catalog-link-resolver,search-state,cold-timing,cold-baseline,cold-confirm,ryazan-cold,profile-audit,card-readiness,export-atomic-snapshot,export-dialog-browser,export-owner-recovery,export-pipeline,export-serial-adapter,export-workbook,public-identity-fallback,report-name-check,stage12-owner-window,company-registry,review-navigation,name-sources,public-registered-identity,only-continuation,contact-first,inn-recovery-stage,export-pilot,identity-audit}.test.js tests/wip-saby-restored-notifications.test.mjs
 )
 echo BATCH_TESTS_OK
 pid=$(systemctl show regionalresearch -p MainPID --value)

@@ -162,6 +162,10 @@ export function observeSabySearchTransport(page,inn,{armed:initiallyArmed=true,o
     }),
     hasExactInnEvidence:()=>
       counts.exact_inn_async_requests>0||counts.exact_inn_ws_frames>0,
+    // Never forget a send while re-binding a remounted search field.
+    // A failed or still running unclassified request is ambiguous too.
+    canRetryInput:()=>armed&&!stopped&&!self.hasExactInnEvidence()&&!pending.size&&
+      !counts.failed_requests&&!counts.http_401&&!counts.http_403&&!counts.http_429&&!counts.http_5xx,
     // Transmission alone does not prove a completed search. Require
     // every observed exact-INN HTTP request to have finished
     // successfully, with no observed failure or blocking status.

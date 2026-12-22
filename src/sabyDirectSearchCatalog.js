@@ -11,7 +11,7 @@ const LINK='[data-qa="hint-Template-Markup__link"]';
 const visible=l=>l.filter({visible:true});
 const route=p=>{try{const u=new URL(p.url());return u.origin==="https://profile.saby.ru"&&u.pathname==="/page/company-list-prof"&&!u.username&&!u.password;}catch{return false;}};
 const need=(ok,c)=>{if(!ok)throw Error("SABY_DIRECT_SEARCH_"+c);};
-export function inspectDirectSabyCatalogDOM({inn=""}={}){
+export function inspectDirectSabyCatalogDOM({inn="",previousInn=""}={}){
  const clean=x=>String(x??"").replace(/\s+/gu," ").trim();
  const show=e=>{
    if(!e?.isConnected||!e.getClientRects().length)return false;
@@ -83,7 +83,7 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  // child. No dimensions/ancestor-search/title guessing is necessary.
  const rows=[];
  const panelOpen=[...document.querySelectorAll('[data-name="controls-FilterPanelPopup"].contractor-FilterCompany__PanelExt')].some(show);
- let visibleRows=0,innCells=0;
+ let visibleRows=0,innCells=0,targetCells=0;
  // An ephemeral non-authoritative grid signature distinguishes an
  // unchanged foreign result page from a remounted exact result. It
  // contains no raw identifiers in the returned diagnostics.
@@ -95,6 +95,7 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
      const id=one(node,".contractor-common-Templates__mainCell_Inn");
      const value=id?clean(id.innerText):"";
      if(id)innCells++;
+     if(id&&inn&&value===inn)targetCells++;
      for(const c of value+";"){gridHash=Math.imul(gridHash^c.charCodeAt(0),16777619)>>>0;}
      if(!inputExact||!id||value!==inn)continue;
      const line=one(node,".contractor-common-Templates__mainCell_line")||node;
@@ -111,22 +112,57 @@ export function inspectDirectSabyCatalogDOM({inn=""}={}){
  // persist it or carry it into the card identity, ledger or diagnostics.
  const entry=globalThis.navigation?.currentEntry;
  const listEntry=entry&&entry.url===location.href&&entry.sameDocument===true?entry.key:null;
- return {inputExact,chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
+ return {inputExact,inputEmpty:input.value==="",targetCells,
+   inputRestored:!!previousInn&&previousInn!==inn&&input.value===previousInn,
+   chips:restrictions.length,rawChips:blocks.length,defaults:defaults.length,
    listEntry,restrictions,busy,explicitEmpty,activeEmpty,emptyOther,serviceError,rows,capped:false,
    documentStamp:performance.timeOrigin,panelOpen,filterVisible:!!filter,visibleRows,innCells,gridStamp:visibleRows+":"+innCells+":"+gridHash};
 }
-export async function readDirectSabyCatalog(p,inn=""){
+// A Companies transition can restore the grid and the search input in
+// different renders. Do not equate an idle empty shell with a list.
+export function returnedCatalogReady(s){
+ return !!s&&!s.busy&&!s.panelOpen&&!s.capped&&!s.serviceError&&
+   (s.explicitEmpty===true||s.visibleRows>0&&s.innCells>0);
+}
+// All checks run against the same physical input, not a locator that
+// could resolve to the next control between fill and Enter.
+export function liveDirectInput(el,{selector,stamp,expected}){
+ const show=e=>{
+   const r=e.getBoundingClientRect(),css=getComputedStyle(e);
+   return e.isConnected&&r.width>0&&r.height>0&&css.display!=="none"&&
+     css.visibility==="visible"&&css.opacity!=="0";
+ };
+ const only=s=>[...document.querySelectorAll(s)].filter(show);
+ if(!el.isConnected||performance.timeOrigin!==stamp||location.origin!=="https://profile.saby.ru"||
+    location.pathname!=="/page/company-list-prof"||el.disabled||el.readOnly||
+    el.closest('[inert],[aria-disabled="true"]'))return false;
+ const fields=only(selector);
+ return fields.length===1&&fields[0]===el&&only('[data-qa="contractorMain-listBrowser__list"]').length===1&&
+   !only('[data-qa="contractorCard-dialog-Stack"],[data-qa="longOperations_history__popup"],'+
+     '[data-name="controls-FilterPanelPopup"],[templateforlog="ContractorCard/Cards/ToolBar/SaveToFile"],'+
+     'input[type="password"],input[autocomplete="one-time-code"]').length&&
+   (expected===undefined||document.activeElement===el&&el.value===expected);
+}
+export async function pinDirectInput(field,stamp){
+ const handle=await field.elementHandle({timeout:1500});
+ try{
+   if(handle&&await handle.evaluate(liveDirectInput,{selector:DIRECT_CATALOG_INPUT,stamp}))return handle;
+ }catch{/* detached during the transition */}
+ await handle?.dispose().catch(()=>{});
+ return null;
+}
+export async function readDirectSabyCatalog(p,inn="",previousInn=""){
  if(!route(p))return null;
- const r=await p.evaluate(inspectDirectSabyCatalogDOM,{inn}).catch(()=>null);
+ const r=await p.evaluate(inspectDirectSabyCatalogDOM,{inn,previousInn}).catch(()=>null);
  return route(p)?r:null;
 }
-export async function waitDirectCatalog(p,inn,predicate,timeout=8000){
+export async function waitDirectCatalog(p,inn,predicate,timeout=8000,previousInn=""){
  const end=Date.now()+timeout;
  do{
-   const a=await readDirectSabyCatalog(p,inn);
+   const a=await readDirectSabyCatalog(p,inn,previousInn);
    if(a&&predicate(a)){
      await sleep(350);
-     const b=await readDirectSabyCatalog(p,inn);
+     const b=await readDirectSabyCatalog(p,inn,previousInn);
      if(b&&predicate(b)&&JSON.stringify(a)===JSON.stringify(b))return b;
    }
    if(Date.now()>=end)return null;

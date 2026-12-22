@@ -30,26 +30,48 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
     for(const {row,source} of rows){
       await check();
       const before=requests;
-      const stats={row,verified:false,forced:0};
+      const stats={row,verified:false,forced:0,sent:false,response:false,reacquired:0};
+      const start=performance.now();
+      const wire=e=>{
+        // A failed lookup often exits before query_proof. Keep the
+        // latest wire snapshot even when no card can be selected.
+        if(e.status)stats.transport=e.status;
+        if(e.exact_dispatch_observed===true)stats.sent=true;
+        if(e.exact_response_settled!==undefined)stats.response=e.exact_response_settled===true;
+        if(Number.isFinite(e.first_dispatch_ms))stats.dispatch_ms??=e.first_dispatch_ms;
+      };
       const emit=e=>{
         switch(e.stage){
           case "catalog_ready":
-            stats.reused=e.document_reused;stats.ms=e.catalog_ms;stats.mounted=e.mounted_at_entry;break;
+            stats.reused=e.document_reused;stats.ms=e.catalog_ms;stats.mounted=e.mounted_at_entry;
+            stats.entry_rows=e.list?.visible_rows;break;
           case "catalog_close":stats.close=e.status;break;
           case "catalog_companies":stats.companies=e.status;stats.refusal=e.reason;stats.same_document=e.same_document;break;
           case "catalog_entry_return":stats.entry=e.status;break;
           case "catalog_reload":stats.forced++;stats.cold_reason=e.reason;break;
+          case "return_grid":stats.hydrated=e.ready;stats.ms+=e.elapsed_ms;break;
+          case "field_reacquire":stats.reacquired++;break;
+          case "query_dispatched":stats.sent=true;stats.dispatch_ms??=e.first_dispatch_ms;break;
+          case "submit_failed":stats.action_failed=e.operation;wire(e);break;
+          case "inn_submitted":stats.attempts=(stats.attempts||0)+e.attempts;wire(e);break;
+          case "silent_query_recovery":stats.recovery=e.mode;break;
           case "query_result":
+            wire(e);
+            stats.wait_ms=(stats.wait_ms||0)+e.elapsed_ms;
+            stats.grid=e.list?(e.grid_unchanged?"same":"changed"):"missing";
             stats.grid_changed=e.grid_unchanged===false&&e.settled===true;
+            stats.input=!e.list?"missing":e.list.exact_query?"exact":e.input_empty?"cleared":e.previous_input?"restored":"other";
+            stats.target_cells=e.visible_target_cells;
+            stats.visible=e.list?.visible_rows;stats.matches=e.list?.exact_rows;
+            stats.empty=e.list?.explicit_empty;stats.busy=e.list?.busy;
+            stats.requests=e.transport?.exact_inn_async_requests;
+            stats.frames=e.transport?.exact_inn_ws_frames;
             break;
           case "query_proof":
             // Snapshot before opening the card. Do not treat a changed
             // grid or a sent WebSocket frame as a completed HTTP request.
             stats.query=e.basis;
-            stats.transport=e.status;
-            stats.sent=e.exact_dispatch_observed===true;
-            stats.response=e.exact_response_settled===true;
-            stats.dispatch_ms=e.first_dispatch_ms;
+            wire(e);
             break;
           case "result_selected":stats.exact_rows=e.exact_rows;break;
           case "own_card":stats.bound=e.history_origin_remembered;stats.card_same_document=e.card_same_document;break;
@@ -65,6 +87,7 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
         if(!(e instanceof SabyIndividualReview)||e.scope!=="company")throw e;
         stats.review=e.code;
       }finally{
+        stats.visit_ms=Math.round(performance.now()-start);
         stats.documents=requests-before;
         samples.push(stats);
         announce("LIST_VISIT",stats);
@@ -79,6 +102,9 @@ export async function testCompaniesList({page,settings,rows,check,announce}){
     catalog_mean_ms:follow.every(x=>Number.isFinite(x.ms))?Math.round(sum("ms")/follow.length):null,
     requests_observed:samples.filter(x=>x.sent).length,
     http_completed:samples.filter(x=>x.response).length,
+    unverified_sent:samples.filter(x=>!x.verified&&x.sent).length,
+    unverified_unsent_unknown:samples.filter(x=>!x.verified&&!x.sent).length,
+    multiple_http:samples.filter(x=>x.requests>1).length,
     changed_grids:samples.filter(x=>x.grid_changed).length,
     exact_results:samples.filter(x=>x.exact_rows>0).length,
     transport:samples.reduce((counts,x)=>{

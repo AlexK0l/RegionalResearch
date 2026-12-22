@@ -224,6 +224,28 @@ export function canonicalSabyExportDetailRoute(url){
       u.href:null;
   }catch{return null;}
 }
+// Use a single render signal for either the collapsed menu or its
+// already-expanded Save-to-file item. It can only wake the reader.
+// Click targets and uniqueness are always resolved again by Playwright.
+export async function awaitExportMenuPaint(page,timeout,captionOnly=false){
+  if(typeof page?.waitForFunction!=="function")return false;
+  const {menu,menuItem,menuCaption,expand}=SABY_EXPORT_UI;
+  const handle=await page.waitForFunction(({menu,menuItem,menuCaption,expand,captionOnly})=>{
+    const visible=n=>{
+      const box=n.getBoundingClientRect();
+      return box.width>0&&box.height>0&&getComputedStyle(n).visibility==="visible";
+    };
+    const roots=[...document.querySelectorAll(menu)].filter(visible);
+    if(roots.length!==1)return roots.length>1;
+    const root=roots[0];
+    if(!captionOnly&&[...root.querySelectorAll(expand)].some(visible))return true;
+    return [...root.querySelectorAll(menuItem)].some(el=>visible(el)&&
+      /^\s*Сохранить в файл\s*$/u.test(el.textContent)&&
+      (!captionOnly||[...el.querySelectorAll(menuCaption)].some(visible)));
+  },{menu,menuItem,menuCaption,expand,captionOnly},{polling:50,timeout});
+  await handle.dispose();
+  return true;
+}
 
 // Card scope and verifyOwner are supplied by the existing strict card
 // resolver. No search/navigation, no click on Save, no notification writes.
@@ -268,7 +290,11 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
   if(!itemCount&&!expandCount){
     // One browser-side readiness check. The first match is only a wake-up
     // signal, never a click target.
-    if(typeof items.or==="function"){
+    if(await awaitExportMenuPaint(page,timeout)){
+      sameRoute();
+      need(await menu.count()===1,"MENU_AMBIGUOUS");
+      [itemCount,expandCount]=await controls();
+    }else if(typeof items.or==="function"){
       await items.or(expanders).first().waitFor({state:"visible",timeout});
       [itemCount,expandCount]=await controls();
     }else{
@@ -299,9 +325,18 @@ export async function openSabyExportDialog({page,card,verifyOwner,timeout=4000,o
     }
   }
   const captions=visible(items.locator(SABY_EXPORT_UI.menuCaption));
+  const paintStart=performance.now();
+  let pair=await Promise.all([items.count(),captions.count()]);
+  if(pair.some(n=>n===0)&&pair.every(n=>n<=1)&&await awaitExportMenuPaint(page,timeout,true)){
+    sameRoute();
+    need(await menu.count()===1,"MENU_AMBIGUOUS");
+    pair=await Promise.all([items.count(),captions.count()]);
+    need(pair[0]===1&&pair[1]===1,"MENU_CHANGED");
+  }
   const [item,caption]=await Promise.all([
-    unique(items,"MENU_ITEM",timeout),unique(captions,"MENU_CAPTION",timeout)
+    unique(items,"MENU_ITEM",timeout,{knownCount:pair[0]}),unique(captions,"MENU_CAPTION",timeout,{knownCount:pair[1]})
   ]);
+  onDiagnostic({stage:"ui_caption_ready",render_ms:Math.round(performance.now()-paintStart)});
   await owner("before_menu_item_click");
   const counts=await Promise.all([menu.count(),item.count(),caption.count()]);
   need(counts.every(n=>n===1),"MENU_CHANGED");

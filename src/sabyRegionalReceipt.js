@@ -17,6 +17,28 @@ const historySelector=[
  '[data-qa*="ongOperations"][title="История"]',
  '[templateforlog^="LongOperations/"] [title="История"]'
 ].join(",");
+// Some Wasaby wrappers have no box; their actual caption or action
+// can still be visible. Only recognize an explicit history caption.
+const captionSelector='[templateforlog^="LongOperations/"] :is(button,[role="button"],[role="menuitem"]),'+
+  ':is(button,[role="button"],[role="menuitem"])[data-qa*="longOperations" i]';
+const historyText=/^\s*История (?:операций|длительных операций|выгрузок)\s*$/u;
+export function inspectHistoryAccess(){
+  const visible=e=>{
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+    return r.width>0&&r.height>0&&s.display!=="none"&&s.visibility==="visible"&&s.opacity!=="0";
+  };
+  const all=s=>[...document.querySelectorAll(s)].filter(e=>!e.closest(
+    '[data-qa="contractorMain-listBrowser__list"],[data-qa="contractorCard-dialog-Stack"],form')&&visible(e));
+  const text=e=>[e.getAttribute("title"),e.getAttribute("aria-label"),e.innerText].map(s=>String(s||"").trim());
+  const tools=all('button,[role="button"],[role="menuitem"],[title],[aria-label]');
+  return {
+    operation_nodes:all('[data-qa*="longoperations" i],[templateforlog^="LongOperations/"],[class*="LongOperations-"]').length,
+    history_labels:tools.filter(e=>text(e).some(t=>/^История (?:операций|длительных операций|выгрузок)$/u.test(t))).length,
+    notification_labels:tools.filter(e=>text(e).some(t=>/^(?:Уведомления|Оповещения|Центр уведомлений)$/u.test(t))).length,
+    download_labels:tools.filter(e=>text(e).some(t=>/^(?:Выгрузки|Загрузки|Фоновые операции|Длительные операции)$/u.test(t))).length,
+    history_popups:all('[data-qa="longOperations_history__popup"]').length
+  };
+}
 const classify=text=>{
   if(/превышен.{0,30}лимит|лимит.{0,30}(?:исчерпан|превышен)|ограничени[ея].{0,30}(?:выгруз|запис)|не более\s+[\d ]+(?:тыс|запис|строк)/iu.test(text))return "limit";
   if(/недостаточно прав|доступ запрещен|нет прав|недоступно по тарифу/iu.test(text))return "access";
@@ -90,26 +112,36 @@ export function identifyRegionalReceipt(rows,pin){
 
 async function openHistory(page,ui,announce){
   const stack=visible(page.locator(ui.history));
-  const controls=visible(page.locator(historySelector));
-  const header=".LongOperations-Notifier__header__title";
+  const header=".LongOperations-Notifier__header__title, .controls-Header__caption";
   for(let i=0;i<16;i++){
     direct(page);
     const count=await stack.count();
     if(count===1)return {stack};
     need(count===0,"MULTIPLE_PANELS");
-    const list=visible(page.locator(ui.toast+" "+header).filter({hasText:title}));
+    const controls=visible(page.locator(historySelector).or(page.locator(captionSelector).filter({hasText:historyText})));
+    // V2 can nest the Caption inside the title. Prefer the visible
+    // outer header; require just one toast for this exact list export.
+    const notices=visible(page.locator(ui.toast));
+    const outer=visible(notices.locator(".LongOperations-Notifier__header__title").filter({hasText:title}));
+    const list=await outer.count()?outer:visible(notices.locator(".controls-Header__caption").filter({hasText:title}));
     const n=await list.count(),buttons=await controls.count();
     const containers=visible(page.locator(ui.toast).filter({has:page.locator(header).filter({hasText:title})}));
     const cause=n===1&&await containers.count()===1?classify(norm(await containers.innerText({timeout:2000}))):"unknown";
     if(i===0||n||buttons||i===15)announce("SURFACE",{catalog_notices:n,history_controls:buttons,cause,
       all_notices:await visible(page.locator(ui.toast)).count(),
       operations_visible:await visible(page.locator('[templateforlog^="LongOperations/"]')).count()});
-    need(n<=1&&buttons<=1,"AMBIGUOUS_CONTROL");
+    need(n<=1&&buttons<=1&&(!n||await containers.count()===1),"AMBIGUOUS_CONTROL");
     if(n===1||buttons===1){
       const target=n===1?list:controls;
-      need(await target.evaluate(el=>!el.closest('[data-qa="export"],[data-qa*="abort"],[data-qa*="actionButton"],[data-qa="contractorMain-listBrowser__list"]')),"CONTROL");
-      direct(page);
-      await target.click({timeout:5000});
+      const handle=await target.elementHandle({timeout:2000});
+      try{
+        need(handle&&await handle.evaluate(el=>el.isConnected&&!el.closest(
+          '[data-qa="export"],[data-qa*="abort" i],[data-qa*="actionButton" i],form,'+
+          '[data-qa="contractorMain-listBrowser__list"],a[download],[aria-disabled="true"]')&&
+          !el.querySelector('[data-qa="export"],[data-qa*="abort" i],[data-qa*="actionButton" i],a[download]')),"CONTROL");
+        direct(page);
+        await handle.click({timeout:5000});
+      }finally{await handle?.dispose();}
       if(!await stack.waitFor({state:"visible",timeout:10000}).then(()=>true,()=>false)){
         announce("HISTORY",{status:"panel_not_opened",cause});
         return {status:cause==="unknown"?"panel_not_opened":cause};
@@ -118,6 +150,8 @@ async function openHistory(page,ui,announce){
     }
     if(i!==15)await sleep(600);
   }
+  direct(page);
+  announce("HISTORY_ACCESS",await page.evaluate(inspectHistoryAccess));
   return {status:"history_not_visible"};
 }
 export async function locateRegionalReceipt({page,ui,pin,check,announce,onFile}){

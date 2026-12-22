@@ -194,7 +194,8 @@ export async function submitSabyCompanySearch(page, inn, {
   actionTimeoutMs=8000,
   maxAttempts=2,registeredNameQuery=false,
   wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-  onRetry=()=>{},beforeFirstFill=()=>{},dispatchSeen=()=>false
+  onRetry=()=>{},beforeFirstFill=()=>{},dispatchSeen=()=>false,
+  pinInput=null,checkInput=null
 }={}) {
   const identifier=registeredNameQuery?safeSabyRegisteredNameQuery(inn):String(inn||"");
   if((registeredNameQuery?!identifier:!/^(?:\d{10}|\d{12})$/.test(identifier)) ||
@@ -227,7 +228,11 @@ export async function submitSabyCompanySearch(page, inn, {
     let handle=null;
     try{
       let field=found.field;
-      if(found.atomic){
+      if(pinInput){
+        handle=await pinInput(field);
+        if(!handle||!isListRoute())throw Error("SABY_SEARCH_FIELD_CHANGED");
+        field=handle;
+      }else if(found.atomic){
         // Bind a fresh unique actual element, not an nth locator that
         // may retarget after a Wasaby remount. A detached handle fails
         // closed and follows the original bounded re-acquisition path.
@@ -236,12 +241,24 @@ export async function submitSabyCompanySearch(page, inn, {
         if(!field||!isListRoute()||!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
       }
       if(armed&&dispatchSeen())return dispatched(attempt-1);
-      if(!armed){beforeFirstFill();armed=true;}
+      if(!armed){
+        if(await beforeFirstFill()===false)return {ok:true,method:"recovery_cancelled",attempts:attempt-1};
+        armed=true;
+      }
+      if(!isListRoute())return {ok:false,reason:"route_changed",stage,attempts:attempt-1};
+      if(dispatchSeen())return dispatched(attempt-1);
       stage="fill";
       await measure("field_fill_ms",()=>field.fill(identifier,{timeout:actionTimeoutMs}));
       if(!isListRoute())
         return {ok:false,reason:"route_changed",stage,attempts:attempt};
       stage="press";
+      if(checkInput){
+        // A live search can already be on the wire after fill. Never
+        // press Enter into a replacement input (or after that send).
+        if(dispatchSeen())return dispatched(attempt);
+        if(!await checkInput(field,identifier)||!isListRoute())throw Error("SABY_SEARCH_FIELD_CHANGED");
+        if(dispatchSeen())return dispatched(attempt);
+      }
       if(found.atomic&&!(await detailsOf(field)).safe)throw Error("SABY_SEARCH_FIELD_CHANGED");
       await measure("field_press_ms",()=>field.press("Enter",{timeout:actionTimeoutMs}));
       return {ok:true,method:found.method,attempts:attempt};

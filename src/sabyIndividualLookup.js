@@ -8,13 +8,13 @@ import {sameRegisteredName} from "./sabyRegisteredName.js";
 // scope widening and one status expansion per lookup. No guessed
 // routes, full-body candidate scans, or second browser tab.
 import {setTimeout as sleep} from "node:timers/promises";
-import {openSabyCatalog,rememberSabyCatalogOrigin,rememberSabyStandaloneCard} from "./sabyCatalogNavigation.js";
+import {openSabyCatalog,rememberSabyCatalogOrigin,rememberSabyStandaloneCard,previousSabyListInput} from "./sabyCatalogNavigation.js";
 import {sabyCardRoute} from "./sabyCard.js";
 import {sabyInn} from "./sabyEnrichment.js";
 import {safeSabyNavigationUrl} from "./sabyVisitPolicy.js";
 import {scanSabyPrivateRegistryOwner,privateSabyOwnerPair,
  verifySabyPublicNameFallback,safeSabyAliasDiagnostic,SABY_BRANCH_MARKER_SOURCE} from "./sabyPublicIdentityFallback.js";
-import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,
+import {readDirectSabyCatalog,waitDirectCatalog,widenDirectSabyCatalog,returnedCatalogReady,pinDirectInput,liveDirectInput,
  expandSabyAnyStatus,clickDirectResult,directResultScope,DIRECT_CATALOG_INPUT} from "./sabyDirectSearchCatalog.js";
 import {submitSabyCompanySearch} from "./sabySearch.js";
 import {observeSabySearchTransport,shouldRecoverSilentSabySearch} from "./sabySearchTransport.js";
@@ -103,6 +103,7 @@ export function selectDirectInnRow(rows){
 export function directQueryProof(before,now,dispatch){
  if(!before||!directResultScope(now)||!now.rows?.length||before.documentStamp!==now.documentStamp)
    return "unconfirmed";
+ if(["http_failed","http_non_success","http_unconfirmed"].includes(dispatch?.status))return "unconfirmed";
  if(dispatch?.exact_response_settled===true)return "http_completed";
  const changed=typeof now.gridStamp==="string"&&typeof before.gridStamp==="string"&&now.gridStamp!==before.gridStamp;
  if(changed)return dispatch?.exact_dispatch_observed?"dispatched_and_changed":"changed_grid_only";
@@ -252,7 +253,21 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    }
    stage="catalog";
    const ready=()=>settledCatalog(p,inn,emit);
+   const returning=settings.reuseCatalogHistory===true&&detail(p);
+   const priorInput=returning?previousSabyListInput(p):"";
+   const readList=()=>readDirectSabyCatalog(p,inn,priorInput);
    let baseline=await enterSabyLookupCatalog(p,inn,settings,emit);
+   const returnStamp=baseline.documentStamp;
+   if(returning&&!returnedCatalogReady(baseline)){
+     const since=performance.now();
+     const hydrated=await waitDirectCatalog(p,inn,s=>s.serviceError||s.documentStamp!==returnStamp||
+       returnedCatalogReady(s),8000);
+     emit({stage:"return_grid",ready:!!hydrated&&hydrated.documentStamp===returnStamp&&returnedCatalogReady(hydrated),
+       elapsed_ms:Math.round(performance.now()-since),list:safeListDiag(hydrated)});
+     if(hydrated?.serviceError)fail("search_service_unavailable","systemic");
+     if(!hydrated||hydrated.documentStamp!==returnStamp)fail("search_input_failed","systemic");
+     baseline=hydrated;
+   }
    const findSearch=async(page,{timeoutMs=5000}={})=>{
      const field=page.locator(DIRECT_CATALOG_INPUT).filter({visible:true});
      const until=Date.now()+Math.min(8000,timeoutMs);
@@ -263,41 +278,60 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
      }while(Date.now()<until);
      return {field:null,reason:"scoped_search_field_unavailable"};
    };
-   let queryStarted=0;
-   const submit=async()=>{
+   let queryStarted=0,fieldAttempts=0;
+   const submit=async(recover=false)=>{
      stage="submit";
      const fields={};
      const r=await submitSabyCompanySearch(p,inn,{isListRoute:()=>list(p),findSearch,
-       beforeFirstFill:()=>transport.arm(),dispatchSeen:()=>transport.hasExactInnEvidence()||blocked(),
+       ...(returning?{
+         pinInput:field=>pinDirectInput(field,baseline.documentStamp),
+         checkInput:(field,expected)=>field.evaluate(liveDirectInput,{
+           selector:DIRECT_CATALOG_INPUT,stamp:baseline.documentStamp,expected})
+       }:{}),
+       beforeFirstFill:async()=>{
+         // A late send during reacquisition supersedes the recovery.
+         // Keep the original observer and its counters across this race.
+         if(recover)return silent(await readList(),true);
+         transport.arm();
+       },dispatchSeen:()=>transport.hasExactInnEvidence()||blocked(),
+       onRetry:e=>emit({stage:"field_reacquire",operation:e.stage}),
        onTiming:(key,ms)=>{fields[key]=(fields[key]??0)+ms;},
-       timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:2});
+       timeoutMs:5000,actionTimeoutMs:5000,maxAttempts:recover?1:2});
      if(!r.ok){
-       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason,...fields});
+       emit({stage:"submit_failed",operation:r.stage||"find",reason:r.reason,...fields,...transport.dispatch()});
        fail("search_input_failed","systemic");
      }
      if(blocked())fail("search_service_unavailable","systemic");
+     fieldAttempts=r.attempts;
      submitted=true;queryStarted=Date.now();
-     emit({stage:"inn_submitted",attempts:r.attempts,...fields,...transport.dispatch()});
+     emit({stage:"inn_submitted",attempts:r.attempts,recovery:recover,...fields,...transport.dispatch()});
    };
    // An exact row may still be the old grid while the request is in
    // flight. Keep observing it instead of failing before completion.
    const available=s=>s.inputExact&&!s.busy&&!s.panelOpen&&(s.serviceError||s.capped||
      s.rows.length>0&&(s.gridStamp!==baseline.gridStamp||!transport.hasExactInnEvidence()||
        transport.hasSettledExactInnResponse()||blocked())||
-     s.explicitEmpty&&Date.now()-queryStarted>=1200);
+     s.explicitEmpty&&Date.now()-queryStarted>=1200&&(!returning||transport.hasSettledExactInnResponse()));
    const blocked=()=>{
      const x=transport.summary();
      return Boolean(x.http_401||x.http_403||x.http_429||x.http_5xx);
    };
-   const silent=s=>s?.inputExact&&!s.busy&&!s.panelOpen&&!s.explicitEmpty&&!s.serviceError&&!s.capped&&
+   const silent=(s,recheck=false)=>s&&(s.inputExact||returning&&(s.inputEmpty===true||s.inputRestored===true))&&
+     !s.busy&&!s.panelOpen&&!s.explicitEmpty&&!s.serviceError&&!s.capped&&
+     (!returning||fieldAttempts===1&&returnedCatalogReady(s)&&s.targetCells===0&&
+       s.documentStamp===returnStamp&&s.listEntry===baseline.listEntry&&
+       s.gridStamp===baseline.gridStamp&&scopeKey(s)===scopeKey(baseline)&&transport.canRetryInput())&&
      shouldRecoverSilentSabySearch({route:list(p)?"list":"other",reason:"not_found",
-       observed:s.rows.length,elapsedMs:Date.now()-queryStarted,alreadyRecovered:silentRecovered,
+       observed:s.rows.length,elapsedMs:Date.now()-queryStarted,alreadyRecovered:!recheck&&silentRecovered,
        exactTransportEvidence:transport.hasExactInnEvidence(),serviceBlocked:blocked()});
    const waitResult=async(predicate=available)=>{
      stage="results";
-     const s=await waitDirectCatalog(p,inn,predicate,Math.min(18000,settings.timeoutMs||45000));
-     const latest=s||await readDirectSabyCatalog(p,inn);
+     const s=await waitDirectCatalog(p,inn,predicate,Math.min(18000,settings.timeoutMs||45000),priorInput);
+     const latest=s||await readList();
      emit({stage:"query_result",list:safeListDiag(latest),settled:!!s&&available(s),
+       elapsed_ms:Date.now()-queryStarted,input_empty:latest?.inputEmpty,
+       previous_input:latest?.inputRestored,visible_target_cells:latest?.targetCells,
+       same_document:!!latest&&latest.documentStamp===baseline.documentStamp,
        grid_unchanged:!!latest&&latest.gridStamp===baseline.gridStamp,
        ...transport.dispatch(),
        transport:transport.summary()});
@@ -306,17 +340,19 @@ export async function openSabyIndividualCard(p,row,settings,{emit=()=>{},timing=
    };
    await submit();
    let state=await waitResult(s=>available(s)||silent(s)),expanded=false,widened=false;
-   // Actual 62c7221 trace showed two inputs filled correctly with an
-   // unchanged/foreign 40-row grid and no exact candidate. Reuse the
-   // already proven bounded cold search recovery, NOT another filter
-   // reset. Never repeat an observed dispatched query or a positive
-   // result. The ordinary search is read-only.
-   if(silent(state||await readDirectSabyCatalog(p,inn))){
-     // One last read before discarding a mounted document. A delayed
+   // A warm list can restore its empty search input after Enter. Recover
+   // only an unchanged grid in the same scope, and only before any send.
+   if(silent(state||await readList())){
+     // One last read before recovery. A delayed
      // response, positive row, changed input or blocked session wins.
-     const fresh=await readDirectSabyCatalog(p,inn);
+     const fresh=await readList();
      if(blocked()||fresh?.serviceError)fail("search_service_unavailable","systemic");
      if(!silent(fresh)){
+       state=await waitResult();
+     }else if(returning){
+       silentRecovered=true;stage="silent_query_recovery";
+       emit({stage:"silent_query_recovery",mode:"same_document",input_empty:fresh.inputEmpty,new_export:false});
+       await submit(true);
        state=await waitResult();
      }else{
        silentRecovered=true;stage="silent_query_recovery";

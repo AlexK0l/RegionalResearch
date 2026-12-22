@@ -195,3 +195,56 @@ test("the read-only list probe never widens the account scope or opens an active
     e=>e?.code==="search_zero_unconfirmed");
   assert.deepEqual(await p.evaluate(()=>trace),["search"]);
 });
+
+test("return from detail: a cleared input on a parked grid recovers in place and sends the INN once",
+ {skip:!enabled,timeout:35000},async t=>{
+  const {rememberSabyCatalogOrigin}=await import("../src/sabyCatalogNavigation.js");
+  const p=await fixture(t,"active");
+  const events=[],detail="https://profile.saby.ru/page/contractor-info?id=11111111-1111-4111-8111-111111111111";
+  const stamp=await p.evaluate(({detail})=>{
+    const a=document.createElement("a");
+    a.dataset.qa="Компании";a.dataset.name="company-list-prof";a.href="/page/company-list-prof";
+    a.className="NavigationPanels-Accordion__item NavigationPanels-Accordion__item_level-1 NavigationPanels-Accordion__prevent-default";
+    a.innerHTML='<span data-qa="NavigationPanels-Accordion__title">Компании</span>';
+    document.body.prepend(a);
+    document.querySelector("#catalog").hidden=true;
+    document.querySelector("#card").hidden=false;
+    history.replaceState({},"",detail);
+    a.onclick=e=>{
+      e.preventDefault();window.trace.push("companies");
+      history.replaceState({},"","/page/company-list-prof");
+      document.querySelector("#card").hidden=true;
+      document.querySelector("#catalog").hidden=false;
+      // The URL and input are ready well before the first usable row.
+      setTimeout(()=>{document.querySelector("#other").hidden=false;},950);
+    };
+    const q=document.querySelector("#query"),handler=q.onkeydown;
+    q.onkeydown=e=>{
+      if(e.key!=="Enter")return;
+      if(document.querySelector("#other").hidden)window.trace.push("too_early");
+      window.trace.push("lost");
+      const replacement=q.cloneNode();replacement.value="";
+      replacement.onkeydown=e=>{
+        if(e.key!=="Enter")return;
+        fetch("/fixture-search",{method:"POST",body:e.target.value}).then(()=>handler({key:"Enter"}));
+      };
+      q.replaceWith(replacement);
+    };
+    return performance.timeOrigin;
+  },{detail});
+  let sent=0,documents=0;
+  p.on("request",r=>{if(r.isNavigationRequest())documents++;});
+  await p.route("**/fixture-search",r=>{
+    assert.equal(r.request().postData(),inn);sent++;
+    return r.fulfill({body:"ok"});
+  });
+  assert(rememberSabyCatalogOrigin(p,URL,detail,{stamp,inn:foreign}));
+  const r=await openSabyIndividualCard(p,{"ИНН":inn,"Организация":name,"КПП":kpp},settings,
+    {readOnlyScope:true,emit:e=>events.push(e)});
+  assert.equal(r.identity.kpp,kpp);
+  assert.deepEqual([sent,documents],[1,0]);
+  assert.deepEqual(await p.evaluate(()=>trace),["companies","lost","search","card"]);
+  assert.deepEqual(events.filter(e=>e.stage==="silent_query_recovery").map(e=>e.mode),["same_document"]);
+  assert.equal(events.filter(e=>e.stage==="query_dispatched").length,1);
+  assert.equal(events.find(e=>e.stage==="query_proof").exact_dispatch_observed,true);
+});

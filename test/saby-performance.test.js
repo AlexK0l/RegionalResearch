@@ -500,9 +500,14 @@ test("eight production searches on one page bind each new INN and KPP without an
   const rows=sampleOwners(tickets,plan);
   assert.throws(()=>sampleOwners(tickets.slice(0,7),plan),/SAMPLE/);
   assert.throws(()=>sampleOwners([...tickets,tickets[0]],plan),/ROSTER/);
-  let url=list,typed="",target="",clicks=0,checks=0;
+  let url=list,typed="",target="",clicks=0,checks=0,shell=0;
   const visits=[],searches=[];
   const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
+    elementHandle:async()=>({...loc,dispose:async()=>{},evaluate:async(fn,o)=>{
+      assert.equal(fn.name,"liveDirectInput");
+      assert.equal(o.stamp,88);
+      return !shell&&(!o.expected||typed===o.expected);
+    }}),
     fill:async value=>{typed=value;},press:async key=>{
       assert.equal(key,"Enter");target=typed;searches.push(target);
       // Six complete responses, one request still in flight, one
@@ -520,6 +525,10 @@ test("eight production searches on one page bind each new INN and KPP without an
     click:async()=>{url=detail.replace("11111111-",target.slice(2)+"-");}};
   const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>loc,waitForURL:async()=>{},waitForTimeout:async()=>{},
     evaluate:async(fn,opts)=>{
+      if(fn.name==="inspectDirectSabyCatalogDOM"&&shell>0){
+        shell--;
+        return {documentStamp:88,busy:false,panelOpen:false,visibleRows:0,innCells:0,rows:[]};
+      }
       if(fn.name==="inspectDirectSabyCatalogDOM")return {documentStamp:88,busy:false,panelOpen:false,
         serviceError:false,inputExact:opts.inn===target,visibleRows:1,innCells:1,chips:0,capped:false,
         explicitEmpty:false,restrictions:[],gridStamp:target,rows:opts.inn===target?[{display:title,branch:false}]:[]};
@@ -530,7 +539,7 @@ test("eight production searches on one page bind each new INN and KPP without an
       return 88;
     },
     evaluateHandle:async(fn,{stamp})=>({dispose:async()=>{},asElement:()=>fn===findSabyCompaniesLink?{
-      click:async()=>{assert.equal(stamp,88);clicks++;url=list;}
+      click:async()=>{assert.equal(stamp,88);clicks++;url=list;shell=clicks%2?3:0;}
     }:null})});
   const result=await testCompaniesList({page,rows,settings:{timeoutMs:8000},check:async()=>{checks++;},
     announce:(k,o)=>visits.push([k,o])});
@@ -540,10 +549,165 @@ test("eight production searches on one page bind each new INN and KPP without an
   assert(!JSON.stringify(visits).includes("77000000"));
   assert.equal(result.requests_observed,7);
   assert.equal(result.http_completed,6);
+  assert.equal(visits.filter(([,v])=>v.hydrated).length,4);
   assert.equal(result.changed_grids,8);
   assert.equal(result.exact_results,8);
   assert.deepEqual(result.transport,{http_complete:6,http_in_flight:1,unobserved:1});
   assert.equal(visits[6][1].query,"dispatched_and_changed");
   assert.equal(visits[7][1].query,"changed_grid_only");
   assert.equal(visits.at(-1)[0],"LIST_RESULT");
+});
+
+test("return input is pinned across fill/Enter and a send during fill prevents a second submission",async()=>{
+  for(const mode of ["success","remount","http","ws","late","lost_route"]){
+    const p=new EventEmitter(),o=observeSabySearchTransport(p,inn,{armed:false});
+    const socket=Object.assign(new EventEmitter(),{url:()=>"wss://profile.saby.ru/ws"});
+    p.emit("websocket",socket);
+    let acquired=0,disposed=0,pressed=0,filled=0,listRoute=true;
+    const run=await submitSabyCompanySearch(p,inn,{
+      findSearch:async()=>({field:{}}),isListRoute:()=>listRoute,wait:async()=>{},
+      pinInput:async()=>{acquired++;return {
+        fill:async()=>{filled++;
+          if(mode==="http")p.emit("request",req);
+          if(mode==="ws")socket.emit("framesent",{payload:inn});
+        },press:async()=>{pressed++;},dispose:async()=>{disposed++;}
+      };},
+      checkInput:async()=>{
+        if(mode==="late")p.emit("request",req);
+        if(mode==="lost_route")listRoute=false;
+        return mode!=="remount"||acquired===2;
+      },beforeFirstFill:()=>o.arm(),dispatchSeen:()=>o.hasExactInnEvidence()
+    });
+    assert.equal(run.ok,mode!=="lost_route");
+    assert.equal(acquired,mode==="remount"?2:1);
+    assert.equal(disposed,acquired);assert.equal(filled,acquired);
+    assert.equal(pressed,["success","remount"].includes(mode)?1:0);
+    o.stop();
+  }
+});
+
+test("cancel a silent retry if a late exact request arrives while rechecking the live grid",async()=>{
+  const p=new EventEmitter(),o=observeSabySearchTransport(p,inn);
+  assert(o.canRetryInput());
+  const run=await submitSabyCompanySearch(p,inn,{isListRoute:()=>true,
+    findSearch:async()=>({field:{fill:async()=>assert.fail("duplicate")}}),
+    beforeFirstFill:async()=>{await Promise.resolve();p.emit("request",req);return o.canRetryInput();},
+    dispatchSeen:()=>o.hasExactInnEvidence()});
+  assert.equal(run.attempts,0);
+  assert.equal(o.dispatch().status,"http_in_flight");
+  p.emit("requestfailed",req);
+  assert.equal(o.canRetryInput(),false);
+  o.arm();
+  const unknown={...req,postData:()=>"unrelated"};
+  p.emit("request",unknown);assert.equal(o.canRetryInput(),false);
+  p.emit("response",{request:()=>unknown,status:()=>429});p.emit("requestfinished",unknown);
+  assert.equal(o.canRetryInput(),false);
+  o.stop();assert.equal(o.canRetryInput(),false);
+});
+
+test("an unsuccessful selection reports the observed send separately from changed rows and exact results",async()=>{
+  const {testCompaniesList}=await import("../scripts/saby-warm-companies.mjs");
+  const events=[];
+  let submitted=false;
+  const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,fill:async()=>{},press:async()=>{
+    submitted=true;
+    p.emit("request",{...req,isNavigationRequest:()=>false});
+  }};
+  const p=Object.assign(new EventEmitter(),{url:()=>list,locator:()=>loc,
+    evaluate:async()=>({documentStamp:88,busy:false,panelOpen:false,inputExact:submitted,
+      visibleRows:7,innCells:7,explicitEmpty:false,gridStamp:"old",rows:[]})});
+  await assert.rejects(testCompaniesList({page:p,settings:{timeoutMs:1},check:async()=>{},
+    rows:[{row:4,source:{"ИНН":inn,"Организация":"Фикстура, ООО"}}],
+    announce:(k,o)=>events.push([k,o])}),/REUSE_NOT_CONFIRMED/);
+  const [[,visit],[,summary]]=events;
+  assert.equal(visit.review,"search_zero_unconfirmed");
+  assert.equal(visit.transport,"http_in_flight");
+  assert.equal(visit.grid,"same");assert.equal(visit.input,"exact");
+  assert.deepEqual([summary.requests_observed,summary.unverified_sent,summary.http_completed,summary.exact_results],[1,1,0,0]);
+  assert(!JSON.stringify(events).includes(inn));
+  assert.equal(p.listenerCount("request"),0);
+});
+
+test("hydrated annual grid in a unique dialog restores the scroll after two matching reads without a redundant third read",async()=>{
+  for(const mode of ["dialog","profile","timeout","wrong_card"]){
+    let moved=false,reads=0,restores=0,changed=false;
+    const waits=[];
+    const page={
+      waitForFunction:async()=>{if(mode==="timeout")throw Error("timeout");},
+      waitForTimeout:async ms=>waits.push(ms),
+      evaluate:async()=>{
+        if(!moved)return {dialogRoots:1,profileScrollNodes:+(mode==="profile"),dialogScrollNodes:1,
+          financeItemMounted:true,financeNodes:0,financeHeadings:0,reportFound:false,
+          employeeTexts:["8"],years:[],revenueRows:[]};
+        reads++;
+        if(mode==="wrong_card"&&reads===2)changed=true;
+        return {...complete(),employeeTexts:[]};
+      },
+      locator:s=>({count:async()=>s.includes("SlidingPanel")?+(mode==="profile"):1,
+        evaluate:async(fn,top)=>{
+          if(top===undefined){moved=true;return 30;}
+          assert.equal(top,30);moved=false;restores++;return true;
+        }})
+    };
+    const run=readSabyFinancials(page,{afterWorkbook:true,sameCard:()=>!changed});
+    if(mode==="wrong_card"){await assert.rejects(run,/CARD_CHANGED/);continue;}
+    const r=await run;
+    assert.equal(r.revenue_rub,460300000);assert.equal(r.employees,8);
+    assert.deepEqual([restores,moved,reads],[1,false,2]);
+    if(mode==="timeout")assert(waits[0]>=500);else assert.deepEqual(waits,[100]);
+  }
+});
+
+test("returning Companies input cleared after Enter retries only the unchanged, silent, same-document search",async()=>{
+  const {openSabyIndividualCard}=await import("../src/sabyIndividualLookup.js");
+  const {findSabyCompaniesLink}=await import("../src/sabyCatalogReturn.js");
+  const kpp="027501001",title="Фикстура, ООО";
+  for(const mode of ["lost","restored","sent","service","changed_grid","changed_document"]){
+    const recover=mode==="lost"||mode==="restored";
+    let url=detail,cleared=false,presses=0,exact=false,issued=false;
+    const steps=[];
+    const loc={filter(){return this;},count:async()=>1,isEditable:async()=>true,
+      elementHandle:async()=>({dispose:async()=>{},evaluate:async()=>true,
+        fill:async value=>{assert.equal(value,next);},press:async()=>{
+          ++presses;cleared=true;
+          if(mode==="sent"||mode==="service"||presses===2){
+            assert.equal(issued,false);issued=true;
+            const r={...req,postData:()=>next};
+            p.emit("request",r);
+            p.emit("response",{request:()=>r,status:()=>mode==="service"?503:200});
+            p.emit("requestfinished",r);
+            if(presses===2){exact=true;cleared=false;}
+          }
+        }}),
+      nth(){return this;},boundingBox:async()=>({width:200,height:28}),
+      click:async()=>{assert.equal(exact,true);url=detail;}};
+    const p=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>loc,waitForURL:async()=>{},
+      evaluateHandle:async fn=>({dispose:async()=>{},asElement:()=>fn===findSabyCompaniesLink?
+        {click:async()=>{url=list;}}:null}),
+      evaluate:async (fn,opts)=>{
+        if(fn.name==="inspectDirectSabyCatalogDOM")return {
+          documentStamp:mode==="changed_document"&&cleared?79:78,busy:false,panelOpen:false,
+          inputExact:exact,inputEmpty:!exact&&mode!=="restored",targetCells:+exact,
+          inputRestored:!exact&&mode==="restored"&&opts.previousInn===inn,
+          visibleRows:1,innCells:1,chips:0,capped:false,
+          explicitEmpty:false,restrictions:[],gridStamp:exact?"result":
+            mode==="changed_grid"&&cleared?"different":"initial",rows:exact?[{display:title,branch:false}]:[]};
+        if(fn.name==="scanSabyPrivateRegistryOwner")return {
+          title,documentStamp:78,text:["Реквизиты","ИНН",next,"КПП",kpp].join("\n")};
+        return 78;
+      }});
+    assert(rememberSabyCatalogOrigin(p,list,detail,{stamp:78,inn}));
+    const run=openSabyIndividualCard(p,{"ИНН":next,"Организация":title,"КПП":kpp},
+      {timeoutMs:recover?9000:1,reuseCatalogHistory:true},{readOnlyScope:true,emit:e=>steps.push(e)});
+    if(recover){
+      const result=await run;
+      assert.equal(result.identity.kpp,kpp);assert.equal(presses,2);
+      assert.deepEqual(steps.filter(s=>s.stage==="silent_query_recovery").map(s=>s.mode),["same_document"]);
+      assert.equal(steps.filter(s=>s.stage==="query_dispatched").length,1);
+    }else{
+      await assert.rejects(run,e=>e.code===(mode==="service"?"search_service_unavailable":"search_zero_unconfirmed"));
+      assert.equal(presses,1);
+    }
+    assert.equal(steps.some(e=>e.stage==="catalog_reload"),false);
+  }
 });

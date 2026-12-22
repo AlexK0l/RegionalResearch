@@ -262,3 +262,42 @@ test("a late menu wakeup still checks uniqueness before expanding or clicking",a
     assert(disposed);
   }
 });
+
+test("late expanded item shares one paint wait and cannot bypass a fresh exact caption count",async()=>{
+  for(const duplicate of [false,true]){
+    const f=toolbarFixture(),locator=f.page.locator.bind(f.page);
+    const waits=[];let ready=false;
+    f.page.locator=selector=>{
+      const result=locator(selector);
+      if(selector!==SABY_EXPORT_UI.menu)return result;
+      const next=result.locator.bind(result);
+      result.locator=selector=>{
+        const item=next(selector);
+        if(selector!==SABY_EXPORT_UI.menuItem)return item;
+        const caption=item.locator.bind(item);
+        item.locator=s=>{
+          const c=caption(s);
+          if(s===SABY_EXPORT_UI.menuCaption)c.count=async()=>!ready?0:duplicate?2:1;
+          return c;
+        };
+        return item;
+      };
+      return result;
+    };
+    f.page.waitForFunction=async(fn,settings,options)=>{
+      assert.equal(settings.captionOnly,true);
+      assert.equal(settings.menu,SABY_EXPORT_UI.menu);
+      assert.equal(options.polling,50);waits.push("paint");ready=true;
+      return {dispose:async()=>waits.push("disposed")};
+    };
+    const open=openSabyExportDialog({...f,verifyOwner:async()=>true});
+    if(duplicate){
+      await assert.rejects(open,/MENU_CHANGED/);
+      assert.deepEqual(f.clicks,["exact-button","expander"]);
+    }else{
+      assert.equal((await open).key,"dialog");
+      assert.deepEqual(f.clicks,["exact-button","expander","caption"]);
+    }
+    assert.deepEqual(waits,["paint","disposed"]);assert.deepEqual(f.waits,[]);
+  }
+});

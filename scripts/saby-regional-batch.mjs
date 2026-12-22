@@ -17,6 +17,7 @@ import {sabyEligibleRows,sabyInn} from "../src/sabyEnrichment.js";
 import {withSabyBrowser} from "../src/sabyBrowser.js";
 import {readPreviousBatch,pinRegionalOrder,inspectExistingRegion} from "./saby-regional-receipt.mjs";
 import {sampleOwners,testCompaniesList} from "./saby-warm-companies.mjs";
+import {inspectHistoryAccess} from "../src/sabyRegionalReceipt.js";
 import * as cold from "./saby-ryazan-cold.mjs";
 import {runAudit} from "./saby-cold-live-audit.mjs";
 
@@ -216,7 +217,8 @@ async function main(){
         await check();
         need(snapshot()===bound&&cold.checkAccount(old,cycleId)===prior,"PENDING_CHANGED");
       };
-      send("PREVIOUS",{selected:pin.count,wait_ms:pin.wait_ms,timeout_window_reached:pin.timeout_window_reached,
+      send("PREVIOUS",{selected:pin.count,requested_utc:new Date(pin.to).toISOString(),
+        wait_ms:pin.wait_ms,timeout_window_reached:pin.timeout_window_reached,
         processing_seen:pin.processing_seen,downloaded_seen:pin.downloaded_seen,provider_key_saved:false});
       const folder=out+"/receipt-review";
       privateDir(folder);
@@ -255,9 +257,15 @@ async function main(){
       await safeList();
       const rows=sampleOwners(json(sweep+"/ledger.json").items,plan);
       send("LIST_START",{owners:rows.length,orders:0,filter_changes:false});
-      summary.list=await withSabyBrowser(({page,settings})=>testCompaniesList({
-        page,settings,rows,check:safeList,announce:send
-      }),{env:{...env,SABY_PROFILE_DIR:fileURLToPath(new URL("../list-profile",import.meta.url))},acceptDownloads:false});
+      summary.list=await withSabyBrowser(async({page,settings})=>{
+        if(lookupOnly&&summary.catalog==="history_not_visible"){
+          // Counts only on the fresh login landing page. Do not follow
+          // generic notification links or start a second export.
+          send("LOGIN_CONTROLS",await page.evaluate(inspectHistoryAccess));
+        }
+        return testCompaniesList({page,settings,rows,check:safeList,announce:send});
+      },{env:{...env,SABY_REUSE_CATALOG_HISTORY_ENABLED:"true",
+        SABY_PROFILE_DIR:fileURLToPath(new URL("../list-profile",import.meta.url))},acceptDownloads:false});
       await safeList();
     }
   }finally{
