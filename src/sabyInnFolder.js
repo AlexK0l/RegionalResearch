@@ -6,6 +6,7 @@ import {sabyEligibleRows, sabyInn} from "./sabyEnrichment.js";
 import {verifiedInnChecksum} from "./sabyMissingInnRecovery.js";
 import {sameRegisteredName} from "./sabyRegisteredName.js";
 import {sameSabyIpFullName} from "./sabyIpOwner.js";
+import {sabyExistingBulkTargetKpp} from "./sabyCompanyRegistryBulkEvidence.js";
 
 function need(ok, code) {
   if (!ok) throw Error("SABY_INN_FOLDER_" + code);
@@ -31,7 +32,36 @@ function makeInputXls(ids) {
   return bytes;
 }
 
+// A checkpoint can supply an independent comparison key. Never derive it
+// from the folder being checked, or use a bare edited KPP as new evidence.
+function bindOwner(row, saved, index) {
+  const inn = sabyInn(row["ИНН"]), name = String(row["Организация"]).trim();
+  const base = {index, inn, name};
+  if (saved && row.__canonical_id && row.__canonical_id !== saved.__canonical_id)
+    return {...base, issue:"checkpoint_row_mismatch"};
+  const original = String(row["КПП"] ?? "").trim();
+  const current = String(saved?.["КПП"] ?? "").trim();
+  const evidence = saved?.__evidence;
+  const keys = [original, current, evidence?.saby?.kpp, evidence?.saby_navigation_hint?.kpp]
+    .map(x => String(x ?? "").trim()).filter(Boolean);
+  if (inn.length === 12) {
+    if (keys.length) return {...base, issue:"ip_kpp"};
+    if (!sameSabyIpFullName(name, name)) return {...base, issue:"ip_name_incomplete"};
+    if (saved && !sameSabyIpFullName(name, saved["Организация"]))
+      return {...base, issue:"checkpoint_name_mismatch"};
+    return {...base, basis:"ip_full_name"};
+  }
+  if (saved && !sameRegisteredName(name, saved["Организация"]))
+    return {...base, issue:"checkpoint_name_mismatch"};
+  if (new Set(keys).size > 1) return {...base, issue:"conflicting_target_kpp"};
+  if (kppFormat(original)) return {...base, basis:"original_kpp", kpp:original};
+  const kpp = saved && sabyExistingBulkTargetKpp({...saved, "КПП":""});
+  if (!kppFormat(kpp)) return {...base, issue:"unconfirmed_target_kpp"};
+  return {...base, basis:"checkpoint_kpp", kpp};
+}
+
 function ownerReview(target, row) {
+  if (target.issue) return target.issue;
   if (typeof row.name !== "string" || !row.name.trim()) return "missing_name";
   if (target.inn.length === 12) {
     if (target.kpp || row.kpp !== "") return "ip_kpp";
@@ -61,14 +91,20 @@ export function planSabyInnFolder({input, cp, region, root, pipelineId, count} =
   need(new Set(ids).size === count, "DUPLICATE");
   const bad = ids.flatMap((inn, i) => valid(inn) ? [] : [i + 1]);
   need(!bad.length, "BAD_INN_AT_" + bad.join("_"));
-  const {eligible} = sabyEligibleRows(input.final_result, {
-    includeAll:true, allCompanyFleets:true, includeFinanceGaps:true
-  });
+  const options = {includeAll:true, allCompanyFleets:true, includeFinanceGaps:true};
+  const {eligible} = sabyEligibleRows(input.final_result, options);
   need(eligible.length === count, "INPUT_COUNT");
+  // Enrichment changes priority order. Never zip the two arrays by index.
+  const saved = new Map();
+  if (Object.hasOwn(cp, "final_result")) {
+    for (const {row} of sabyEligibleRows(cp.final_result, options).eligible)
+      saved.set(sabyInn(row["ИНН"]), row);
+    need(saved.size === count && ids.every(inn => saved.has(inn)), "CHECKPOINT_MEMBERSHIP");
+  }
   const targets = new Map(eligible.map(({row}, i) => {
     const inn = ids[i];
     need(sabyInn(row["ИНН"]) === inn, "INPUT_DRIFT");
-    return [inn, {index:i + 1, inn, kpp:String(row["КПП"] ?? "").trim(), name:String(row["Организация"])}];
+    return [inn, bindOwner(row, saved.get(inn), i + 1)];
   }));
   const digest = createHash("sha256").update(JSON.stringify(["saby_inn_folder_v1", [...ids].sort()])).digest("hex");
 
@@ -99,8 +135,16 @@ export function planSabyInnFolder({input, cp, region, root, pipelineId, count} =
     return {enumerated, exactMembership, exactSelection:exactMembership &&
       selectedCount === count && marked === count, invalid, unexpected, duplicates, missing, reviews};
   }
+  function ownerPreflight() {
+    const report = {original_kpp:0, checkpoint_kpp:0, ip_full_name:0, reviews:[]};
+    for (const target of targets.values()) {
+      if (target.issue) report.reviews.push({position:target.index, reason:target.issue});
+      else report[target.basis]++;
+    }
+    return report;
+  }
   return Object.freeze({
-    count, digest, compare,
+    count, digest, compare, ownerPreflight,
     // Only the text INN column belongs in the prospective XLS import.
     // Keep identifiers out of default JSON/log output.
     inputXls:() => makeInputXls(ids)

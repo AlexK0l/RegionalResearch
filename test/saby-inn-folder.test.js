@@ -122,3 +122,86 @@ test("set equality does not resolve a branch, an unknown KPP or an incomplete IP
   view.rows.at(-1).kpp = "001001003";
   assert.equal(plan.compare("separate", view).reviews.at(-1).reason, "ip_kpp");
 });
+
+function withCheckpoint() {
+  const {args, view} = fixture();
+  for (const row of args.input.final_result.direct_buyers) delete row["КПП"];
+  args.cp.final_result = structuredClone(args.input.final_result);
+  const saved = args.cp.final_result.direct_buyers;
+  for (const [i, row] of saved.slice(0, -1).entries()) {
+    row.__evidence = {saby:{inn:row["ИНН"], kpp:view.rows[i].kpp,
+      source_url:"https://profile.saby.ru/page/contractor-info", collection:{contacts:"collected"}}};
+  }
+  return {args, view, saved};
+}
+
+test("a saved company key is matched by INN after priority reordering and never enters the upload", () => {
+  const {args, view, saved} = withCheckpoint();
+  saved[0].__evidence.saby.kpp = view.rows[0].kpp = "002002002";
+  saved.reverse();
+  const before = structuredClone(args), plan = planSabyInnFolder(args);
+  assert.deepEqual(plan.ownerPreflight(), {original_kpp:0, checkpoint_kpp:412, ip_full_name:1, reviews:[]});
+  assert.deepEqual(plan.compare("separate", view).reviews, []);
+  view.rows[0].kpp = "001001001";
+  assert.deepEqual(plan.compare("separate", view).reviews, [{position:1, reason:"kpp_mismatch"}]);
+  const sheet = XLSX.read(plan.inputXls(), {type:"buffer"}).Sheets["ИНН"];
+  assert.deepEqual(XLSX.utils.sheet_to_json(sheet, {header:1}), [["ИНН"], ...ids.map(x=>[x])]);
+  assert.deepEqual(args, before);
+});
+
+test("a folder KPP, edited value, foreign claim or external page cannot establish an expected KPP", () => {
+  const {args, view, saved} = withCheckpoint();
+  delete saved[0].__evidence;
+  delete saved[1].__evidence;
+  saved[1]["КПП"] = view.rows[1].kpp;
+  saved[2].__evidence.saby.inn = ids[3];
+  saved[3].__evidence.saby.source_url = "https://example.org/";
+  const plan = planSabyInnFolder(args), check = plan.ownerPreflight();
+  assert.equal(check.checkpoint_kpp, 408);
+  assert.deepEqual(check.reviews, [1,2,3,4].map(position=>({position,reason:"unconfirmed_target_kpp"})));
+  assert.deepEqual(plan.compare("separate", view).reviews, check.reviews);
+  check.reviews.length = 0;
+  assert.equal(plan.ownerPreflight().reviews.length, 4);
+});
+
+test("KPP conflicts, replacement owners and incomplete IP names stay in the set and require review", () => {
+  const {args, view, saved} = withCheckpoint();
+  const source = args.input.final_result.direct_buyers;
+  source[0]["КПП"] = "002002002";
+  saved[1]["КПП"] = "003003003";
+  saved[2]["Организация"] = "ЗАО Подмена";
+  source[3].__canonical_id = "source";
+  saved[3].__canonical_id = "other";
+  source.at(-1)["Организация"] = "ИП Васильев В.В.";
+  const plan = planSabyInnFolder(args), result = plan.compare("separate", view);
+  assert.equal(result.exactMembership, true);
+  assert.deepEqual(result.reviews, [
+    {position:1,reason:"conflicting_target_kpp"}, {position:2,reason:"conflicting_target_kpp"},
+    {position:3,reason:"checkpoint_name_mismatch"}, {position:4,reason:"checkpoint_row_mismatch"},
+    {position:413,reason:"ip_name_incomplete"}]);
+  assert.deepEqual(result.reviews, plan.ownerPreflight().reviews);
+  assert.equal(plan.inputXls().length > 0, true);
+});
+
+test("the saved result must cover exactly the input owners even if the plan array is intact", () => {
+  for (const inn of [ids[1], synthetic(900)]) {
+    const {args, saved} = withCheckpoint();
+    saved[0]["ИНН"] = inn;
+    assert.throws(() => planSabyInnFolder(args), /CHECKPOINT_MEMBERSHIP/);
+  }
+});
+
+test("a Saby navigation hint must belong to this exact record and agree with any card KPP", () => {
+  const {args, saved} = withCheckpoint();
+  for (const [i, row] of saved.slice(0, 3).entries()) {
+    if (i < 2) delete row.__evidence.saby;
+    row.__evidence.saby_navigation_hint = {inn:row["ИНН"], name:row["Организация"],
+      kpp:i === 2 ? "003003003" : "001001001", verified_at:"2020-01-01T00:00:00Z",
+      source_url:"https://profile.saby.ru/page/contractor-info?id=11111111-2222-4333-8444-555555555555"};
+  }
+  saved[1].__evidence.saby_navigation_hint.name = "Другая компания";
+  const preflight = planSabyInnFolder(args).ownerPreflight();
+  assert.equal(preflight.checkpoint_kpp, 410);
+  assert.deepEqual(preflight.reviews, [
+    {position:2, reason:"unconfirmed_target_kpp"}, {position:3, reason:"conflicting_target_kpp"}]);
+});
