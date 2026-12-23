@@ -6,20 +6,20 @@ import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {withSabyBrowser} from "../src/sabyBrowser.js";
 import {CATALOG,openCatalogDocument,catalogErrorCode} from "../src/sabyBulkCatalogUi.js";
-import {DIRECT_CATALOG_INPUT,activateDirectInput,pinDirectInput,readDirectSabyCatalog,returnedCatalogReady} from "../src/sabyDirectSearchCatalog.js";
+import {DIRECT_CATALOG_INPUT,readDirectSabyCatalog,returnedCatalogReady} from "../src/sabyDirectSearchCatalog.js";
 import {observeSabySearchTransport} from "../src/sabySearchTransport.js";
-import {submitSabyCompanySearch} from "../src/sabySearch.js";
+import {scanSabyTitleLinks} from "../src/sabyHeadOffice.js";
+import {scope,auditSearch,titleEvidence,namePattern} from "./saby-collision-search.mjs";
 import {markScope} from "./saby-mark-413.mjs";
 import {readMarkHistory,collisionPlan,evidence,inspectCollisionRows,requireAudit as need} from "../src/sabyMarkCollisions.js";
 
 const send=(kind,data)=>fs.writeSync(1,"COLLISION_"+kind+" "+JSON.stringify(data)+"\n");
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-const scope=v=>[v.documentStamp,v.rawChips,v.defaults,v.restrictions];
 const inc=(x,k)=>{x[k]=(x[k]||0)+1;};
 const field=DIRECT_CATALOG_INPUT;
 
 export async function inspectSkipped(page,work,check,report=send){
-  const stats={checked:0,total:work.length,outcomes:{},scope:{},signals:{},transport:{},new_orders:0,mark_actions:0};
+  const stats={checked:0,total:work.length,outcomes:{},scope:{},signals:{},transport:{},title_paths:{company:{},ip:{}},name_patterns:{},reacquired:0,late:0,unconfirmed:0,new_orders:0,mark_actions:0};
   const start=Date.now();
   let stamp,previous="",misses=0;
   const guard=async()=>{
@@ -27,7 +27,7 @@ export async function inspectSkipped(page,work,check,report=send){
     need(page.url()===CATALOG,"ROUTE");
     if(stamp)need(await page.evaluate(()=>performance.timeOrigin)===stamp[0],"DOCUMENT");
   };
-  async function snapshot(inn,prior,tx){
+  async function snapshot(inn,prior,tx,detail={}){
     const until=Date.now()+16000;
     let last;
     do{
@@ -35,6 +35,10 @@ export async function inspectSkipped(page,work,check,report=send){
       const v=await readDirectSabyCatalog(page,inn);
       if(tx){
         const net=tx.summary();
+        Object.assign(detail,{readable:!!v,busy:v?.busy,exact:v?.inputExact,
+          changed:!!v&&prior.gridStamp!==v.gridStamp,matches:v?.targetCells,empty:v?.explicitEmpty,
+          settled:tx.hasSettledExactInnResponse()});
+        need(!["http_failed","http_non_success"].includes(tx.dispatch().status),"HTTP_FAILED");
         need(!net.http_401&&!net.http_403&&!net.http_429&&!net.http_5xx,"HTTP_BLOCK");
       }
       if(v&&returnedCatalogReady(v)&&v.filterVisible){
@@ -46,8 +50,9 @@ export async function inspectSkipped(page,work,check,report=send){
           if(observed&&observed.doc===v.documentStamp&&v.visibleRows===observed.visible&&
             v.targetCells===observed.rows.length&&(!tx||tx.hasSettledExactInnResponse())&&
             (!prior||v.gridStamp!==prior.gridStamp)&&(!inn||observed.rows.length)){
-            const sample={observed,grid:v.gridStamp,stamp:scope(v)};
-            if(same(last,sample))return {v,observed};
+            const titles=inn?await page.evaluate(scanSabyTitleLinks,{inn,doc:observed.doc,field}):[];
+            const sample={observed,titles,grid:v.gridStamp,stamp:scope(v)};
+            if(same(last,sample)&&(!tx||tx.hasSettledExactInnResponse()))return {v,observed,titles};
             last=sample;
           }else last=undefined;
         }else last=undefined;
@@ -70,19 +75,29 @@ export async function inspectSkipped(page,work,check,report=send){
     const {inn,position}=t;
     const tx=observeSabySearchTransport(page,inn,{armed:false});
     try{
-      const input=()=>page.locator(field).filter({visible:true});
-      const focus=(handle,afterFill)=>activateDirectInput(handle,{stamp:stamp[0],expected:inn,
-        previousInn:previous,afterFill,dispatchSeen:tx.hasExactInnEvidence});
-      const sent=await submitSabyCompanySearch(page,inn,{
-        isListRoute:()=>page.url()===CATALOG,findSearch:async()=>({field:await input().count()===1?input():null}),
-        maxAttempts:1,pinInput:f=>pinDirectInput(f,stamp[0]),prepareInput:f=>focus(f,false),
-        checkInput:async f=>(await focus(f,true))==="exact",beforeFirstFill:()=>tx.arm(),dispatchSeen:tx.hasExactInnEvidence});
-      need(sent.ok,"SEARCH");
-      const result=await snapshot(inn,before,tx);
+      if(!stats.checked)report("FIRST",{position,stage:"input"});
+      const sent=await auditSearch({page,target:t,previous,before,tx,guard,report});
+      if(sent.retried)stats.reacquired++;
+      if(sent.late)stats.late++;
+      const detail={};
+      let result;
+      try{result=await snapshot(inn,before,tx,detail);}
+      catch(error){
+        report("RESULT_ERROR",{...sent.diagnostics(),...detail});
+        throw error;
+      }
       const wire=tx.dispatch();
+      if(!result){
+        stats.unconfirmed++;
+        report("UNCONFIRMED",{...sent.diagnostics(),...detail});
+      }
       inc(stats.transport,wire.status);
       const row=result?evidence(t,result.observed):{reason:"grid_or_response_unconfirmed",coverage:"unconfirmed"};
-      report("ROW",{position,transport:wire.status,...row});
+      const links=result?titleEvidence(t,result.observed,result.titles):{binding:"unconfirmed"};
+      inc(stats.title_paths[inn.length===10?"company":"ip"],links.binding);
+      const pattern=result?namePattern(t,result.observed):"unconfirmed";
+      inc(stats.name_patterns,pattern);
+      report("ROW",{position,transport:wire.status,...row,...links,pattern});
       inc(stats.outcomes,row.reason);inc(stats.scope,row.coverage);
       for(const field of ["same_caption","by_name","by_card","by_kpp","kpp_labels","links","branch_signs","head_signs","inactive_signs"])
         if(row[field])inc(stats.signals,field);
@@ -93,6 +108,15 @@ export async function inspectSkipped(page,work,check,report=send){
       stats.checked++;
       if(stats.checked===1||stats.checked%10===0||stats.checked===work.length)
         report("PROGRESS",{done:stats.checked,total:work.length,seconds:Math.round((Date.now()-start)/1000)});
+      // An unrelated cancelled request can make an otherwise complete
+      // search unprovable. Never use its rows. Only continue from the
+      // exact, idle input after all HTTP work for this identifier ended.
+      if(!result){
+        const net=tx.summary();
+        need(detail.exact===true&&!detail.busy&&wire.status!=="http_in_flight"&&
+          net.exact_inn_async_requests>0&&net.exact_inn_async_requests===net.exact_inn_successful_responses,
+          "UNCONFIRMED_QUERY");
+      }
       need(misses<3,"REPEATED_UNCONFIRMED");
     }finally{tx.stop();}
   }
@@ -125,7 +149,7 @@ async function main(){
     send("PRESERVED",{cursor:true,results:true,receipts:310,retained_files:14,pending_unchanged:true});
   }
   need(!unexpected,"BROWSER");
-  send("DONE",result);
+  send(result.unconfirmed?"PARTIAL":"DONE",result);
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   main().catch(e=>{
