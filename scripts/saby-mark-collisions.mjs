@@ -10,6 +10,7 @@ import {DIRECT_CATALOG_INPUT,readDirectSabyCatalog,returnedCatalogReady} from ".
 import {observeSabySearchTransport} from "../src/sabySearchTransport.js";
 import {scanSabyTitleLinks} from "../src/sabyHeadOffice.js";
 import {scope,auditSearch,titleEvidence,namePattern} from "./saby-collision-search.mjs";
+import {prepareCollisionSession} from "./saby-collision-auth.mjs";
 import {markScope} from "./saby-mark-413.mjs";
 import {readMarkHistory,collisionPlan,evidence,inspectCollisionRows,requireAudit as need} from "../src/sabyMarkCollisions.js";
 
@@ -137,13 +138,15 @@ async function main(){
   send("COVERAGE",stats);
   let result,unexpected=false;
   try{
-    result=await withSabyBrowser(async({page})=>{
+    result=await withSabyBrowser(async({page,settings})=>{
       page.on("popup",()=>{unexpected=true;});
       page.on("download",f=>{unexpected=true;void f.cancel().catch(()=>{});});
-      await check();
+      const guard=async()=>{need(!unexpected,"BROWSER");await check();};
+      await guard();
+      await prepareCollisionSession(page,settings,guard,send);
       await openCatalogDocument(page);
-      return inspectSkipped(page,work,async()=>{need(!unexpected,"BROWSER");await check();});
-    },{env,acceptDownloads:false});
+      return inspectSkipped(page,work,guard);
+    },{env,acceptDownloads:false,autoLogin:false});
   }finally{
     verify();
     send("PRESERVED",{cursor:true,results:true,receipts:310,retained_files:14,pending_unchanged:true});

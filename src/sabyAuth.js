@@ -265,7 +265,7 @@ async function requireManual(allowManual, message) {
  * Existing sessions are preferred. Credentials are used only on the
  * canonical first-party HTTPS sign-in page and never echoed to logs.
  */
-export async function authenticateSaby(page, settings, {allowManual = false, onPhase = null} = {}) {
+export async function authenticateSaby(page, settings, {allowManual = false, onPhase = null, navigationAudit = null} = {}) {
   // Only phase identifiers reach logs; never usernames, passwords or URLs.
   const phase = label => { if (typeof onPhase === "function") onPhase(label); };
   phase("start");
@@ -276,7 +276,14 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   if (!configured) return {status:"not_configured"};
   const timeoutMs = Math.max(15000, Math.min(90000, Number(settings.timeoutMs) || 45000));
 
-  await openTrustedPage(page, PROFILE_URL, timeoutMs);
+  // Only the isolated list diagnostic opts in. Keep auth form submission
+  // in this single workflow regardless of the initial page load outcome.
+  const open=async(url,step)=>{
+    if(!navigationAudit)return openTrustedPage(page,url,timeoutMs);
+    const {auditSabyNavigation}=await import("./sabyAuthNavigation.js");
+    return auditSabyNavigation(page,url,step,timeoutMs,navigationAudit);
+  };
+  await open(PROFILE_URL,"initial");
   if (await waitProfileSearch(page, 4500)) {
     phase("existing_session");
     return {status:"existing_session"};
@@ -286,7 +293,7 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   // `ret=profile.saby.ru/...` target. Navigating to a different login URL
   // would throw away the return URL and can break an otherwise valid flow.
   if (!trustedSabyLoginUrl(page.url())) {
-    await openTrustedPage(page, AUTH_URL, timeoutMs);
+    await open(AUTH_URL,"login");
   }
   // Only the canonical Saby/SBIS sign-in paths are allowed.
   if (!trustedSabyLoginUrl(page.url())) {
@@ -390,7 +397,7 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   if (trustedSabyLoginUrl(page.url())) {
     return requireManual(allowManual, "Saby не подтвердил вход");
   }
-  await openTrustedPage(page, PROFILE_URL, timeoutMs);
+  await open(PROFILE_URL,"return");
   if (await waitProfileSearch(page, 8000)) {
     phase("authenticated");
     return {status:"authenticated"};
