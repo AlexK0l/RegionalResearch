@@ -25,11 +25,11 @@ function bytes(file){
 }
 const json=f=>JSON.parse(bytes(f));
 
-async function main(){
-  process.umask(0o077);
-  need(process.argv.length===4&&process.argv[3]==="--marks-only"&&process.getuid()!==0&&
-    process.cwd()==="/opt/regionalresearch","INVOCATION");
-  const cfg=coldRuntime.readConfig(process.argv[2]);
+// Shared pins for isolated experiments. The only paths returned to the
+// browser are fresh temporary profile settings.
+export async function markScope(pid){
+  need(process.getuid()!==0&&process.cwd()==="/opt/regionalresearch","INVOCATION");
+  const cfg=coldRuntime.readConfig(pid);
   const account=sabyRegistryAccount(cfg.SABY_LOGIN);
   const meta=json(run+".json"),cp=readProgress(run+"/progress.json");
   const input=json(run+"/input.json"),resume=json(run+"/resume-started.json");
@@ -77,6 +77,18 @@ async function main(){
   need(!fs.existsSync(profile)&&profile.startsWith("/tmp/rr-saby-marks."),"FRESH_PROFILE");
   const env={SABY_PROFILE_DIR:profile,SABY_HEADLESS:"false",SABY_BROWSER_CHANNEL:cfg.SABY_BROWSER_CHANNEL,
     SABY_LOGIN:cfg.SABY_LOGIN,SABY_PASSWORD:cfg.SABY_PASSWORD,SABY_REUSE_CATALOG_HISTORY_ENABLED:"true"};
+  const verify=()=>{
+    need(before===pin()&&unchanged()===originalStats,"SOURCE_CHANGED");
+    verifyReceipts();
+  };
+  return {plan,cp,items,check,env,verify};
+}
+
+async function main(){
+  process.umask(0o077);
+  need(process.argv.length===4&&process.argv[3]==="--marks-only"&&process.getuid()!==0&&
+    process.cwd()==="/opt/regionalresearch","INVOCATION");
+  const {plan,check,env,verify}=await markScope(process.argv[2]);
   send("START",{mode:"marks_only",planned:plan.length,companies:400,ip:13,known_kpp:plan.filter(t=>t.kpp).length,
     isolated:true,attempts:411,receipts:310,pending:true,new_orders:0});
   let stop=false,alert=false,last=Date.now(),current={phase:"login"};
@@ -103,8 +115,7 @@ async function main(){
     },{env,acceptDownloads:false});
   }finally{
     clearInterval(timer);
-    need(before===pin()&&unchanged()===originalStats,"SOURCE_CHANGED");
-    verifyReceipts();
+    verify();
     send("PRESERVED",{cursor:true,results:true,receipts:310,retained_files:14,pending_unchanged:true});
   }
   need(!alert,"UNEXPECTED_BROWSER_ACTION");
