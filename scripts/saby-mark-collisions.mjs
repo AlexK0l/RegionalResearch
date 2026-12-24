@@ -1,5 +1,6 @@
 // One first-party search per skipped position. The operations panel stays
-// closed. No result clicks, no selection control, no export or continuation.
+// closed. No selection control, no export or continuation.
+// --audit-rows checks a new, exact search before each cell visit.
 // --inspect-heads additionally reads up to three linked pairs in fresh tabs.
 import fs from "node:fs";
 import path from "node:path";
@@ -11,6 +12,7 @@ import {DIRECT_CATALOG_INPUT,readDirectSabyCatalog,returnedCatalogReady} from ".
 import {observeSabySearchTransport} from "../src/sabySearchTransport.js";
 import {scanSabyTitleLinks} from "../src/sabyHeadOffice.js";
 import {scope,auditSearch,titleEvidence,namePattern} from "./saby-collision-search.mjs";
+import {priorCandidates,rowAudit} from "./saby-row-owner.mjs";
 import {headSampleAudit} from "./saby-collision-heads.mjs";
 import {markScope} from "./saby-mark-413.mjs";
 import {readMarkHistory,collisionPlan,evidence,inspectCollisionRows,requireAudit as need} from "../src/sabyMarkCollisions.js";
@@ -20,9 +22,12 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const inc=(x,k)=>{x[k]=(x[k]||0)+1;};
 const field=DIRECT_CATALOG_INPUT;
 
-export async function inspectSkipped(page,work,check,report=send,{heads=false}={}){
+export async function inspectSkipped(page,work,check,report=send,{heads=false,cards=false}={}){
   const stats={checked:0,total:work.length,outcomes:{},scope:{},signals:{},transport:{},title_paths:{company:{},ip:{}},name_patterns:{},reacquired:0,late:0,unconfirmed:0,new_orders:0,mark_actions:0};
   const start=Date.now();
+  need(!heads||!cards,"ONE_MODE");
+  const audit=cards?rowAudit(page,check,report):null;
+  if(audit)stats.cards=audit.stats;
   const sample=heads?headSampleAudit(page):null;
   if(sample)stats.head_checks=sample.stats;
   let stamp,previous="",misses=0;
@@ -117,7 +122,13 @@ export async function inspectSkipped(page,work,check,report=send,{heads=false}={
         if(row[field])inc(stats.signals,field);
       if(result&&row.rows!==row.prior_matches)inc(stats.signals,"count_changed");
       if(result&&row.rows===1)inc(stats.signals,"now_single");
-      previous=inn;
+      if(audit){
+        try{previous=await audit.run(t,result,tx,guard);}
+        catch(error){
+          report("CARD_STOP",{position,code:catalogErrorCode(error,"CARD"),counts:audit.stats});
+          throw error;
+        }
+      }else previous=inn;
       misses=result?0:misses+1;
       stats.checked++;
       if(stats.checked===1||stats.checked%10===0||stats.checked===work.length)
@@ -139,16 +150,20 @@ export async function inspectSkipped(page,work,check,report=send,{heads=false}={
 }
 async function main(){
   process.umask(0o077);
-  need(process.argv.length===4&&["--inspect-skips","--inspect-heads"].includes(process.argv[3]),"MODE");
+  need(process.argv.length===4&&["--inspect-skips","--inspect-heads","--audit-rows"].includes(process.argv[3]),"MODE");
   const heads=process.argv[3]==="--inspect-heads";
-  const history=readMarkHistory(fs.readFileSync(0,"utf8"));
+  const cards=process.argv[3]==="--audit-rows",raw=fs.readFileSync(0,"utf8");
+  const history=readMarkHistory(cards?raw.split(/\r?\n/u).filter(x=>x.startsWith("MARK413_")).join("\n"):raw);
   send("PREVIOUS",history.summary);
   if(!history.ready){
     send("OFFLINE_ONLY",{reason:"retention_cleanup_or_final_result_not_proven",new_orders:0,mark_actions:0});
     return;
   }
   const {plan,cp,items,env,check,verify}=await markScope(process.argv[2]);
-  const {work,stats}=collisionPlan(history,plan,cp,items);
+  const {work:all,stats}=collisionPlan(history,plan,cp,items);
+  const work=cards?priorCandidates(raw,all):all;
+  if(cards)send("ROW_PLAN",{selected:work.length,branch_peers:78,mixed_peers:8,excluded:all.length-work.length,
+    saved_route_and_kpp:work.filter(t=>t.route&&t.kpp).length,orders:0,marks:0});
   send("COVERAGE",stats);
   let result,unexpected=false;
   try{
@@ -158,8 +173,8 @@ async function main(){
       const guard=async()=>{need(!unexpected,"BROWSER");await check();};
       await guard();
       await openCatalogDocument(page);
-      send("CATALOG_READY",{targets:work.length,heads});
-      return inspectSkipped(page,work,guard,send,{heads});
+      send("CATALOG_READY",{targets:work.length,heads,cards});
+      return inspectSkipped(page,work,guard,send,{heads,cards});
     },{env,acceptDownloads:false});
   }finally{
     verify();
