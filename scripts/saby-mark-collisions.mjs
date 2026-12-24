@@ -1,5 +1,6 @@
 // One first-party search per skipped position. The operations panel stays
 // closed. No result clicks, no selection control, no export or continuation.
+// --inspect-heads additionally reads up to three linked pairs in fresh tabs.
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -10,6 +11,7 @@ import {DIRECT_CATALOG_INPUT,readDirectSabyCatalog,returnedCatalogReady} from ".
 import {observeSabySearchTransport} from "../src/sabySearchTransport.js";
 import {scanSabyTitleLinks} from "../src/sabyHeadOffice.js";
 import {scope,auditSearch,titleEvidence,namePattern} from "./saby-collision-search.mjs";
+import {headSampleAudit} from "./saby-collision-heads.mjs";
 import {markScope} from "./saby-mark-413.mjs";
 import {readMarkHistory,collisionPlan,evidence,inspectCollisionRows,requireAudit as need} from "../src/sabyMarkCollisions.js";
 
@@ -18,9 +20,11 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const inc=(x,k)=>{x[k]=(x[k]||0)+1;};
 const field=DIRECT_CATALOG_INPUT;
 
-export async function inspectSkipped(page,work,check,report=send){
+export async function inspectSkipped(page,work,check,report=send,{heads=false}={}){
   const stats={checked:0,total:work.length,outcomes:{},scope:{},signals:{},transport:{},title_paths:{company:{},ip:{}},name_patterns:{},reacquired:0,late:0,unconfirmed:0,new_orders:0,mark_actions:0};
   const start=Date.now();
+  const sample=heads?headSampleAudit(page):null;
+  if(sample)stats.head_checks=sample.stats;
   let stamp,previous="",misses=0;
   const guard=async()=>{
     await check();
@@ -97,7 +101,17 @@ export async function inspectSkipped(page,work,check,report=send){
       inc(stats.title_paths[inn.length===10?"company":"ip"],links.binding);
       const pattern=result?namePattern(t,result.observed):"unconfirmed";
       inc(stats.name_patterns,pattern);
-      report("ROW",{position,transport:wire.status,...row,...links,pattern});
+      let head;
+      if(sample){
+        const before=sample.stats.opened;
+        try{head=await sample.run(t,result,tx,guard);}
+        catch(error){
+          report("HEAD_STOP",{position,opened:sample.stats.opened-before,code:catalogErrorCode(error,"HEAD")});
+          throw error;
+        }
+        if(sample.stats.opened>before)report("HEAD",{position,opened:sample.stats.opened-before,...head});
+      }
+      report("ROW",{position,transport:wire.status,...row,...links,pattern,head});
       inc(stats.outcomes,row.reason);inc(stats.scope,row.coverage);
       for(const field of ["same_caption","by_name","by_card","by_kpp","kpp_labels","links","branch_signs","head_signs","inactive_signs"])
         if(row[field])inc(stats.signals,field);
@@ -125,7 +139,8 @@ export async function inspectSkipped(page,work,check,report=send){
 }
 async function main(){
   process.umask(0o077);
-  need(process.argv.length===4&&process.argv[3]==="--inspect-skips","MODE");
+  need(process.argv.length===4&&["--inspect-skips","--inspect-heads"].includes(process.argv[3]),"MODE");
+  const heads=process.argv[3]==="--inspect-heads";
   const history=readMarkHistory(fs.readFileSync(0,"utf8"));
   send("PREVIOUS",history.summary);
   if(!history.ready){
@@ -140,9 +155,11 @@ async function main(){
     result=await withSabyBrowser(async({page})=>{
       page.on("popup",()=>{unexpected=true;});
       page.on("download",f=>{unexpected=true;void f.cancel().catch(()=>{});});
-      await check();
+      const guard=async()=>{need(!unexpected,"BROWSER");await check();};
+      await guard();
       await openCatalogDocument(page);
-      return inspectSkipped(page,work,async()=>{need(!unexpected,"BROWSER");await check();});
+      send("CATALOG_READY",{targets:work.length,heads});
+      return inspectSkipped(page,work,guard,send,{heads});
     },{env,acceptDownloads:false});
   }finally{
     verify();
