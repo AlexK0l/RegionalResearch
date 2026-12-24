@@ -1,3 +1,6 @@
+import {EventEmitter} from "node:events";
+import {headSampleAudit} from "../scripts/saby-collision-heads.mjs";
+import {readDirectSabyCatalog} from "../src/sabyDirectSearchCatalog.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {resolveSabyHeadOffice,readSabyHeadOfficeList,readSabyHeadOfficeCard,
@@ -122,10 +125,11 @@ const cardPage=(c,extra="",unrelated=false,field=false)=>{
     "a[href]":c.parent?[parent]:[],".contractor-Dialog_About":[about]});
   return element("",{'[data-qa="contractorCard-dialog-Stack"]':[root]});
 };
-function companies(){
+function companies(withBranch=false){
   const cells=[1,2].map(n=>{
-    const a=Object.assign(element(title),{href:url(n)});
-    const cell=element(title+" "+inn,{[DIRECT_RESULT_INN]:[element(inn)],"a[href]":[a],"span,a,div":[a]});
+    const label=withBranch&&n===1?branch.title:title;
+    const a=Object.assign(element(label),{href:url(n)});
+    const cell=element(label+" "+inn,{[DIRECT_RESULT_INN]:[element(inn)],"a[href]":[a],"span,a,div":[a]});
     const row=element(cell.innerText,{[DIRECT_RESULT]:[cell]});
     cell.closest=q=>q==='[data-qa="row"]'?row:null;
     return cell;
@@ -171,4 +175,35 @@ test("a pending render that changes the branch's parent must never bind",async()
   let calls=0;
   assert.equal(await readSabyHeadOfficeCard({url:p.url,evaluate:(fn,args)=>
     (++calls>2?other:p).evaluate(fn,args)},inn),null);
+});
+
+test("integrated read-only pair, real readers, isolated tab lifecycle",async()=>{
+ const page=pageAt("https://profile.saby.ru/page/company-list-prof",companies(true));
+ const tx={hasSettledExactInnResponse:()=>true};
+ const list=await readSabyHeadOfficeList(page,inn,tx);
+ const v=await readDirectSabyCatalog(page,inn);
+ const result={v,observed:list.grid,titles:list.titles};
+ let closed=0,opened=0;
+ page.context=()=>({newPage:async()=>{
+   const tab=new EventEmitter();
+   let dest=pageAt("about:blank",null);
+   return Object.assign(tab,{
+     mainFrame:()=>tab,url:()=>dest.url(),close:async()=>{closed++},
+     evaluate:(...args)=>dest.evaluate(...args),
+     goto:async href=>{
+       opened++;
+       const c=href===branch.route?branch:head;
+       assert.equal(c.route,href);
+       dest=pageAt(href,cardPage(c));
+       tab.emit("request",{url:()=>href,isNavigationRequest:()=>true,frame:()=>tab,method:()=>"GET",redirectedFrom:()=>null});
+       const r={status:()=>200,url:()=>href};
+       tab.emit("response",r);
+       return r;
+     }
+   });
+ }});
+ const audit=headSampleAudit(page);
+ assert.deepEqual(await audit.run(target,result,tx,async()=>{}),{reason:"head_verified",ordinal:2});
+ assert.equal(closed,2);
+ assert.equal(opened,2);
 });

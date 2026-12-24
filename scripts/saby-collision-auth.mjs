@@ -1,12 +1,12 @@
 // Explicit single sign-in for the standalone collision diagnostic. No
 // credentials or page contents are passed to report(). No auth retries.
 import {authenticateSaby,sabyLoginDiagnostic} from "../src/sabyAuth.js";
-export async function prepareCollisionSession(page,settings,guard,report){
+export async function prepareCollisionSession(page,settings,guard,report,{directProfile=false}={}){
   let phase="start";
   try{
     const auth=await authenticateSaby(page,settings,{
       allowManual:true,onPhase:step=>{phase=step;},
-      navigationAudit:{guard,report:event=>report("NAVIGATION",event)}
+      navigationAudit:{directProfile,guard,report:event=>report("NAVIGATION",event)}
     });
     if(auth.status==="manual_required")throw Error("SABY_AUTH_MANUAL_REQUIRED");
     if(!["existing_session","authenticated"].includes(auth.status))throw Error("SABY_AUTH_NOT_CONFIGURED");

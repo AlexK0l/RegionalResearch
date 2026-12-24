@@ -1,7 +1,7 @@
 import {EventEmitter} from "node:events";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {auditSabyNavigation} from "../src/sabyAuthNavigation.js";
+import {auditSabyNavigation,PROFILE_ENTRY,isProfileEntry} from "../src/sabyAuthNavigation.js";
 import {authenticateSaby} from "../src/sabyAuth.js";
 import {prepareCollisionSession} from "../scripts/saby-collision-auth.mjs";
 
@@ -35,16 +35,17 @@ function browser(){
   };
   const guard=async()=>{guarded++;};
   const report=event=>{assert.doesNotMatch(JSON.stringify(event),secret);out.push(event);};
-  const run=(phase="initial",pause=async()=>{})=>auditSabyNavigation(page,phase==="login"?login:profile,
-    phase,45000,{guard,report},async ms=>{waits.push(ms);await pause(ms);});
+  const run=(phase="initial",pause=async()=>{},directProfile=false)=>auditSabyNavigation(page,
+    phase==="login"?login:directProfile&&phase==="initial"?PROFILE_ENTRY:profile,
+    phase,45000,{guard,report,directProfile},async ms=>{waits.push(ms);await pause(ms);});
   const clean=()=>assert.deepEqual(page.eventNames(),[]);
-  const invoke=()=>prepareCollisionSession(page,settings,guard,(key,x)=>report({key,...x}));
+  const invoke=(directProfile=false)=>prepareCollisionSession(page,settings,guard,(key,x)=>report({key,...x}),{directProfile});
   const locator=(visible,fill,press)=>({count:async()=>visible?1:0,nth:()=>({
     isVisible:async()=>true,fill,press})});
   page.locator=q=>{
     if(q.includes('type="search"'))return locator(url===profile);
-    if(url===sso&&q.includes('autocomplete="username"'))return locator(true,async()=>submissions.push("user"));
-    if(url===sso&&q.includes('type="password"'))return locator(true,async()=>submissions.push("password"),
+    if((url===sso||url===PROFILE_ENTRY)&&q.includes('autocomplete="username"'))return locator(true,async()=>submissions.push("user"));
+    if((url===sso||url===PROFILE_ENTRY)&&q.includes('type="password"'))return locator(true,async()=>submissions.push("password"),
       async()=>{submissions.push("enter");url="https://online.saby.ru/page/dashboard";});
     return locator(false);
   };
@@ -223,6 +224,143 @@ test("browser: intercepted local document, no real login or network",{
     assert.equal(loads,1);
     assert.equal(records.at(-2).http,200);
     assert.equal(records.at(-1).status,"existing_session");
+    assert.doesNotMatch(JSON.stringify(records),secret);
+  }finally{await browser.close();}
+});
+
+test("isolated inspection takes the observed Profile SSO entry once, then confirms Companies",async()=>{
+  const b=browser();
+  assert.equal(PROFILE_ENTRY,"https://sso.saby.ru/auth-online/profile.saby.ru/?ret=profile.saby.ru/page/company-list-prof");
+  b.page.handler=to=>b.request(to).respond();
+  await b.invoke(true);
+  assert.deepEqual(b.requests,[PROFILE_ENTRY,profile]);
+  assert.deepEqual(b.submissions,["user","password","enter"]);
+  assert.equal(b.out[0].entry,"profile_sso");
+  assert.equal(b.out.at(-1).status,"authenticated");
+  assert.equal(b.out[1].hops[0].host,"sso.saby.ru");
+  assert.equal(b.out[1].hops[0].http,200);
+  assert.ok(b.guards()>=5);b.clean();
+});
+test("SSO return encoding may vary, but not the address or destination",()=>{
+  assert.equal(isProfileEntry(PROFILE_ENTRY.replace("ret=profile.saby.ru/page/","ret=profile.saby.ru%2Fpage%2F")),true);
+  for(const u of [sso,login,profile,PROFILE_ENTRY+"#NEVER_LOG_THIS",PROFILE_ENTRY+"&ret=x",
+    PROFILE_ENTRY+"&x=NEVER_LOG_THIS",PROFILE_ENTRY.replace("https:","http:"),
+    PROFILE_ENTRY.replace("sso.saby.ru","sso.saby.ru:8443"),PROFILE_ENTRY.replace("sso.","a@ssO."),
+    PROFILE_ENTRY.replace("ret=profile.","ret=other."),PROFILE_ENTRY.replace("auth-online","auth")])
+    assert.equal(isProfileEntry(u),false);
+});
+test("direct mode cannot follow a caller-supplied URL or use another sign-in target",async()=>{
+  const b=browser();
+  for(const [url,phase] of [[sso,"initial"],[login,"login"],[profile,"initial"],[PROFILE_ENTRY,"return"]])
+    await assert.rejects(auditSabyNavigation(b.page,url,phase,30000,{directProfile:true}),/NAVIGATION_TARGET/);
+  assert.deepEqual(b.requests,[]);b.clean();
+});
+test("direct mode cannot reuse an already navigated page",async()=>{
+  const b=browser();
+  b.request(profile).respond();
+  await assert.rejects(b.invoke(true),/FRESH_PAGE_REQUIRED/);
+  assert.deepEqual(b.requests,[]);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("v3 two-hop timeout retains the first HTTP status and separates route policy from transport",async()=>{
+  const b=browser();
+  b.page.handler=to=>{
+    const a=b.request(to);a.respond(302);
+    const f=b.request("https://sso.saby.ru/NEVER_LOG_THIS?token=fixture-password","GET",a.r);
+    f.r.timing=()=>({domainLookupStart:2,domainLookupEnd:6,connectStart:6,connectEnd:17,
+      secureConnectionStart:8,requestStart:21,responseStart:-1,startTime:1234567890123});
+    f.fail("ERR_TIMED_OUT");
+  };
+  await assert.rejects(b.invoke(),/UNEXPECTED_NAVIGATION/);
+  const x=b.out.at(-2);
+  assert.equal(x.requests,2);assert.equal(x.responses,1);assert.equal(x.policy,"unknown_path");
+  assert.equal(x.network,"ERR_TIMED_OUT");assert.equal(x.hops[0].http,302);
+  assert.equal(x.hops[1].http,null);assert.equal(x.hops[1].linked,true);
+  assert.equal(x.hops[1].failure,"ERR_TIMED_OUT");
+  assert.deepEqual(["dns_ms","connect_ms","tls_ms","ttfb_ms"].map(k=>x.hops[1][k]),[4,11,9,null]);
+  assert.equal(b.requests.length,1);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("a failed SSO document GET before any HTTP response can retry once with a fresh guard",async()=>{
+  const b=browser();
+  b.page.handler=(to,n)=>n===1?b.request(to).fail("ERR_TIMED_OUT"):b.request(to).respond();
+  await b.run("initial",undefined,true);
+  assert.deepEqual(b.requests,[PROFILE_ENTRY,PROFILE_ENTRY]);assert.deepEqual(b.waits,[2000]);
+  assert.equal(b.guards(),2);assert.equal(b.out.at(-1).hops[0].failure,"ERR_TIMED_OUT");
+  assert.equal(b.out.at(-1).hops[1].http,200);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("timeout after a redirect from SSO is terminal, no fallback page or login",async()=>{
+  const b=browser();
+  b.page.handler=to=>{const a=b.request(to);a.respond(307);b.request(profile,"GET",a.r).fail("ERR_TIMED_OUT");};
+  await assert.rejects(b.invoke(true),/INITIAL_ERR_TIMED_OUT/);
+  assert.deepEqual(b.requests,[PROFILE_ENTRY]);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("unknown host is redacted even for a linked redirect",async()=>{
+  const b=browser();
+  b.page.handler=to=>{const a=b.request(to);a.respond(302);
+    b.request("https://NEVER_LOG_THIS.example.org/", "GET",a.r).respond();};
+  await assert.rejects(b.invoke(true),/UNEXPECTED_NAVIGATION/);
+  assert.equal(b.out.at(-2).policy,"unknown_host");
+  assert.equal(b.out.at(-2).hops[1].host,"other");
+  assert.equal(JSON.stringify(b.out).includes("example.org"),false);
+  assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("even an otherwise allowed login URL cannot substitute a different return target",async()=>{
+  const b=browser();
+  b.page.handler=to=>{const a=b.request(to);a.respond(302);b.request(sso,"GET",a.r).respond();};
+  await assert.rejects(b.invoke(true),/PROFILE_TARGET_CHANGED/);
+  assert.equal(b.out.at(-2).policy,"profile_target_changed");
+  assert.deepEqual(b.requests,[PROFILE_ENTRY]);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("a late route change after DOM readiness stops before filling a login",async()=>{
+  const b=browser();
+  b.page.handler=to=>b.request(to).respond();
+  await assert.rejects(prepareCollisionSession(b.page,settings,async()=>{},(key,event)=>{
+    if(key==="NAVIGATION"&&event.result==="ready")b.request(sso).respond();
+  },{directProfile:true}),/PROFILE_TARGET_CHANGED/);
+  assert.deepEqual(b.submissions,[]);assert.deepEqual(b.requests,[PROFILE_ENTRY]);b.clean();
+});
+test("a visible verification challenge stops before any credential entry",async()=>{
+  const b=browser();
+  b.page.handler=to=>b.request(to).respond();
+  b.page.getByText=()=>({count:async()=>1,nth:()=>({isVisible:async()=>true})});
+  await assert.rejects(b.invoke(true),/MANUAL_REQUIRED/);
+  assert.deepEqual(b.requests,[PROFILE_ENTRY]);assert.deepEqual(b.submissions,[]);b.clean();
+});
+test("an account becoming busy between fields prevents password entry",async()=>{
+  const b=browser();
+  b.page.handler=to=>b.request(to).respond();
+  await assert.rejects(prepareCollisionSession(b.page,settings,async()=>{
+    if(b.submissions.length)throw Error("SABY_MARK_ACCOUNT_BUSY");
+  },()=>{},{directProfile:true}),/ACCOUNT_BUSY/);
+  assert.deepEqual(b.submissions,["user"]);b.clean();
+});
+test("direct SSO failure on return never repeats the login",async()=>{
+  const b=browser();
+  b.page.handler=(to,n)=>n===1?b.request(to).respond():b.request(to).fail("ERR_TIMED_OUT");
+  await assert.rejects(b.invoke(true),/RETURN_ERR_TIMED_OUT/);
+  assert.deepEqual(b.requests,[PROFILE_ENTRY,profile]);
+  assert.deepEqual(b.submissions,["user","password","enter"]);b.clean();
+});
+test("browser: inspect the fixed entry and a return to the Companies page entirely offline",{
+  skip:process.env.SABY_CATALOG_BROWSER_FIXTURES!=="1",timeout:45000
+},async()=>{
+  const {chromium}=await import("playwright");
+  const browser=await chromium.launch();
+  try{
+    const context=await browser.newContext({acceptDownloads:false,serviceWorkers:"block"});
+    const records=[],loads=[];
+    await context.route("**/*",route=>{
+      const r=route.request();
+      if(!r.isNavigationRequest()||r.method()!=="GET")return route.abort();
+      loads.push(r.url());
+      if(r.url()===PROFILE_ENTRY)return route.fulfill({status:200,contentType:"text/html",
+        body:'<input autocomplete="username"><input type="password"><button type="button" onclick="location.href=\''+profile+'\'">Sign in</button>'});
+      if(r.url()===profile)return route.fulfill({status:200,contentType:"text/html",body:'<input type="search">'});
+      return route.abort();
+    });
+    const page=await context.newPage();
+    await prepareCollisionSession(page,settings,async()=>{},(key,event)=>records.push({key,...event}),{directProfile:true});
+    assert.deepEqual(loads,[PROFILE_ENTRY,profile]);
+    assert.equal(records.at(-1).status,"authenticated");
     assert.doesNotMatch(JSON.stringify(records),secret);
   }finally{await browser.close();}
 });

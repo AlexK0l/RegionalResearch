@@ -283,8 +283,18 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
     const {auditSabyNavigation}=await import("./sabyAuthNavigation.js");
     return auditSabyNavigation(page,url,step,timeoutMs,navigationAudit);
   };
-  await open(PROFILE_URL,"initial");
-  if (await waitProfileSearch(page, 4500)) {
+  // Only an empty, isolated inspection profile can opt into the observed
+  // SabyProfile sign-in route. A production session still starts at Companies.
+  const direct=navigationAudit?.directProfile===true?await import("./sabyAuthNavigation.js"):null;
+  const loginRoute=()=>trustedSabyLoginUrl(page.url())&&(!direct||direct.isProfileEntry(page.url()));
+  const checkEntry=async()=>{
+    await navigationAudit.guard();
+    if(!loginRoute())throw Error("SABY_AUTH_PROFILE_TARGET_CHANGED");
+    if(await verificationPrompt(page))throw Error("SABY_AUTH_MANUAL_REQUIRED");
+    if(!loginRoute())throw Error("SABY_AUTH_PROFILE_TARGET_CHANGED");
+  };
+  await open(direct?direct.PROFILE_ENTRY:PROFILE_URL,"initial");
+  if ((!direct||!loginRoute())&&await waitProfileSearch(page, 4500)) {
     phase("existing_session");
     return {status:"existing_session"};
   }
@@ -292,11 +302,12 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   // Keep an already established, first-party SSO redirect and its
   // `ret=profile.saby.ru/...` target. Navigating to a different login URL
   // would throw away the return URL and can break an otherwise valid flow.
-  if (!trustedSabyLoginUrl(page.url())) {
+  if (direct&&!loginRoute())throw Error("SABY_AUTH_PROFILE_TARGET_CHANGED");
+  if (!loginRoute()) {
     await open(AUTH_URL,"login");
   }
   // Only the canonical Saby/SBIS sign-in paths are allowed.
-  if (!trustedSabyLoginUrl(page.url())) {
+  if (!loginRoute()) {
     if (trustedProfileUrl(page.url()) && await waitProfileSearch(page, 3500)) {
       return {status:"existing_session"};
     }
@@ -309,13 +320,14 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   // Do not declare the field missing just because the SPA is still loading.
   let user = null;
   const formDeadline=Date.now()+12000;
-  while(Date.now()<formDeadline && trustedSabyLoginUrl(page.url()) && !user) {
+  while(Date.now()<formDeadline && loginRoute() && !user) {
     user=await loginInput(page);
     if(!user) await new Promise(resolve=>setTimeout(resolve,300));
   }
   if (!user) return requireManual(allowManual, "Не найдено поле логина Saby");
   phase("login_field_found");
-  if (!trustedSabyLoginUrl(page.url())) {
+  if(direct)await checkEntry();
+  if (!loginRoute()) {
     return requireManual(allowManual, "Изменился адрес формы входа Saby");
   }
   try { await user.fill(login); }
@@ -326,7 +338,7 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
   if (!pwd) {
     // Some UIs reveal the password field in response to input/change.
     const deadline = Date.now() + 1500;
-    while (Date.now() < deadline && !pwd && trustedSabyLoginUrl(page.url())) {
+    while (Date.now() < deadline && !pwd && loginRoute()) {
       await new Promise(resolve=>setTimeout(resolve, 200));
       pwd = await passwordInput(page);
     }
@@ -335,7 +347,8 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
     if (await verificationPrompt(page)) {
       return requireManual(allowManual, "Saby запросил дополнительное подтверждение вместо пароля");
     }
-    if (!trustedSabyLoginUrl(page.url())) {
+    if(direct)await checkEntry();
+    if (!loginRoute()) {
       return requireManual(allowManual, "Изменился адрес формы входа Saby");
     }
     phase("login_next");
@@ -346,24 +359,27 @@ export async function authenticateSaby(page, settings, {allowManual = false, onP
     } catch { throw new SabyAuthError("Не удалось перейти к вводу пароля Saby"); }
     const until = Date.now() + 12000;
     while(Date.now() < until && !pwd) {
-      if (!trustedSabyLoginUrl(page.url())) break;
+      if (!loginRoute()) break;
       pwd = await passwordInput(page);
       if (!pwd) await new Promise(resolve => setTimeout(resolve, 300));
     }
   }
   // Recheck the URL immediately before submitting the secret.
-  if (!trustedSabyLoginUrl(page.url())) {
+  if(direct)await checkEntry();
+  if (!loginRoute()) {
     return requireManual(allowManual, "Saby изменил страницу входа");
   }
   if (!pwd) return requireManual(allowManual, "Saby не показал поле пароля после ввода логина");
   phase("password_field_found");
+  try { await pwd.fill(password); }
+  catch { throw new SabyAuthError("Не удалось ввести пароль Saby"); }
+  phase("password_filled");
+  // Submit only once. Repeated retries can lock a Saby account.
+  if(direct)await checkEntry();
+  if (!loginRoute()) {
+    return requireManual(allowManual, "Изменился адрес формы входа Saby");
+  }
   try {
-    await pwd.fill(password);
-    phase("password_filled");
-    // Submit only once. Repeated retries can lock a Saby account.
-    if (!trustedSabyLoginUrl(page.url())) {
-      return requireManual(allowManual, "Изменился адрес формы входа Saby");
-    }
     const method=await submitPassword(page,pwd);
     phase("password_submitted_"+method);
     phase("submitted");
